@@ -1,0 +1,64 @@
+{
+  "name": "liquid-glass-player",
+  "productName": "GUAQ",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "dev:desktop": "npm run build:electron && electron .",
+    "build:electron": "tsc -p tsconfig.electron.json --noEmit && node scripts/build-electron.mjs",
+    "build:renderer": "tsc -b && vite build",
+    "build": "npm run build:renderer && npm run build:electron",
+    "preview": "vite preview",
+    "check": "tsc -b --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "dist": "npm run build && electron-builder",
+    "dist:dir": "npm run build && electron-builder --dir"
+  },
+  "dependencies": {
+    "@meting/core": "^1.6.1",
+    "@supabase/supabase-js": "^2.117.2",
+    "aes-js": "^3.1.2",
+    "lucide-react": "^0.511.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.30",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.4.1",
+    "electron": "^33.4.11",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.25.12",
+    "typescript": "~5.8.3",
+    "vite": "^6.3.5"
+  },
+  "allowScripts": {
+    "esbuild@0.25.12": true,
+    "electron@33.4.11": true
+  },
+  "build": {
+    "appId": "com.guaq.player",
+    "productName": "GUAQ",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "artifactName": "${productName}-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

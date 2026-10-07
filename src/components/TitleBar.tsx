@@ -1,0 +1,92 @@
+import { Disc3, Heart, ListMusic, Minus, Search, SkipBack, SkipForward, Square, Trophy, X } from 'lucide-react'
+import { formatTime, usePlayer } from '../hooks/usePlayer'
+
+export type View = 'now' | 'search' | 'rank' | 'queue' | 'likes'
+
+interface TitleBarProps {
+  view: View
+  onView: (v: View) => void
+}
+
+const TABS: { key: View; label: string; Icon: typeof Disc3 }[] = [
+  { key: 'now', label: '正在播放', Icon: Disc3 },
+  { key: 'search', label: '搜索', Icon: Search },
+  { key: 'rank', label: '排行', Icon: Trophy },
+  { key: 'queue', label: '队列', Icon: ListMusic },
+  { key: 'likes', label: '收藏', Icon: Heart },
+]
+
+/** 沉浸式标题栏：品牌字 + 视图切换 + 迷你播放信息 + 窗口控件 */
+export default function TitleBar({ view, onView }: TitleBarProps) {
+  const { currentSong, playing, loadingUrlId, queue, favorites, next, prev } = usePlayer()
+  const guaq = typeof window !== 'undefined' ? window.guaq : undefined
+
+  return (
+    <header className="titlebar">
+      <div className="titlebar-brand">
+        <span className="brand-mark" aria-hidden="true" />
+        <span className="brand-name">GUAQ</span>
+      </div>
+
+      <nav className="titlebar-tabs" aria-label="主视图">
+        {TABS.map(({ key, label, Icon }) => (
+          <button
+            key={key}
+            type="button"
+            className={`tab glass-soft${view === key ? ' on' : ''}`}
+            aria-current={view === key ? 'page' : undefined}
+            onClick={() => onView(key)}
+          >
+            <Icon size={14} strokeWidth={2} />
+            <span>{label}</span>
+            {key === 'queue' && queue.length > 0 && <i className="tab-count">{queue.length}</i>}
+            {key === 'likes' && favorites.length > 0 && <i className="tab-count">{favorites.length}</i>}
+          </button>
+        ))}
+      </nav>
+
+      <div className="titlebar-now">
+        {currentSong ? (
+          <>
+            <div className="np-switch">
+              <button type="button" className="icon-btn ghost" title="上一曲" aria-label="上一曲" onClick={() => prev()}>
+                <SkipBack size={15} strokeWidth={2} fill="currentColor" />
+              </button>
+              <button type="button" className="icon-btn ghost" title="下一曲" aria-label="下一曲" onClick={() => next()}>
+                <SkipForward size={15} strokeWidth={2} fill="currentColor" />
+              </button>
+            </div>
+            <span className={`eq-dot${playing ? ' playing' : ''}`} aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+            <span className="truncate now-text">
+              <b>{currentSong.name}</b>
+              <em>
+                {currentSong.artists} · {formatTime(currentSong.duration)}
+                {loadingUrlId !== null ? ' · 取源中…' : ''}
+              </em>
+            </span>
+          </>
+        ) : (
+          <span className="now-text dim">未在播放</span>
+        )}
+      </div>
+
+      {guaq?.isDesktop && (
+        <div className="win-ctrls">
+          <button type="button" title="最小化" aria-label="最小化" onClick={() => void guaq.minimize()}>
+            <Minus size={15} strokeWidth={1.6} />
+          </button>
+          <button type="button" title="最大化" aria-label="最大化" onClick={() => void guaq.toggleMaximize()}>
+            <Square size={12} strokeWidth={1.8} />
+          </button>
+          <button type="button" className="close" title="关闭" aria-label="关闭" onClick={() => void guaq.close()}>
+            <X size={16} strokeWidth={1.6} />
+          </button>
+        </div>
+      )}
+    </header>
+  )
+}

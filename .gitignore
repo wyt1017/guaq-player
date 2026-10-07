@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-electron/
+release/
+.electron-data/
+.dbg/
+*.local
+.DS_Store
+tsconfig.tsbuildinfo

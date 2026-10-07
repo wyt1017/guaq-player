@@ -1,0 +1,867 @@
+/* =========================================================================
+   GUAQ · 液态玻璃视觉系统
+   设计语言：深色底 + 大留白 + 悬浮玻璃层 + 随歌流动的光影。
+   玻璃的「厚度」由三层叠加而成：模糊背层 + 内高光描边 + 折射边缘，
+   光影色由 --guaq-* 四个变量驱动，随封面取色实时变化。
+   ========================================================================= */
+
+@font-face {
+  font-family: 'Guaq Sans';
+  font-style: normal;
+  font-weight: 100 1000;
+  font-display: swap;
+  src: url('/fonts/dm-sans.woff2') format('woff2');
+}
+
+/* 标题用 Syne：几何感强、字形有性格，用来撑起 GUAQ 的品牌字 */
+@font-face {
+  font-family: 'Guaq Display';
+  font-weight: 400 800;
+  font-display: swap;
+  src: url('/fonts/syne.woff2') format('woff2');
+}
+
+:root {
+  color-scheme: dark;
+
+  /* 中性基底 */
+  --ink-0: #05050a;
+  --ink-1: #0a0a12;
+  --ink-2: #10101c;
+  --ink-3: #171727;
+
+  /* 文字 */
+  --text-hi: #f4f4f8;
+  --text-mid: #b6b6c8;
+  --text-low: #8b8ba6;
+  --text-dim: #5c5c76;
+
+  /* 光影色（由 JS 随封面注入，初始为中性偏冷） */
+  --guaq-primary: #7c7dff;
+  --guaq-secondary: #ff5f8f;
+  --guaq-accent: #9be7ff;
+  --guaq-base: #07070c;
+
+  /* 玻璃层 */
+  --glass-fill: rgba(255, 255, 255, 0.045);
+  --glass-fill-hi: rgba(255, 255, 255, 0.075);
+  --glass-stroke: rgba(255, 255, 255, 0.11);
+  --glass-stroke-hi: rgba(255, 255, 255, 0.2);
+  --glass-blur: 28px;
+
+  /* 字体 */
+  --font-ui: 'Guaq Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Microsoft YaHei', sans-serif;
+  --font-display: 'Guaq Display', 'Guaq Sans', -apple-system, sans-serif;
+  --font-num: 'Guaq Sans', -apple-system, 'SF Pro Display', sans-serif;
+
+  /* 缓动 */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* 安全区（刘海屏 / 底部指示条） */
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-t: env(safe-area-inset-top, 0px);
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 把光影色注册为真正的颜色类型，才能对封面换色做渐变过渡而不是瞬切 */
+@property --guaq-primary {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #7c7dff;
+}
+@property --guaq-secondary {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #ff5f8f;
+}
+@property --guaq-accent {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #9be7ff;
+}
+@property --guaq-base {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #07070c;
+}
+@property --guaq-pulse {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  font-family: var(--font-ui);
+  background: var(--ink-0);
+  color: var(--text-hi);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-weight: 350;
+}
+
+button {
+  font-family: inherit;
+  font-weight: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+input {
+  font-family: inherit;
+  color: inherit;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--guaq-primary) 40%, transparent);
+}
+
+/* 滚动条：极细、低对比，不抢视觉 */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 99px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* =========================================================================
+   光影层：整页氛围的来源
+   三团径向渐变（主色 / 次色 / 强调色）以不同速度缓慢漂移，
+   播放时加速并随音频能量轻微起伏，形成「光影随歌流动」的观感。
+   ========================================================================= */
+.guaq-bg {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: var(--ink-0);
+  overflow: hidden;
+}
+
+/* 细密噪点：消除大面积渐变的色带（banding），让光影过渡更干净 */
+.guaq-bg::after {
+  content: '';
+  position: absolute;
+  inset: -50%;
+  opacity: 0.032;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+.blob {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(70px);
+  will-change: transform;
+  /* 独立的 scale 属性与 keyframes 里的 transform 叠加而不冲突，
+     于是频谱能量可以直接乘进体积里，光影会随鼓点「呼吸」 */
+  scale: calc(1 + var(--guaq-pulse) * 0.07);
+  transition: scale 0.16s linear;
+}
+
+.blob-a {
+  width: 62vmax;
+  height: 62vmax;
+  top: -22vmax;
+  left: -14vmax;
+  background: radial-gradient(circle, var(--guaq-primary) 0%, transparent 68%);
+  opacity: 0.5;
+  animation: drift-a 26s var(--ease) infinite;
+}
+
+.blob-b {
+  width: 54vmax;
+  height: 54vmax;
+  bottom: -20vmax;
+  right: -12vmax;
+  background: radial-gradient(circle, var(--guaq-secondary) 0%, transparent 68%);
+  opacity: 0.34;
+  animation: drift-b 32s var(--ease) infinite;
+}
+
+.blob-c {
+  width: 42vmax;
+  height: 42vmax;
+  top: 42%;
+  left: 52%;
+  background: radial-gradient(circle, var(--guaq-accent) 0%, transparent 70%);
+  opacity: 0.24;
+  animation: drift-c 22s var(--ease) infinite;
+}
+
+@keyframes drift-a {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  33% {
+    transform: translate3d(14vmax, 8vmax, 0) scale(1.14);
+  }
+  66% {
+    transform: translate3d(6vmax, 18vmax, 0) scale(0.94);
+  }
+}
+
+@keyframes drift-b {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  40% {
+    transform: translate3d(-16vmax, -10vmax, 0) scale(1.2);
+  }
+  70% {
+    transform: translate3d(-6vmax, -20vmax, 0) scale(0.92);
+  }
+}
+
+@keyframes drift-c {
+  0%,
+  100% {
+    transform: translate3d(-50%, -50%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-50%, -50%, 0) scale(1.35);
+  }
+}
+
+/* =========================================================================
+   玻璃材质
+   三层结构：backdrop-filter 模糊背层 + 顶部内高光 + 底部折射亮边。
+   这是 Liquid Glass 的核心观感来源，不是简单的半透明白色。
+   ========================================================================= */
+.glass {
+  position: relative;
+  background: var(--glass-fill);
+  backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+  border: 1px solid var(--glass-stroke);
+  border-radius: 26px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  isolation: isolate;
+}
+
+/* 顶部内高光：模拟玻璃上边缘受光 */
+.glass::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.34) 0%,
+    rgba(255, 255, 255, 0.06) 26%,
+    transparent 52%,
+    rgba(255, 255, 255, 0.11) 100%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+/* =========================================================================
+   玻璃变体
+   ========================================================================= */
+
+/* 轻玻璃：用于列表项、内嵌面板，模糊更弱、填充更淡 */
+.glass-soft {
+  background: rgba(255, 255, 255, 0.028);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 18px;
+}
+
+/* 悬浮玻璃：Tab 栏、迷你播放条。带明显投影，像真的浮在内容之上 */
+.glass-float {
+  background: rgba(16, 16, 28, 0.56);
+  backdrop-filter: blur(32px) saturate(190%);
+  -webkit-backdrop-filter: blur(32px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 24px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+/* =========================================================================
+   唱片：播放页主角
+   胶片盘面 + 中心封套 + 旋转轴 + 唱臂光斑
+   ========================================================================= */
+.vinyl {
+  position: relative;
+  border-radius: 50%;
+  background:
+    /* 唱片沟槽：等高线质感 */
+    repeating-radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.055) 0 1px, transparent 1px 4px),
+    /* 盘面基色 */
+    radial-gradient(circle at 38% 30%, #2a2a3c 0%, #14141f 46%, #0a0a11 100%);
+  box-shadow: 0 40px 90px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.07),
+    inset 0 0 60px rgba(0, 0, 0, 0.5);
+}
+
+/* 中心封套：作为真实 <img> 渲染，而非塞进 CSS 变量的 radial-gradient。
+   原因：把 url(...) 写进 --cover 再参与 background 简写会让整条声明被丢弃
+   （实测 computed background-image 变成 none），封套会完全不可见。 */
+.vinyl-sleeve {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 38%;
+  height: 38%;
+  translate: -50% -50%;
+  border-radius: 50%;
+  object-fit: cover;
+  z-index: 2;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 6px 22px rgba(0, 0, 0, 0.5);
+}
+
+.vinyl-sleeve-empty {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 38%;
+  height: 38%;
+  translate: -50% -50%;
+  border-radius: 50%;
+  z-index: 2;
+  background: linear-gradient(140deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.02));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.vinyl::before {
+  /* 盘面斜向反光，模拟黑胶的镜面质感 */
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: linear-gradient(128deg, rgba(255, 255, 255, 0.16) 0%, transparent 34%, transparent 66%, rgba(255, 255, 255, 0.07) 100%);
+  pointer-events: none;
+}
+
+.vinyl::after {
+  /* 中心轴孔 */
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 8%;
+  height: 8%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: var(--ink-0);
+  box-shadow: inset 0 0 0 1px rgba(255, 255,0, 0.14), 0 0 12px rgba(0, 0, 0, 0.7);
+  pointer-events: none;
+}
+
+.vinyl-spin {
+  animation: spin 22s linear infinite;
+  animation-play-state: running;
+}
+
+.vinyl-spin.paused {
+  animation-play-state: paused;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 唱针：贴在唱片右上，播放时轻微摆动 */
+.tonearm {
+  position: absolute;
+  z-index: 3;
+  pointer-events: none;
+  transform-origin: 92% 12%;
+  transition: transform 0.8s var(--ease);
+}
+
+.tonearm.rest {
+  transform: rotate(-19deg);
+}
+
+/* =========================================================================
+   律动条：真实频谱驱动
+   高度由 JS 在 rAF 里直接写 style，不走 React 状态（每帧 re-render 会拖垮帧率）。
+   ========================================================================= */
+.eq {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  gap: 3px;
+  height: 100%;
+  width: 100%;
+}
+
+.eq span {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 3px;
+  border-radius: 6px;
+  background: linear-gradient(to top, color-mix(in srgb, var(--guaq-primary) 88%, #0a0a14), var(--guaq-accent));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--guaq-primary) 55%, transparent);
+  transform-origin: bottom;
+  transition: height 0.09s linear;
+  min-height: 3px;
+}
+
+/* 柱子顶端的光点：随能量抬高，像霓虹灯芯一样点亮 */
+.eq span::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: 50%;
+  width: 7px;
+  height: 5px;
+  translate: -50% -60%;
+  border-radius: 99px;
+  background: var(--guaq-accent);
+  box-shadow: 0 0 12px 3px color-mix(in srgb, var(--guaq-accent) 90%, transparent);
+  opacity: 0.92;
+}
+
+/* =========================================================================
+   歌词：中央聚焦，两侧渐隐
+   ========================================================================= */
+.lyric-scroll {
+  /* 约束在 min-height:0 的 .np-lyrics 内，超出行数才能出滚动条，
+     否则 overflow-y:auto 无从触发，歌词居中 scrollTo 也会失效 */
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 74%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 74%, transparent 100%);
+}
+
+.lyric-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* 歌词行内容包裹层：行不足一屏时 min-height 撑满 + justify-content:center
+   让开头/行少时整体居中，不再贴顶；超一屏时自然撑满并配合 scrollTo 滚中线 */
+.lyric-scroll > .lyric-lines {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 100%;
+}
+
+.lyric-line {
+  padding: 9px 0;
+  transition: color 0.4s var(--ease), opacity 0.4s var(--ease), transform 0.5s var(--ease), filter 0.4s var(--ease);
+  color: var(--text-low);
+  opacity: 0.72;
+  transform-origin: center;
+  text-align: center;
+}
+
+.lyric-line .txt {
+  display: block;
+}
+
+.lyric-line:hover {
+  color: var(--text-mid);
+  opacity: 1;
+}
+
+/* 当前行：大号、半透明白、带主色辉光 */
+.lyric-line.on {
+  color: var(--text-hi);
+  opacity: 1;
+  font-size: 21px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-shadow: 0 0 34px color-mix(in srgb, var(--guaq-primary) 55%, transparent);
+}
+
+/* 已唱过的行提亮到中间调，与未唱行拉开层次 */
+.lyric-line.past {
+  color: var(--text-mid);
+  opacity: 0.88;
+}
+
+/* =========================================================================
+   交互反馈
+   ========================================================================= */
+
+/* 按压时玻璃层轻微下沉，产生物理触感 */
+.press {
+  transition: transform 0.24s var(--ease), background-color 0.24s var(--ease), border-color 0.24s var(--ease);
+}
+
+.press:active {
+  transform: scale(0.955);
+}
+
+/* 图标按钮 hover 时的光晕底座 */
+.icon-btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  transition: color 0.24s var(--ease), background-color 0.24s var(--ease), transform 0.24s var(--ease);
+}
+
+.icon-btn::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--guaq-primary) 34%, transparent), transparent 70%);
+  opacity: 0;
+  transition: opacity 0.24s var(--ease);
+  pointer-events: none;
+}
+
+.icon-btn:hover::before,
+.icon-btn.on::before {
+  opacity: 1;
+}
+
+.icon-btn:hover,
+.icon-btn.on {
+  color: var(--text-hi);
+}
+
+/* 主播放键：玻璃底 + 主色辉光，比普通按钮更「实」 */
+.play-btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: linear-gradient(150deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.06));
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.44), 0 0 44px color-mix(in srgb, var(--guaq-primary) 42%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  transition: transform 0.24s var(--ease), box-shadow 0.3s var(--ease);
+}
+
+.play-btn:active {
+  transform: scale(0.93);
+}
+
+.play-btn:disabled {
+  opacity: 0.32;
+  box-shadow: none;
+  cursor: default;
+}
+
+/* =========================================================================
+   进度条：细轨道 + 玻璃滑块
+   ========================================================================= */
+.track {
+  position: relative;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.track-rail {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 4px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.11);
+  overflow: hidden;
+}
+
+.track-fill {
+  position: absolute;
+  left: 0;
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, var(--guaq-primary), var(--guaq-accent));
+  box-shadow: 0 0 14px color-mix(in srgb, var(--guaq-primary) 66%, transparent);
+}
+
+.track-knob {
+  position: absolute;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.5), 0 0 0 4px color-mix(in srgb, var(--guaq-primary) 26%, transparent);
+  transform: translateX(-50%);
+  transition: transform 0.2s var(--ease);
+  pointer-events: none;
+}
+
+.track:hover .track-knob {
+  transform: translateX(-50%) scale(1.28);
+}
+
+/* 音量条：更细，且默认不显示数值标签 */
+.vol-rail {
+  height: 3px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.vol-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.55);
+}
+
+/* =========================================================================
+   搜索框：胶囊玻璃 + 聚焦时描边点亮
+   ========================================================================= */
+.search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 18px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(20px) saturate(170%);
+  -webkit-backdrop-filter: blur(20px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  transition: border-color 0.3s var(--ease), background-color 0.3s var(--ease), box-shadow 0.3s var(--ease);
+}
+
+.search:focus-within {
+  border-color: color-mix(in srgb, var(--guaq-primary) 52%, transparent);
+  background: rgba(255, 255, 255, 0.075);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--guaq-primary) 11%, transparent), 0 14px 40px rgba(0, 0, 0, 0.3);
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: none;
+  outline: none;
+  font-size: 15px;
+  font-weight: 350;
+  letter-spacing: 0.01em;
+}
+
+.search input::placeholder {
+  color: var(--text-low);
+}
+
+/* =========================================================================
+   列表项
+   ========================================================================= */
+.row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 9px 12px;
+  border-radius: 16px;
+  cursor: pointer;
+  transition: background-color 0.22s var(--ease), transform 0.22s var(--ease);
+}
+
+.row:hover {
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.row:active {
+  transform: scale(0.985);
+}
+
+.row.on {
+  background: rgba(255, 255, 255, 0.075);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--guaq-primary) 24%, transparent);
+}
+
+/* 多选模式：勾选框 + 选中态 */
+.row-check {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.28);
+  color: #fff;
+  transition: background-color 0.18s var(--ease), border-color 0.18s var(--ease);
+}
+
+.row-check.on {
+  background: var(--guaq-primary);
+  border-color: var(--guaq-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--guaq-primary) 25%, transparent);
+}
+
+.row.multi {
+  cursor: pointer;
+}
+
+.row.sel {
+  background: color-mix(in srgb, var(--guaq-primary) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--guaq-primary) 30%, transparent);
+}
+
+/* 封面小方块：圆角方形，比圆形更现代 */
+.thumb {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+}
+
+.thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.thumb-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--text-dim);
+  background: linear-gradient(140deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02));
+}
+
+.truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* =========================================================================
+   标签 / 徽章
+   ========================================================================= */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 450;
+  letter-spacing: 0.02em;
+  color: var(--text-mid);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.chip.on {
+  color: var(--text-hi);
+  background: color-mix(in srgb, var(--guaq-primary) 17%, transparent);
+  border-color: color-mix(in srgb, var(--guaq-primary) 34%, transparent);
+}
+
+.chip.warn {
+  color: #ffc9c9;
+  background: rgba(233, 69, 96, 0.13);
+  border-color: rgba(233, 69, 96, 0.28);
+}
+
+/* =========================================================================
+   页面容器
+   ========================================================================= */
+.page {
+  position: relative;
+  z-index: 1;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.scroller {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
+.page-pad {
+  padding: 0 26px;
+}
+
+@media (max-width: 720px) {
+  .page-pad {
+    padding: 0 18px;
+  }
+}
+
+/* =========================================================================
+   入场动画
+   ========================================================================= */
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.rise {
+  animation: rise 0.62s var(--ease-out-expo) both;
+}
+
+.fade {
+  animation: fade 0.7s var(--ease) both;
+}
+
+/* =========================================================================
+   降级：尊重系统的「减少动态效果」
+   ========================================================================= */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .blob {
+    animation: none;
+  }
+}
