@@ -94,6 +94,12 @@ function createWindow(): void {
     void mainWindow.loadFile(join(RENDERER_DIST, 'index.html'))
   }
 
+  // 点「关闭」时把桌面歌词浮窗一并关掉；
+  // 否则只剩浮窗这一个独立置顶窗口存在，window-all-closed 不会触发，
+  // 音乐随主窗渲染层销毁而停、歌词却还浮在桌面上。
+  mainWindow.on('close', () => {
+    if (lyricWindow && !lyricWindow.isDestroyed()) lyricWindow.close()
+  })
   mainWindow.on('closed', () => {
     mainWindow = null
   })
