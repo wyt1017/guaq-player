@@ -16,8 +16,8 @@
     "lint": "eslint .",
     "format:check": "prettier . --check",
     "format": "prettier . --write",
-    "dist": "npm run build && electron-builder",
-    "dist:dir": "npm run build && electron-builder --dir"
+    "dist": "npm run build && electron-builder --publish never",
+    "dist:dir": "npm run build && electron-builder --dir --publish never"
   },
   "dependencies": {
     "@meting/core": "^1.6.1",
