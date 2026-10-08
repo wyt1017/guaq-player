@@ -15,6 +15,11 @@ const PRELOAD = join(__dirname, 'preload.cjs')
 /** 渲染层通过自定义协议拉取封面，避免 file:// 下被跨源图片污染 */
 const MEDIA_SCHEME = 'guaq-media'
 
+// 本机（部分 Windows 显卡/驱动）Chromium GPU 合成器存在缺陷：窗口被遮挡后
+// 恢复时只更新左上角局部区域，其余区域停留黑帧。改用 GPU 光栅 + 软件合成，
+// 实测界面完整渲染，音乐播放器 UI 负载下无可感知性能差异。
+app.commandLine.appendSwitch('disable-gpu-compositing')
+
 // Electron 默认把 userData 放在 %APPDATA%\<productName>。开发期改到项目内的
 // .electron-data，避免污染系统目录，也让"清缓存"变成删一个文件夹。
 if (isDev) {
@@ -33,7 +38,11 @@ function createWindow(): void {
     show: false,
     backgroundColor: '#05050a',
     titleBarStyle: 'hidden',
-    titleBarOverlay: process.platform === 'win32' || process.platform === 'darwin',
+    // 不启用系统 Window Controls Overlay：它自带的浅色背景控件条压在深色玻璃
+    // 界面右上角非常突兀，还会盖住渲染层自绘的 .win-ctrls 按钮。窗口控制
+    // 全部走渲染层自绘按钮（win:minimize / win:toggle-maximize / win:close）。
+    // macOS 保留 overlay 以维持 traffic lights 的既有行为。
+    titleBarOverlay: process.platform === 'darwin',
     trafficLightPosition: { x: 14, y: 18 },
     webPreferences: {
       preload: PRELOAD,
@@ -180,10 +189,12 @@ function dlog(...args: unknown[]): void {
 // 命中缓存文件时直接复用；下载中则挂到在途 Promise 上。
 const resolveInFlight = new Map<string, Promise<AudioResolveResult>>()
 
-function audioCachePath(id: number): string {
-  // 只允许纯数字，杜绝 id 里带路径分隔符时逃出缓存目录
-  const safe = String(id).replace(/[^0-9]/g, '') || '0'
-  return join(AUDIO_CACHE_DIR, `${safe}.mp3`)
+function audioCachePath(id: string | number, source: string = 'netease'): string {
+  // 腾讯/酷狗的平台 id 是字母数字串（mid / hash），网易云是纯数字，
+  // 统一清洗为「小写字母 + 数字」，既保证跨 id 不冲突，也杜绝路径逃逸。
+  const safe = String(id).toLowerCase().replace(/[^a-z0-9%]/g, '') || '0'
+  const src = source.replace(/[^a-z0-9]/gi, '').toLowerCase() || 'netease'
+  return join(AUDIO_CACHE_DIR, `${src}-${safe}.mp3`)
 }
 
 /** 缓存文件是否可用：存在且非空才算命中，避免上次写一半的残留被当成有效缓存 */
@@ -267,9 +278,10 @@ async function downloadTo(url: string, file: string, expectLen: number): Promise
   }
 }
 
-async function resolveAudio(id: number, name: string, artist: string, duration: number): Promise<AudioResolveResult> {
-  const file = audioCachePath(id)
-  dlog('[resolve] id=%s name=%j duration=%ss acceptRanges? 走缓存即回到本地文件', id, name, duration)
+/** 取源并落地音频。id 为平台 id——网易云是纯数字；腾讯 mid / 酷狗 hash 是字母数字串。 */
+async function resolveAudio(id: string | number, name: string, artist: string, duration: number, source: string = 'netease'): Promise<AudioResolveResult> {
+  const file = audioCachePath(id, source)
+  dlog('[resolve] id=%s source=%s name=%j duration=%ss acceptRanges? 走缓存即回到本地文件', id, source, name, duration)
 
   const cached = await validCached(file)
   if (cached !== null) {
@@ -286,7 +298,7 @@ async function resolveAudio(id: number, name: string, artist: string, duration: 
     if (existsSync(stale)) await removeQuietly(stale)
 
     const q = new URLSearchParams({
-      server: 'netease',
+      server: source,
       type: 'url',
       id: String(id),
       name,
@@ -297,7 +309,7 @@ async function resolveAudio(id: number, name: string, artist: string, duration: 
     const resp = await handleMusicRequest(q)
     const body = (await resp.json()) as { url?: string; reason?: string; via?: string; rejected?: number }
     const directUrl = body.url ? String(body.url) : ''
-    dlog('[resolve] id=%s 取源 HTTP=%s reason=%s via=%s url=%s', id, resp.status, body.reason ?? 'n/a', body.via ?? 'n/a', directUrl ? directUrl.slice(0, 80) : '(无)')
+    dlog('[resolve] id=%s source=%s 取源 HTTP=%s reason=%s via=%s url=%s', id, source, resp.status, body.reason ?? 'n/a', body.via ?? 'n/a', directUrl ? directUrl.slice(0, 80) : '(无)')
 
     if (!directUrl) {
       // handleMusicRequest 已做过候选体检，全被拦下即意味着只有试听片段
@@ -320,12 +332,13 @@ async function resolveAudio(id: number, name: string, artist: string, duration: 
   }
 }
 
-ipcMain.handle('audio:resolve', async (_e, args: { id?: number; name?: string; artist?: string; duration?: number }) => {
+ipcMain.handle('audio:resolve', async (_e, args: { id?: string | number; name?: string; artist?: string; duration?: number; source?: string }) => {
   dlog('[audio:resolve] 收到请求 args=%o', args)
   try {
-    const id = Number(args?.id)
-    if (!Number.isFinite(id) || id <= 0) return { ok: false, reason: 'missing', error: '无效的歌曲 id' }
-    const r = await resolveAudio(id, String(args?.name ?? ''), String(args?.artist ?? ''), Number(args?.duration ?? 0))
+    const rawId = args?.id
+    const id = String(rawId ?? '').trim()
+    if (!id) return { ok: false, reason: 'missing', error: '无效的歌曲 id' }
+    const r = await resolveAudio(id, String(args?.name ?? ''), String(args?.artist ?? ''), Number(args?.duration ?? 0), String(args?.source ?? 'netease'))
     dlog('[audio:resolve] 返回 ok=%s reason=%s path=%s', r.ok, r.reason ?? 'n/a', r.path ?? '(无)')
     return r
   } catch (e) {

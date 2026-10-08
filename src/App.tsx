@@ -9,6 +9,7 @@ import NowPlaying from './components/NowPlaying'
 import SearchPage from './components/SearchPage'
 import RankingPage from './components/RankingPage'
 import Sidebar from './components/Sidebar'
+import LikesPage from './components/LikesPage'
 
 const LS_VIEW = 'guaq.view'
 
@@ -118,7 +119,7 @@ export default function App() {
           break
         case 'f':
         case 'F':
-          if (currentSong) toggleFavorite(currentSong.id, currentSong)
+          if (currentSong) toggleFavorite(currentSong)
           break
         case 'm':
         case 'M':
@@ -162,8 +163,8 @@ export default function App() {
         {view === 'now' && <NowPlaying />}
         {view === 'search' && <SearchPage />}
         {view === 'rank' && <RankingPage />}
-        {view === 'queue' && <Sidebar tab="queue" />}
-        {view === 'likes' && <Sidebar tab="likes" />}
+        {view === 'queue' && <Sidebar />}
+        {view === 'likes' && <LikesPage />}
       </main>
     </div>
   )

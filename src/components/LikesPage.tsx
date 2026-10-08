@@ -1,0 +1,294 @@
+import { useEffect, useRef, useState } from 'react'
+import { Heart, ListMusic, Pencil, Plus, Trash2 } from 'lucide-react'
+import { formatTime, keyOf, sameSong, usePlayer } from '../hooks/usePlayer'
+import type { Song } from '../hooks/usePlayer'
+import { coverUrl } from '../lib/mediaUrl'
+import PlaylistMenu from './PlaylistMenu'
+
+/** 「我的收藏」的虚拟 id：收藏列表(favorites)即默认歌单 */
+const FAV_ID = '__fav'
+
+/** 歌单右键菜单的定位状态（fixed 定位，坐标已收进视口内） */
+interface CtxMenu {
+  pid: string
+  x: number
+  y: number
+}
+
+/**
+ * 收藏页：我的收藏 + 自建歌单。
+ * 点 ♥ 收藏的歌默认进「我的收藏」；再通过行内「添加到歌单」归类到自建歌单。
+ * 同一首歌可同时属于多张歌单。自建歌单支持右键菜单（重命名 / 删除）。
+ */
+export default function LikesPage() {
+  const {
+    favorites,
+    playlists,
+    currentSong,
+    playing,
+    loadAndPlay,
+    toggleFavorite,
+    createPlaylist,
+    deletePlaylist,
+    renamePlaylist,
+    removeFromPlaylist,
+  } = usePlayer()
+
+  // 当前查看的歌单；「我的收藏」不存在于 playlists，用虚拟 id 表示
+  const [activeId, setActiveId] = useState<string>(FAV_ID)
+  const [creating, setCreating] = useState(false)
+  const [newName, setNewName] = useState('')
+  // 右键菜单与重命名（重命名复用新建的胶囊输入框样式，原位替换 chip）
+  const [ctxMenu, setCtxMenu] = useState<CtxMenu | null>(null)
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
+  const ctxRef = useRef<HTMLDivElement>(null)
+
+  // 右键菜单：点外部或按 Esc 关闭（菜单自身区域内的 mousedown 不关，保证点击可达）
+  useEffect(() => {
+    if (!ctxMenu) return
+    const onDown = (e: MouseEvent) => {
+      if (!ctxRef.current?.contains(e.target as Node)) setCtxMenu(null)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCtxMenu(null)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [ctxMenu])
+
+  const activePl = playlists.find((p) => p.id === activeId) ?? null
+  const list: Song[] = activeId === FAV_ID ? favorites : (activePl?.songs ?? [])
+  const activeName = activeId === FAV_ID ? '我的收藏' : (activePl?.name ?? '我的收藏')
+
+  const commitCreate = () => {
+    if (!creating) return
+    const pl = createPlaylist(newName)
+    if (pl) setActiveId(pl.id)
+    setCreating(false)
+    setNewName('')
+  }
+
+  const commitRename = () => {
+    if (!renaming) return
+    renamePlaylist(renaming.id, renaming.name)
+    setRenaming(null)
+  }
+
+  const deletePl = (pid: string) => {
+    const p = playlists.find((pl) => pl.id === pid)
+    if (!p) return
+    if (!window.confirm(`删除歌单「${p.name}」？歌曲不会从收藏或其他歌单消失`)) return
+    deletePlaylist(pid)
+    if (activeId === pid) setActiveId(FAV_ID)
+  }
+
+  return (
+    <aside className="sidebar">
+      <div className="sidebar-head">
+        <span className="sidebar-title">
+          {activeId === FAV_ID ? <Heart size={15} strokeWidth={2} /> : <ListMusic size={15} strokeWidth={2} />}
+          {activeName}
+        </span>
+        <span className="sidebar-count">{list.length}</span>
+      </div>
+
+      <div className="pl-chips">
+        <button
+          type="button"
+          className={`pl-chip${activeId === FAV_ID ? ' on' : ''}`}
+          onClick={() => setActiveId(FAV_ID)}
+        >
+          <Heart size={12} strokeWidth={2} />
+          <span>我的收藏</span>
+          <i>{favorites.length}</i>
+        </button>
+
+        {playlists.map((p) =>
+          renaming?.id === p.id ? (
+            <input
+              key={p.id}
+              className="pl-chip-input"
+              autoFocus
+              value={renaming.name}
+              placeholder="歌单名称，回车确认"
+              maxLength={20}
+              onChange={(e) => setRenaming({ id: p.id, name: e.target.value })}
+              onBlur={commitRename}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitRename()
+                else if (e.key === 'Escape') setRenaming(null)
+              }}
+            />
+          ) : (
+            <button
+              key={p.id}
+              type="button"
+              className={`pl-chip${activeId === p.id ? ' on' : ''}`}
+              onClick={() => setActiveId(p.id)}
+              onContextMenu={(e) => {
+                e.preventDefault()
+                // 右键菜单固定定位于视口，贴近右/下边缘时收进来避免被裁剪
+                setCtxMenu({
+                  pid: p.id,
+                  x: Math.min(e.clientX, window.innerWidth - 210),
+                  y: Math.min(e.clientY, window.innerHeight - 110),
+                })
+              }}
+            >
+              <ListMusic size={12} strokeWidth={2} />
+              <span className="truncate">{p.name}</span>
+              <i>{p.songs.length}</i>
+            </button>
+          )
+        )}
+
+        {creating ? (
+          <input
+            className="pl-chip-input"
+            autoFocus
+            value={newName}
+            placeholder="歌单名称，回车确认"
+            maxLength={20}
+            onChange={(e) => setNewName(e.target.value)}
+            onBlur={commitCreate}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitCreate()
+              else if (e.key === 'Escape') {
+                setCreating(false)
+                setNewName('')
+              }
+            }}
+          />
+        ) : (
+          <button
+            type="button"
+            className="pl-chip add"
+            onClick={() => {
+              setCreating(true)
+              setNewName('')
+            }}
+          >
+            <Plus size={12} strokeWidth={2} />
+            <span>新建歌单</span>
+          </button>
+        )}
+      </div>
+
+      <div className="sidebar-list">
+        {list.length === 0 ? (
+          <p className="sidebar-empty">
+            {activeId === FAV_ID
+              ? '还没有收藏的歌曲，去搜索页点亮 ♥'
+              : '歌单还是空的，去搜索页用「添加到歌单」加入'}
+          </p>
+        ) : (
+          list.map((s, i) => {
+            const active = currentSong ? sameSong(currentSong, s) : false
+            const liked = favorites.some((f) => keyOf(f) === keyOf(s))
+            return (
+              <div
+                key={`${s.id}-${i}`}
+                className={`row${active ? ' on' : ''}`}
+                role="button"
+                tabIndex={0}
+                onClick={() => loadAndPlay(s)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    loadAndPlay(s)
+                  }
+                }}
+              >
+                <span className="row-thumb">
+                  {s.cover ? <img src={coverUrl(s.cover)} alt="" /> : <i className="thumb-empty" />}
+                  {active && playing && (
+                    <i className="row-eq playing" aria-hidden="true">
+                      <i />
+                      <i />
+                      <i />
+                    </i>
+                  )}
+                </span>
+                <span className="row-main">
+                  <b className="truncate">{s.name}</b>
+                  <em className="truncate">
+                    {s.artists}
+                    {s.duration ? ` · ${formatTime(s.duration)}` : ''}
+                  </em>
+                </span>
+                <span className="search-actions">
+                  <button
+                    type="button"
+                    className={`icon-btn ghost${liked ? ' on' : ''}`}
+                    title={liked ? '取消收藏' : '收藏'}
+                    aria-label={liked ? '取消收藏' : '收藏'}
+                    aria-pressed={liked}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      toggleFavorite(s)
+                    }}
+                  >
+                    <Heart size={15} strokeWidth={2} fill={liked ? 'currentColor' : 'none'} />
+                  </button>
+                  <PlaylistMenu song={s} />
+                  <button
+                    type="button"
+                    className="icon-btn ghost"
+                    title={activeId === FAV_ID ? '取消收藏' : '从歌单移除'}
+                    aria-label={activeId === FAV_ID ? '取消收藏' : '从歌单移除'}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      if (activeId === FAV_ID) toggleFavorite(s)
+                      else if (activePl) removeFromPlaylist(activePl.id, keyOf(s))
+                    }}
+                  >
+                    <Trash2 size={14} strokeWidth={2} />
+                  </button>
+                </span>
+              </div>
+            )
+          })
+        )}
+      </div>
+
+      {ctxMenu && (
+        <div
+          className="pl-pop glass-float fixed"
+          role="menu"
+          ref={ctxRef}
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="pl-pop-item"
+            onClick={() => {
+              const p = playlists.find((pl) => pl.id === ctxMenu.pid)
+              if (p) setRenaming({ id: p.id, name: p.name })
+              setCtxMenu(null)
+            }}
+          >
+            <Pencil size={13} strokeWidth={2} />
+            <span>重命名</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="pl-pop-item"
+            onClick={() => {
+              deletePl(ctxMenu.pid)
+              setCtxMenu(null)
+            }}
+          >
+            <Trash2 size={13} strokeWidth={2} />
+            <span>删除歌单</span>
+          </button>
+        </div>
+      )}
+    </aside>
+  )
+}

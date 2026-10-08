@@ -51,7 +51,7 @@ const api = {
    * 取源 → 体检 → 下载落地，返回本地文件路径。
    * 由主进程完成校验与写盘，渲染层不接触直链，也不做任何大对象传输。
    */
-  resolveAudio: (args: { id: number; name: string; artist: string; duration: number }): Promise<AudioResolvePayload> =>
+  resolveAudio: (args: { id: string | number; name: string; artist: string; duration: number; source?: string }): Promise<AudioResolvePayload> =>
     ipcRenderer.invoke('audio:resolve', args),
 
   /** 把本地缓存音频路径包成可走 Range 的协议地址，供 <audio> 拖拽播放 */

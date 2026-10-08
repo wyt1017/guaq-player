@@ -1,12 +1,34 @@
 import { useSyncExternalStore } from 'react'
 
+/** 音源平台。netease 为主源；tencent/kugou 做曲库补充 */
+export type MusicSource = 'netease' | 'tencent' | 'kugou'
+
+export const SOURCE_LABEL: Record<MusicSource, string> = {
+  netease: '网易云',
+  tencent: 'QQ音乐',
+  kugou: '酷狗',
+}
+
+export const SOURCE_LIST: MusicSource[] = ['netease', 'tencent', 'kugou']
+
 export interface Song {
-  id: number
+  /** 平台 id。netease 为纯数字；tencent 为 mid、kugou 为 hash（字母数字串） */
+  id: number | string
   name: string
   artists: string
   /** 秒 */
   duration?: number
   cover?: string
+  /** 该歌曲来自哪个平台，缺省视为网易云 */
+  source?: MusicSource
+}
+
+/** 平台的 id 会冲突（不同厂同 id 是不同歌），用「平台:id」作为去重/身份主键 */
+export function keyOf(song: Pick<Song, 'id' | 'source'>): string {
+  return `${song.source ?? 'netease'}:${song.id}`
+}
+export function sameSong(a?: Pick<Song, 'id' | 'source'> | null, b?: Pick<Song, 'id' | 'source'> | null): boolean {
+  return !!a && !!b && keyOf(a) === keyOf(b)
 }
 
 export interface LyricLine {
@@ -16,9 +38,17 @@ export interface LyricLine {
 
 export type PlayMode = 'order' | 'shuffle' | 'loop'
 
+/** 自建歌单。收藏列表(favorites)即默认歌单「我的收藏」，不在此列 */
+export interface Playlist {
+  id: string
+  name: string
+  songs: Song[]
+}
+
 const LS_QUEUE = 'guaq.queue'
 const LS_VOLUME = 'guaq.volume'
 const LS_FAVORITES = 'guaq.favorites'
+const LS_PLAYLISTS = 'guaq.playlists'
 
 // 音乐 API 访问令牌（与服务端一致，url/lrc 接口校验用）
 const MUSIC_TOKEN = 'guaq-player-2026'
@@ -40,6 +70,18 @@ function loadQueue(): Song[] {
 
 function loadFavorites(): Song[] {
   return loadList(LS_FAVORITES)
+}
+
+function loadPlaylists(): Playlist[] {
+  try {
+    const raw = localStorage.getItem(LS_PLAYLISTS)
+    if (!raw) return []
+    const list = JSON.parse(raw) as Playlist[]
+    if (!Array.isArray(list)) return []
+    return list.filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string' && Array.isArray(p.songs))
+  } catch {
+    return []
+  }
 }
 
 function loadVolume(): number {
@@ -95,16 +137,16 @@ function parseLyric(lrc: string): LyricLine[] {
   return lines.sort((a, b) => a.time - b.time)
 }
 
-async function searchSongs(keyword: string): Promise<Song[]> {
-  // 失败向上抛出（网络异常/上游错误），由调用方区分「搜索失败」与「无结果」；
-  // 上游返回错误对象（非数组）同样视为失败，不能静默当作空结果。
+async function searchSongs(keyword: string, source: MusicSource = 'netease'): Promise<Song[]> {
+  // 失败向上抛异常（网络异常/上游错误），由调用方区分「搜索失败」与「无结果」；
+  // 上游返回错误/错误（非数组）同样视为失败，不能静默当作空结果。
   const json = await musicJson<Array<{
-    id: number
+    id: number | string
     name?: string
     artist?: string[]
     duration?: number
     cover?: string
-  }>>({ server: 'netease', type: 'search', id: keyword, limit: '30' })
+  }>>({ server: source, type: 'search', id: keyword, limit: '50' })
   if (!Array.isArray(json)) throw new Error('search upstream error')
   return json.map((s) => ({
     id: s.id,
@@ -112,6 +154,7 @@ async function searchSongs(keyword: string): Promise<Song[]> {
     artists: (s.artist ?? []).join(', '),
     duration: s.duration && s.duration > 0 ? s.duration : undefined,
     cover: s.cover || undefined,
+    source,
   }))
 }
 
@@ -143,6 +186,7 @@ async function fetchToplistSongs(id: number): Promise<Song[]> {
     artists: (s.artist ?? []).join(', '),
     duration: s.duration && s.duration > 0 ? s.duration : undefined,
     cover: s.cover || undefined,
+    source: 'netease',
   }))
 }
 type UrlFailureReason = 'preview-only' | 'network' | 'upstream' | 'missing'
@@ -178,6 +222,7 @@ async function fetchSongUrl(song: Song): Promise<UrlResult> {
         name: song.name,
         artist: song.artists,
         duration: song.duration ?? 0,
+        source: song.source ?? 'netease',
       })
       console.debug(`[dbg] resolveAudio 返回 ok=${r.ok} reason=${r.reason ?? 'n/a'} path=${r.path ?? '(无)'}`)
       if (r.ok && r.path) return { url: guaq.audioUrl(r.path) }
@@ -189,7 +234,7 @@ async function fetchSongUrl(song: Song): Promise<UrlResult> {
 
   try {
     const json = await musicJson<{ url?: string; reason?: string }>({
-      server: 'netease',
+      server: song.source ?? 'netease',
       type: 'url',
       id: String(song.id),
       // 携带歌名/歌手，供服务端在网易云取不到源时跨平台重搜（提升可播覆盖率）
@@ -207,9 +252,9 @@ async function fetchSongUrl(song: Song): Promise<UrlResult> {
   }
 }
 
-async function fetchLyrics(id: number): Promise<LyricLine[]> {
+async function fetchLyrics(id: number | string, source: MusicSource = 'netease'): Promise<LyricLine[]> {
   try {
-    const json = await musicJson<{ lyric?: string }>({ server: 'netease', type: 'lrc', id: String(id), token: MUSIC_TOKEN })
+    const json = await musicJson<{ lyric?: string }>({ server: source, type: 'lrc', id: String(id), token: MUSIC_TOKEN })
     return parseLyric(json.lyric ?? '')
   } catch {
     return []
@@ -219,7 +264,7 @@ async function fetchLyrics(id: number): Promise<LyricLine[]> {
 // ── 全局共享播放器状态（模块级单例） ──
 let currentSong: Song | null = null
 let playing = false
-let loadingUrlId: number | null = null
+let loadingUrlId: number | string | null = null
 let currentTime = 0
 let duration = 0
 let volume = loadVolume()
@@ -230,6 +275,7 @@ let mode: PlayMode = 'order'
 let audio: HTMLAudioElement | null = null
 let queue: Song[] = loadQueue()
 let favorites: Song[] = loadFavorites()
+let playlists: Playlist[] = loadPlaylists()
 let shuffleOrder: number[] = []
 let analyser: AnalyserNode | null = null
 let audioCtx: AudioContext | null = null
@@ -265,7 +311,7 @@ let pendingRandom = false
 interface Snapshot {
   currentSong: Song | null
   playing: boolean
-  loadingUrlId: number | null
+  loadingUrlId: number | string | null
   currentTime: number
   duration: number
   volume: number
@@ -274,6 +320,7 @@ interface Snapshot {
   queue: Song[]
   mode: PlayMode
   favorites: Song[]
+  playlists: Playlist[]
 }
 
 let snapshot: Snapshot = {
@@ -288,12 +335,13 @@ let snapshot: Snapshot = {
   queue,
   mode,
   favorites,
+  playlists,
 }
 
 const listeners = new Set<() => void>()
 
 function makeSnapshot(): Snapshot {
-  return { currentSong, playing, loadingUrlId, currentTime, duration, volume, lyrics, error, queue, mode, favorites }
+  return { currentSong, playing, loadingUrlId, currentTime, duration, volume, lyrics, error, queue, mode, favorites, playlists }
 }
 
 function emit() {
@@ -336,6 +384,14 @@ function persistFavorites() {
   }
 }
 
+function persistPlaylists() {
+  try {
+    localStorage.setItem(LS_PLAYLISTS, JSON.stringify(playlists))
+  } catch {
+    /* 隐私模式等场景忽略 */
+  }
+}
+
 // ── 随机（洗牌）播放 ──
 // 生成一次全列表洗牌（Fisher-Yates），随机模式下按 shuffleOrder 顺序播放，
 // 播完一轮重新洗牌，保证一轮内不重复、不跳过任何一首。
@@ -355,7 +411,7 @@ function resetShuffleForManual() {
     shuffleOrder = [0]
     return
   }
-  const curIdx = queue.findIndex((s) => s.id === currentSong?.id)
+  const curIdx = queue.findIndex((s) => sameSong(s, currentSong))
   const rest = queue.map((_, i) => i).filter((i) => i !== curIdx)
   for (let i = rest.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1))
@@ -368,7 +424,7 @@ function resetShuffleForManual() {
 function shufflePickIndex(): number {
   if (queue.length <= 1) return 0
   if (shuffleOrder.length !== queue.length) buildShuffleOrder()
-  const curIdx = queue.findIndex((s) => s.id === currentSong?.id)
+  const curIdx = queue.findIndex((s) => sameSong(s, currentSong))
   const pos = curIdx === -1 ? -1 : shuffleOrder.indexOf(curIdx)
   if (pos !== -1 && pos < shuffleOrder.length - 1) return shuffleOrder[pos + 1]
   buildShuffleOrder()
@@ -407,7 +463,7 @@ async function loadAndPlay(song: Song, list?: Song[], manual = false) {
     // 未显式重置队列时，把当前要播的歌补进队列（去重）。
     // 这样「立即播放」的歌会出现在队列里，且自动切歌/切歌后播放过的歌都保留在列，
     // 不会因切歌而从列表消失。
-    if (!queue.some((q) => q.id === song.id)) {
+    if (!queue.some((q) => sameSong(q, song))) {
       queue = [...queue, song]
       persistQueue()
     }
@@ -423,7 +479,7 @@ async function loadAndPlay(song: Song, list?: Song[], manual = false) {
 
   if (manual) resetShuffleForManual()
 
-  const [urlResult, lyricsResult] = await Promise.all([fetchSongUrl(song), fetchLyrics(song.id)])
+  const [urlResult, lyricsResult] = await Promise.all([fetchSongUrl(song), fetchLyrics(song.id, song.source ?? 'netease')])
   // 取源期间用户已点了别的歌：本次结果整体作废，不再创建 Audio（防双音频/跳歌）
   if (seq !== loadSeq) return
   loadingUrlId = null
@@ -439,7 +495,7 @@ async function loadAndPlay(song: Song, list?: Song[], manual = false) {
       return
     }
     const target = pickNext()
-    if (target && target.id !== song.id) scheduleAutoPlay(target)
+    if (target && !sameSong(target, song)) scheduleAutoPlay(target)
     else {
       // 有下一首就继续自动切，只在无处可去时把具体原因摆给用户
       error = FAILURE_TEXT[urlResult.reason ?? 'missing']
@@ -466,8 +522,9 @@ async function loadAndPlay(song: Song, list?: Song[], manual = false) {
     // 否则当前曲已从队列删除（幽灵态）时 pickNext 会因找不到它而跳回队首
     const postponed = pendingNext
     pendingNext = null
-    const target = postponed && queue.some((q) => q.id === postponed.id) ? postponed : pickNext()
-    if (target && target.id !== song.id) scheduleAutoPlay(target)
+    // 音频出错：自动跳到下一首（不从头重播当前曲）
+    const target = postponed && queue.some((q) => sameSong(q, postponed)) ? postponed : pickNext()
+    if (target && !sameSong(target, song)) scheduleAutoPlay(target)
     else {
       error = '音频加载失败，重试或换个歌'
       playing = false
@@ -516,7 +573,7 @@ async function loadAndPlay(song: Song, list?: Song[], manual = false) {
     if (!target && randomize && queue.length > 0) {
       buildShuffleOrder()
       target = queue[shuffleOrder[0]] ?? null
-      if (target && target.id === currentSong?.id) {
+      if (target && sameSong(target, currentSong)) {
         target = queue[shuffleOrder[1]] ?? queue[0] ?? null
       }
     }
@@ -666,7 +723,7 @@ export function readSpectrumBars(count: number): number[] {
 function pickNext(): Song | null {
   if (!currentSong || queue.length === 0) return null
   if (mode === 'shuffle') return queue[shufflePickIndex()]
-  const idx = queue.findIndex((s) => s.id === currentSong!.id)
+  const idx = queue.findIndex((s) => sameSong(s, currentSong))
   if (idx === -1) return queue[0]
   return queue[(idx + 1) % queue.length]
 }
@@ -700,7 +757,7 @@ function next() {
   if (mode === 'shuffle') {
     target = queue[shufflePickIndex()]
   } else {
-    const idx = queue.findIndex((s) => s.id === currentSong!.id)
+    const idx = queue.findIndex((s) => sameSong(s, currentSong))
     target = idx === -1 ? queue[0] : queue[(idx + 1) % queue.length]
   }
   loadAndPlay(target)
@@ -714,7 +771,7 @@ function prev() {
       target = queue[0]
     } else {
       if (shuffleOrder.length !== queue.length) buildShuffleOrder()
-      const curIdx = queue.findIndex((s) => s.id === currentSong!.id)
+      const curIdx = queue.findIndex((s) => sameSong(s, currentSong))
       const pos = curIdx === -1 ? -1 : shuffleOrder.indexOf(curIdx)
       if (pos === -1) {
         target = queue[shufflePickIndex()]
@@ -723,7 +780,7 @@ function prev() {
       }
     }
   } else {
-    const idx = queue.findIndex((s) => s.id === currentSong!.id)
+    const idx = queue.findIndex((s) => sameSong(s, currentSong))
     target = idx === -1 ? queue[0] : queue[(idx - 1 + queue.length) % queue.length]
   }
   loadAndPlay(target)
@@ -785,7 +842,7 @@ function clearQueue() {
 
 /** 加入队列；若当前无播放歌曲则自动开播 */
 function addToQueue(song: Song) {
-  if (queue.some((s) => s.id === song.id)) return
+  if (queue.some((s) => sameSong(s, song))) return
   queue = [...queue, song]
   persistQueue()
   emit()
@@ -794,18 +851,19 @@ function addToQueue(song: Song) {
 
 // 删除歌曲后修正续播目标：若待播目标恰好被删，顺延到它在删除前队列里的
 // 下一首（仍存在于队列且不是当前曲）；找不到则清空，交给 ended 走常规 pickNext
-function revalidatePendingNext(prevQueue: Song[], removed: Set<number>) {
-  if (!pendingNext || !removed.has(pendingNext.id)) return
-  const from = prevQueue.findIndex((s) => s.id === pendingNext!.id)
+// removedKeys 为被删歌曲的复合主键（keyOf）集合，不会错判同 id 异平台。
+function revalidatePendingNext(prevQueue: Song[], removedKeys: Set<string>) {
+  if (!pendingNext || !removedKeys.has(keyOf(pendingNext))) return
+  const from = prevQueue.findIndex((s) => sameSong(s, pendingNext))
   if (from === -1) {
     pendingNext = null
     return
   }
   for (let k = 1; k <= prevQueue.length; k++) {
     const cand = prevQueue[(from + k) % prevQueue.length]
-    if (removed.has(cand.id)) continue
-    if (cand.id === currentSong?.id) continue
-    if (queue.some((q) => q.id === cand.id)) {
+    if (removedKeys.has(keyOf(cand))) continue
+    if (sameSong(cand, currentSong)) continue
+    if (queue.some((q) => sameSong(q, cand))) {
       pendingNext = cand
       return
     }
@@ -814,17 +872,17 @@ function revalidatePendingNext(prevQueue: Song[], removed: Set<number>) {
 }
 
 /** 从队列移除；若移除的是当前歌曲则顺延播放下一首 */
-function removeFromQueue(id: number) {
-  const idx = queue.findIndex((s) => s.id === id)
+function removeFromQueue(key: string) {
+  const idx = queue.findIndex((s) => keyOf(s) === key)
   if (idx === -1) return
-  const removingCurrent = currentSong?.id === id
+  const removingCurrent = currentSong ? keyOf(currentSong) === key : false
   // 记录删除前队列里该曲的下一首，供移除当前曲后续播
   const wasNext = removingCurrent ? queue[(idx + 1) % queue.length] : undefined
   const prevQueue = queue
-  queue = queue.filter((s) => s.id !== id)
+  queue = queue.filter((s) => keyOf(s) !== key)
   persistQueue()
   emit()
-  revalidatePendingNext(prevQueue, new Set([id]))
+  revalidatePendingNext(prevQueue, new Set([key]))
   if (!removingCurrent) return
   if (queue.length === 0) {
     // 移空了：停下
@@ -839,11 +897,11 @@ function removeFromQueue(id: number) {
     emit()
     return
   }
-  // 按当前播放模式决定播完后的续播目标；顺序/循环指向删除前的下一首
+  // 按当前播放器模式决定续播目标；顺序/循环指向删除前的下一首
   if (mode === 'shuffle') {
     pendingRandom = true
     pendingNext = null
-  } else if (wasNext && wasNext.id !== id) {
+  } else if (wasNext && !sameSong(wasNext, currentSong)) {
     pendingNext = wasNext
     pendingRandom = false
   } else {
@@ -852,16 +910,16 @@ function removeFromQueue(id: number) {
   }
 }
 
-/** 批量移除队列；若包含当前歌曲则顺延播放下一首 */
-function removeManyFromQueue(ids: number[]) {
-  if (ids.length === 0) return
-  const set = new Set(ids)
-  const removingCurrent = currentSong ? set.has(currentSong.id) : false
+/** 批量移除队列；keys 为复合主键数组。若包含当前歌曲则顺延播放下一首 */
+function removeManyFromQueue(keys: string[]) {
+  if (keys.length === 0) return
+  const set = new Set(keys)
+  const removingCurrent = currentSong ? set.has(keyOf(currentSong)) : false
   // 记录删除前队列里当前曲的下一首，供移除当前曲后续播
-  const curIdx = removingCurrent ? queue.findIndex((s) => s.id === currentSong!.id) : -1
+  const curIdx = removingCurrent && currentSong ? queue.findIndex((s) => sameSong(s, currentSong)) : -1
   const wasNext = curIdx >= 0 ? queue[(curIdx + 1) % queue.length] : undefined
   const prevQueue = queue
-  queue = queue.filter((s) => !set.has(s.id))
+  queue = queue.filter((s) => !set.has(keyOf(s)))
   persistQueue()
   emit()
   revalidatePendingNext(prevQueue, set)
@@ -883,7 +941,7 @@ function removeManyFromQueue(ids: number[]) {
   if (mode === 'shuffle') {
     pendingRandom = true
     pendingNext = null
-  } else if (wasNext && !set.has(wasNext.id)) {
+  } else if (wasNext && !set.has(keyOf(wasNext))) {
     pendingNext = wasNext
     pendingRandom = false
   } else {
@@ -892,16 +950,69 @@ function removeManyFromQueue(ids: number[]) {
   }
 }
 
-/** 收藏/取消收藏。传id 切换，传完整 Song 时收藏（便于搜索页直接收藏） */
-function toggleFavorite(id: number, song?: Song) {
-  if (favorites.some((s) => s.id === id)) {
-    favorites = favorites.filter((s) => s.id !== id)
+/** 收藏/取消收藏。传完整 Song，按「平台:编号」复合主键去重切换（兼容同 id 异平台）。 */
+function toggleFavorite(song: Song) {
+  const key = keyOf(song)
+  if (favorites.some((s) => keyOf(s) === key)) {
+    favorites = favorites.filter((s) => keyOf(s) !== key)
   } else {
-    const target = song ?? queue.find((s) => s.id === id) ?? currentSong
-    if (!target || target.id !== id) return
-    favorites = [...favorites, target]
+    favorites = [...favorites, song]
   }
   persistFavorites()
+  emit()
+}
+
+// ── 自建歌单 ──
+// 「我的收藏」由 favorites 直接充当（点 ♥ 默认进收藏），自建歌单单独持久化。
+// 同一首歌允许同时存在于多张歌单，与主流音乐 App 行为一致。
+
+/** 新建歌单；名称为空返回 null。返回实例便于调用方立即选中它 */
+function createPlaylist(name: string): Playlist | null {
+  const n = name.trim()
+  if (!n) return null
+  const pl: Playlist = {
+    id: `pl_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    name: n,
+    songs: [],
+  }
+  playlists = [...playlists, pl]
+  persistPlaylists()
+  emit()
+  return pl
+}
+
+/** 删除自建歌单（不影响「我的收藏」与播放队列） */
+function deletePlaylist(id: string) {
+  if (!playlists.some((p) => p.id === id)) return
+  playlists = playlists.filter((p) => p.id !== id)
+  persistPlaylists()
+  emit()
+}
+
+/** 重命名歌单；空名或 id 不存在则忽略 */
+function renamePlaylist(id: string, name: string) {
+  const n = name.trim()
+  if (!n || !playlists.some((p) => p.id === id)) return
+  playlists = playlists.map((p) => (p.id === id ? { ...p, name: n } : p))
+  persistPlaylists()
+  emit()
+}
+
+/** 把歌曲加入歌单（按复合主键去重） */
+function addToPlaylist(pid: string, song: Song) {
+  const pl = playlists.find((p) => p.id === pid)
+  if (!pl || pl.songs.some((s) => sameSong(s, song))) return
+  playlists = playlists.map((p) => (p.id === pid ? { ...p, songs: [...p.songs, song] } : p))
+  persistPlaylists()
+  emit()
+}
+
+/** 从歌单移除歌曲 */
+function removeFromPlaylist(pid: string, songKey: string) {
+  const pl = playlists.find((p) => p.id === pid)
+  if (!pl || !pl.songs.some((s) => keyOf(s) === songKey)) return
+  playlists = playlists.map((p) => (p.id === pid ? { ...p, songs: p.songs.filter((s) => keyOf(s) !== songKey) } : p))
+  persistPlaylists()
   emit()
 }
 
@@ -925,6 +1036,11 @@ export function usePlayer() {
     removeManyFromQueue,
     clearQueue,
     toggleFavorite,
+    createPlaylist,
+    deletePlaylist,
+    renamePlaylist,
+    addToPlaylist,
+    removeFromPlaylist,
     searchSongs,
     fetchToplists,
     fetchToplistSongs,

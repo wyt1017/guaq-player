@@ -1,24 +1,18 @@
 import { useState } from 'react'
 import { Check, ListChecks, ListMusic, Trash2, X } from 'lucide-react'
-import { formatTime, usePlayer } from '../hooks/usePlayer'
+import { formatTime, keyOf, usePlayer } from '../hooks/usePlayer'
 import type { Song } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
 
-interface SidebarProps {
-  /** 'queue' 看播放队列，'likes' 看收藏 */
-  tab: 'queue' | 'likes'
-}
+/** 侧栏面板：播放队列。列表项可点击切歌；支持多选批量删除。 */
+export default function Sidebar() {
+  const { queue, currentSong, playing, loadAndPlay, removeManyFromQueue } = usePlayer()
 
-/** 侧栏面板：播放队列与收藏。列表项可点击切歌、悬停删除；队列支持多选批量删除。 */
-export default function Sidebar({ tab }: SidebarProps) {
-  const { queue, currentSong, playing, loadAndPlay, removeManyFromQueue, favorites } = usePlayer()
-
-  const list: Song[] = tab === 'queue' ? queue : favorites
-  const isQueue = tab === 'queue'
+  const list: Song[] = queue
 
   const [multi, setMulti] = useState(false)
-  // 多选模式下勾选的歌曲 id
-  const [selected, setSelected] = useState<Set<number>>(new Set())
+  // 多选模式下勾选的歌曲复合主键
+  const [selected, setSelected] = useState<Set<string>>(new Set())
 
   const enterMulti = () => {
     setMulti(true)
@@ -29,17 +23,17 @@ export default function Sidebar({ tab }: SidebarProps) {
     setSelected(new Set())
   }
 
-  const toggleSelect = (id: number) => {
+  const toggleSelect = (key: string) => {
     setSelected((prev) => {
       const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
       return next
     })
   }
 
   const toggleSelectAll = () => {
-    setSelected((prev) => (prev.size === list.length ? new Set() : new Set(list.map((s) => s.id))))
+    setSelected((prev) => (prev.size === list.length ? new Set() : new Set(list.map((s) => keyOf(s)))))
   }
 
   const deleteSelected = () => {
@@ -55,12 +49,11 @@ export default function Sidebar({ tab }: SidebarProps) {
       <div className="sidebar-head">
         <span className="sidebar-title">
           <ListMusic size={15} strokeWidth={2} />
-          {isQueue ? '播放队列' : '我的收藏'}
+          播放队列
         </span>
         <span className="sidebar-count">{multi ? `${selectedCount}/${list.length}` : list.length}</span>
 
-        {isQueue &&
-          list.length > 0 &&
+        {list.length > 0 &&
           (multi ? (
             <>
               <button type="button" className="icon-btn ghost" title="全选" aria-label="全选" onClick={toggleSelectAll}>
@@ -89,41 +82,38 @@ export default function Sidebar({ tab }: SidebarProps) {
 
       <div className="sidebar-list">
         {list.length === 0 ? (
-          <p className="sidebar-empty">{isQueue ? '列表还是空的，去搜索页添加歌曲' : '还没有收藏的歌曲'}</p>
+          <p className="sidebar-empty">列表还是空的，去搜索页添加歌曲</p>
         ) : (
           list.map((s, i) => {
-            const active = currentSong?.id === s.id
-            const checked = selected.has(s.id)
-            const inMulti = multi && isQueue
+            const active = currentSong ? keyOf(currentSong) === keyOf(s) : false
+            const checked = selected.has(keyOf(s))
             return (
               <div
-                key={`${s.id}-${i}`}
-                className={`row${active ? ' on' : ''}${inMulti ? ' multi' : ''}${inMulti && checked ? ' sel' : ''}`}
+                key={`${keyOf(s)}-${i}`}
+                className={`row${active ? ' on' : ''}${multi ? ' multi' : ''}${multi && checked ? ' sel' : ''}`}
                 role="button"
                 tabIndex={0}
                 onClick={() => {
-                  if (inMulti) {
-                    toggleSelect(s.id)
+                  if (multi) {
+                    toggleSelect(keyOf(s))
                     return
                   }
-                  // 队列与收藏的行点击都播放歌曲；不再用 toggleFavorite，
-                  // 否则点一下收藏就被移除、从列表消失。
                   loadAndPlay(s)
                 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault()
-                    if (inMulti) toggleSelect(s.id)
+                    if (multi) toggleSelect(keyOf(s))
                     else loadAndPlay(s)
                   }
                 }}
               >
-                {inMulti && (
+                {multi && (
                   <span
                     className={`row-check${checked ? ' on' : ''}`}
                     onClick={(e) => {
                       e.stopPropagation()
-                      toggleSelect(s.id)
+                      toggleSelect(keyOf(s))
                     }}
                     aria-hidden="true"
                   >
@@ -132,7 +122,7 @@ export default function Sidebar({ tab }: SidebarProps) {
                 )}
                 <span className="row-thumb">
                   {s.cover ? <img src={coverUrl(s.cover)} alt="" /> : <i className="thumb-empty" />}
-                  {!inMulti && active && playing && (
+                  {active && playing && (
                     <i className="row-eq playing" aria-hidden="true">
                       <i />
                       <i />

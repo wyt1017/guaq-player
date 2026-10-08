@@ -47,6 +47,16 @@
   -webkit-app-region: no-drag;
 }
 
+/* 关键修复：标题栏裸元素（品牌/播放信息/窗口控件）必须提升为定位元素。
+   静态定位时这些元素的像素在合成阶段会丢失（本机 Chromium 合成器缺陷），
+   表现为右上角按钮「看不见」但 DOM/hover 一切正常。 */
+.titlebar-brand,
+.titlebar-now,
+.win-ctrls {
+  position: relative;
+  z-index: 1;
+}
+
 .titlebar-brand {
   display: flex;
   align-items: center;
@@ -167,14 +177,21 @@
   place-items: center;
   width: 40px;
   height: 32px;
-  color: var(--text-low);
+  /* 白色图标确保深色标题栏上清晰可辨 */
+  color: #ffffff;
   border-radius: 8px;
   transition: color 0.18s var(--ease), background-color 0.18s var(--ease);
 }
 
+.win-ctrls button svg {
+  stroke: #ffffff;
+  fill: #ffffff;
+  stroke-width: 2;
+}
+
 .win-ctrls button:hover {
-  color: var(--text-hi);
-  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.12);
 }
 
 .win-ctrls button.close:hover {
@@ -567,6 +584,38 @@
   color: var(--text-low);
 }
 
+/* 搜索平台选择：单平台切换 + 合并搜索 */
+.source-picker {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.source-picker-label {
+  font-size: 12px;
+  color: var(--text-low);
+  margin-right: 2px;
+}
+.src-chip {
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--glass-a) 60%, transparent);
+  color: var(--text-mid);
+  border-radius: 99px;
+  padding: 5px 14px;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.18s, color 0.18s, background 0.18s;
+}
+.src-chip:hover {
+  color: var(--text);
+  border-color: var(--glass-b);
+}
+.src-chip.on {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
 .search-input {
   flex: 1;
   min-width: 0;
@@ -583,6 +632,111 @@
 
 .search-spin {
   animation: spin 1s linear infinite;
+}
+
+/* 手动搜索按钮：搜索框末尾的主题渐变胶囊 */
+.search-go {
+  flex: none;
+  padding: 7px 18px;
+  border-radius: 99px;
+  font-size: 13px;
+  font-weight: 560;
+  letter-spacing: 0.06em;
+  color: #fff;
+  background: linear-gradient(135deg, var(--guaq-primary), var(--guaq-accent));
+  box-shadow: 0 2px 14px color-mix(in srgb, var(--guaq-primary) 45%, transparent);
+  transition: filter 0.18s var(--ease), opacity 0.18s var(--ease), transform 0.18s var(--ease);
+}
+
+.search-go:hover:not(:disabled) {
+  filter: brightness(1.12);
+}
+
+.search-go:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.search-go:disabled {
+  opacity: 0.45;
+}
+
+/* ── 搜索历史（仅空闲态展示） ────────────────────────────────────── */
+
+.search-history {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 2px 2px 10px;
+}
+
+.sh-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  letter-spacing: 0.05em;
+  color: var(--text-dim);
+}
+
+.sh-clear {
+  padding: 3px 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+  transition: color 0.18s var(--ease), background-color 0.18s var(--ease);
+}
+
+.sh-clear:hover {
+  color: var(--text-hi);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.sh-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sh-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  max-width: 220px;
+  padding: 5px 5px 5px 12px;
+  border-radius: 99px;
+  background: var(--glass-fill);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 13px;
+  color: var(--text-mid);
+  transition: color 0.18s var(--ease), border-color 0.18s var(--ease), background-color 0.18s var(--ease);
+}
+
+.sh-chip:hover {
+  color: var(--text-hi);
+  border-color: rgba(255, 255, 255, 0.15);
+}
+
+.sh-term {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
+}
+
+.sh-del {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: var(--text-dim);
+  transition: color 0.18s var(--ease), background-color 0.18s var(--ease);
+}
+
+.sh-del:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .search-results {
@@ -804,6 +958,46 @@
   color: var(--text-dim);
 }
 
+.row-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.row-title b {
+  min-width: 0;
+}
+
+.src-badge {
+  flex: none;
+  font-size: 9.5px;
+  line-height: 1;
+  padding: 2.5px 6px;
+  border-radius: 6px;
+  letter-spacing: 0.02em;
+  border: 1px solid;
+}
+
+/* 每个平台一个亮色圆角框，扫一眼即可分辨来源 */
+.src-badge.src-netease {
+  color: #ff6b72;
+  border-color: rgba(236, 65, 65, 0.45);
+  background: rgba(236, 65, 65, 0.14);
+}
+
+.src-badge.src-tencent {
+  color: #3ddc97;
+  border-color: rgba(49, 194, 124, 0.45);
+  background: rgba(49, 194, 124, 0.13);
+}
+
+.src-badge.src-kugou {
+  color: #58a6ff;
+  border-color: rgba(74, 158, 242, 0.45);
+  background: rgba(74, 158, 242, 0.14);
+}
+
 .row.on .row-main b {
   color: var(--text-hi);
 }
@@ -900,4 +1094,169 @@
 :focus-visible {
   outline: 2px solid color-mix(in srgb, var(--guaq-primary) 68%, transparent);
   outline-offset: 2px;
+}
+
+/* ── 搜索结果计数 ───────────────────────────────────────────────────── */
+
+.search-count {
+  flex: none;
+  margin-top: -8px;
+  padding: 0 10px;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  color: var(--text-dim);
+}
+
+/* ── 「添加到歌单」行内弹层 ─────────────────────────────────────────── */
+
+.pl-menu {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+}
+
+.pl-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  min-width: 190px;
+  max-height: 246px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  /* 覆盖 .glass-float 的 24px 大圆角，小弹层用小圆角 */
+  border-radius: 14px;
+}
+
+/* 列表滚动容器会裁剪向下弹出的菜单：靠近视口下沿时改为向上弹 */
+.pl-pop.up {
+  top: auto;
+  bottom: calc(100% + 8px);
+}
+
+/* 右键上下文菜单：fixed 定位，left/top 由内联样式给出 */
+.pl-pop.fixed {
+  top: auto;
+  right: auto;
+  bottom: auto;
+}
+
+.pl-pop-empty {
+  padding: 12px 14px;
+  font-size: 12px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.pl-pop-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  color: var(--text-mid);
+  text-align: left;
+  transition: background-color 0.18s var(--ease), color 0.18s var(--ease);
+}
+
+.pl-pop-item:hover {
+  color: var(--text-hi);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.pl-pop-item > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.pl-pop-item i {
+  flex: none;
+  font-style: normal;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.pl-pop-item.in i {
+  color: var(--guaq-accent);
+}
+
+/* 菜单展开期间保持行内操作可见（否则悬停移向弹层时操作区会淡出），
+   并抬升该行的层叠顺序，避免弹层被相邻行盖住 */
+.search-actions:has(.pl-pop) {
+  opacity: 1;
+}
+
+.row:focus-within {
+  z-index: 5;
+}
+
+/* ── 收藏页歌单 chips ──────────────────────────────────────────────── */
+
+.pl-chips {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 14px;
+}
+
+.pl-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 170px;
+  padding: 6px 12px;
+  border-radius: 99px;
+  font-size: 12px;
+  color: var(--text-mid);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  transition: color 0.2s var(--ease), background-color 0.2s var(--ease), border-color 0.2s var(--ease);
+}
+
+.pl-chip:hover {
+  color: var(--text-hi);
+}
+
+.pl-chip.on {
+  color: var(--text-hi);
+  background: color-mix(in srgb, var(--guaq-primary) 17%, transparent);
+  border-color: color-mix(in srgb, var(--guaq-primary) 34%, transparent);
+}
+
+.pl-chip > span {
+  min-width: 0;
+}
+
+.pl-chip i {
+  flex: none;
+  font-style: normal;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+
+.pl-chip.add {
+  color: var(--text-low);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.pl-chip-input {
+  width: 150px;
+  padding: 6px 12px;
+  border-radius: 99px;
+  font-size: 12px;
+  color: var(--text-hi);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid color-mix(in srgb, var(--guaq-primary) 42%, transparent);
+  outline: none;
+}
+
+.pl-chip-input::placeholder {
+  color: var(--text-low);
 }

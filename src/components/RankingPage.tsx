@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { ListPlus, Loader2, Play } from 'lucide-react'
-import { formatTime, usePlayer } from '../hooks/usePlayer'
+import { Loader2 } from 'lucide-react'
+import { keyOf, usePlayer } from '../hooks/usePlayer'
 import type { Song, Toplist } from '../hooks/usePlayer'
-import { coverUrl } from '../lib/mediaUrl'
+import SongRow from './SongRow'
 
 type ListStatus = 'idle' | 'loading' | 'done' | 'error'
 
@@ -79,53 +79,17 @@ export default function RankingPage() {
           {status === 'idle' && <p className="search-empty">正在加载榜单…</p>}
           {status === 'done' && songs.length === 0 && <p className="search-empty">这个榜单暂时没有歌曲</p>}
 
-          {songs.map((s, i) => {
-            const liked = favorites.some((f) => f.id === s.id)
-            return (
-              <div key={`${s.id}-${i}`} className="row search-row">
-                <span className="row-rank">{i + 1}</span>
-                <span className="row-thumb">
-                  {s.cover ? <img src={coverUrl(s.cover)} alt="" /> : <i className="thumb-empty" />}
-                </span>
-                <span className="row-main">
-                  <b className="truncate">{s.name}</b>
-                  <em className="truncate">
-                    {s.artists}
-                    {s.duration ? ` · ${formatTime(s.duration)}` : ''}
-                  </em>
-                </span>
-                <span className="search-actions">
-                  <button
-                    type="button"
-                    className={`icon-btn ghost${liked ? ' on' : ''}`}
-                    title={liked ? '取消收藏' : '收藏'}
-                    aria-label={liked ? '取消收藏' : '收藏'}
-                    onClick={() => toggleFavorite(s.id, s)}
-                  >
-                    <span aria-hidden="true">{liked ? '♥' : '♡'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn ghost"
-                    title="加入队列"
-                    aria-label="加入队列"
-                    onClick={() => addToQueue(s)}
-                  >
-                    <ListPlus size={16} strokeWidth={2} />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn solid"
-                    title="立即播放"
-                    aria-label="立即播放"
-                    onClick={() => loadAndPlay(s)}
-                  >
-                    <Play size={15} strokeWidth={2} fill="currentColor" />
-                  </button>
-                </span>
-              </div>
-            )
-          })}
+          {songs.map((s, i) => (
+            <SongRow
+              key={`${s.id}-${i}`}
+              song={s}
+              rank={i + 1}
+              liked={favorites.some((f) => keyOf(f) === keyOf(s))}
+              onToggleLike={(song) => toggleFavorite(song)}
+              onEnqueue={addToQueue}
+              onPlay={(song) => loadAndPlay(song)}
+            />
+          ))}
         </div>
       </div>
     </section>

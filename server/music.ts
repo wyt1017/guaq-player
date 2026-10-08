@@ -22,7 +22,10 @@ interface NeteaseSong {
   dt?: number
 }
 
-const SERVERS = ['netease']
+// 支持的音乐源平台。
+// netease 走官方 eapi（含取源多级回退）；tencent/kugou 仅用其搜索/歌单/封面做曲库补充，
+// 取源走下方各自的自研直链接口（@meting/core 1.6.1 在这两平台的 urlDecode 取源有缺陷）。
+const SERVERS = ['netease', 'tencent', 'kugou']
 const TYPES = ['search', 'song', 'album', 'artist', 'playlist', 'lrc', 'url', 'pic', 'toplist']
 
 // url/lrc 接口的访问令牌（前端同源请求携带，避免接口被外部无谓调用）。
@@ -128,6 +131,112 @@ async function injahowUrl(id: string): Promise<string> {
   } finally {
     clearTimeout(timer)
   }
+}
+
+// ── 腾讯(QQ音乐) 取源 ──
+// @meting/core 1.6.1 的 tencent urlDecode 会一次请求 7 个码率档的 vkey，且依赖
+// midurlinfo 与 songMID 严格对齐，实测经常整体返回空。这里复刻其底层连调用更稳：
+// 先取首歌的 file/type，再对单个首选码率发起 vkey.GetVkeyServer，直接拼直链。
+// 匿名( uin=0 )即可，VIP 曲目依然拿不到完整音源，但普通曲目可稳定覆盖。
+function tencentUrl(mid: string): Promise<string> {
+  return _qqJson(mid, 320)
+}
+
+async function tencentVkey(
+  songmid: string,
+  type: string,
+  codec: string,
+  ext: string,
+  headers: Record<string, string>,
+  signal: AbortSignal
+): Promise<string> {
+  const guid = String(Math.floor(1e10 * Math.random()))
+  const filename = `${codec}${songmid}.${ext}`
+  const req = {
+    req_0: {
+      module: 'vkey.GetVkeyServer',
+      method: 'CgiGetVkey',
+      param: { guid, songmid: [songmid], filename: [filename], songtype: [type], uin: 0, loginflag: 0, platform: '20' },
+    },
+  }
+  const vUrl = `https://u.y.qq.com/cgi-bin/musicu.fcg?format=json&platform=yqq.json&needNewCode=0&data=${encodeURIComponent(JSON.stringify(req))}`
+  const res = await fetch(vUrl, { headers, signal })
+  if (!res.ok) return ''
+  const j = (await res.json()) as { req_0?: { data?: { sip?: string[]; midurlinfo?: Array<{ purl?: string }> } } }
+  const info = j?.req_0?.data?.midurlinfo?.[0]
+  if (info?.purl) return `${j.req_0?.data?.sip?.[0] || ''}${info.purl}`
+  return ''
+}
+
+// ── 酷狗 取源 ──
+// @meting/core 的 kugou legacy 取源读的是 data[0].relate_goods，与实际响应结构不符。
+// 这里改为：先经 get_res_privilege 拿候选 hash，对每个候选逐个走 trackercdn 取直链。
+// 匿名哈希即覆盖绝大多数普通曲目；取源失败返回空，由上层走缓存/回退。
+function kugouUrl(hash: string): Promise<string> {
+  return _kugou(hash)
+}
+
+// 这两个平台仅作曲库补充，无需对外导出。
+async function _qqJson(mid: string, _br: number): Promise<string> {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 10000)
+  const qqHeaders = {
+    'User-Agent': 'QQ%E9%9F%B3%E4%B9%90/54409 CFNetwork/901.1 Darwin/17.6.0 (x86_64)',
+    Referer: 'http://y.qq.com',
+  }
+  try {
+    const detailUrl = `https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg?songmid=${encodeURIComponent(mid)}&platform=yqq&format=json`
+    const songReq = await fetch(detailUrl, { headers: qqHeaders, signal: ctrl.signal })
+    if (!songReq.ok) return ''
+    const detail = (await songReq.json()) as {
+      data?: Array<{ mid: string; type: string; file: Record<string, number | string> }>
+    }
+    const song = detail?.data?.[0]
+    if (!song?.file || !song.mid) return ''
+    // 文件名/直链必须用 file.media_mid（而非 songmid），否则 vkey 服务端返回 code:10006。
+    const mediaMid = (song.file.media_mid as string) || song.mid
+    const tries = [
+      ['size_320mp3', 'M800', 'mp3'],
+      ['size_128mp3', 'M500', 'mp3'],
+      ['size_192aac', 'C600', 'm4a'],
+      ['size_96aac', 'C400', 'm4a'],
+    ]
+    for (const [sizeKey, codec, ext] of tries) {
+      if (typeof song.file[sizeKey] !== 'number' || (song.file[sizeKey] as number) <= 0) continue
+      const uri = await tencentVkey(mediaMid, String(song.type), codec, ext, qqHeaders, ctrl.signal)
+      if (uri) return uri
+    }
+  } catch {
+    /* 主源失败，返回空走回退 */
+  } finally {
+    clearTimeout(timer)
+  }
+  return ''
+}
+
+async function _kugou(hash: string): Promise<string> {
+  const pr = await fetch('http://media.store.kugou.com/v1/get_res_privilege', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      relate: '1', userid: '0', vip: '0', appid: '1000', token: '', behavior: 'download',
+      area_code: '1', clientver: '8990', resource: JSON.stringify([{ id: 0, type: 'audio', hash }]),
+    }).toString(),
+  }).then((r) => r.json() as Promise<{
+    data?: Array<{ url?: string; hash?: string; relate_goods?: Array<{ hash?: string; url?: string }> }>
+  }>)
+  const data = pr?.data?.[0]
+  if (!data) return ''
+  if (data.url) return data.url
+  const hashes = [data.hash, ...(data.relate_goods || []).map((g) => g.hash)].filter(Boolean) as string[]
+  for (const h of hashes) {
+    const track = await fetch(
+      `http://trackercdn.kugou.com/i/v2/?hash=${encodeURIComponent(h)}&key=${createHash('md5').update(h + 'kgcloudv2').digest('hex')}&pid=3&behavior=play&cmd=25&version=8990`
+    ).then((r) => r.json() as Promise<{ url?: string | string[] }>)
+    const u = track?.url
+    if (u) return Array.isArray(u) ? u[0] : u
+  }
+  return ''
 }
 
 // 跨源回退：用「歌名 + 歌手」在网易云重搜同曲目的其他上传版本，返回候选直链列表。
@@ -296,9 +405,60 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
   let raw: string
   try {
     switch (type) {
-      case 'search':
-        raw = await meting.search(id, { type: 1, limit: Number(query.get('limit') || 12) })
+      case 'search': {
+        const limit = Number(query.get('limit') || 12)
+        if (server === 'kugou') {
+          // 酷狗：meting format 会丢掉 album_id / duration，且其 pic() 依赖的
+          // getSongInfo imgUrl 已不稳定（常返回空或歌手头像）。改用原始搜索
+          // 响应自行组装，并按专辑去重调专辑信息接口取真实专辑封面。
+          meting.format(false)
+          const rawText = await meting.search(id, { type: 1, limit })
+          meting.format(true)
+          type KugouItem = {
+            hash?: string
+            songname?: string
+            filename?: string
+            singername?: string
+            album_name?: string
+            album_id?: number | string
+            duration?: number
+          }
+          let info: KugouItem[] = []
+          try {
+            info = (JSON.parse(rawText) as { data?: { info?: KugouItem[] } })?.data?.info ?? []
+          } catch {
+            info = []
+          }
+          const coverCache = new Map<string, Promise<string>>()
+          const albumCover = (albumId: string): Promise<string> => {
+            let p = coverCache.get(albumId)
+            if (!p) {
+              p = fetch(`http://mobilecdn.kugou.com/api/v3/album/info?albumid=${encodeURIComponent(albumId)}`, {
+                headers: { 'User-Agent': 'IPhone-8990-searchSong' },
+              })
+                .then((r) => r.json() as Promise<{ data?: { imgurl?: string } }>)
+                .then((j) => (j.data?.imgurl || '').replace('{size}', '240'))
+                .catch(() => '')
+              coverCache.set(albumId, p)
+            }
+            return p
+          }
+          const list = await Promise.all(
+            info.map(async (t) => ({
+              id: String(t.hash || ''),
+              name: String(t.songname || t.filename || ''),
+              artist: String(t.singername || '').split('、').filter(Boolean),
+              album: String(t.album_name || ''),
+              duration: Number(t.duration) > 0 ? Number(t.duration) : 0,
+              cover: t.album_id ? await albumCover(String(t.album_id)) : '',
+              source: 'kugou',
+            })),
+          )
+          return json(list)
+        }
+        raw = await meting.search(id, { type: 1, limit })
         break
+      }
       case 'song':
         raw = await meting.song(id)
         break
@@ -312,7 +472,9 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
         raw = await meting.playlist(id)
         break
       case 'url':
-        raw = await meting.url(id, 128)
+        // tencent/kugou 的 meting urlDecode 有缺陷（见上方自研取源注释）：
+        // 容忍其抛错或返回空，由下方候选链里的自研直链兜底。
+        raw = await meting.url(id, 128).catch(() => 'null')
         break
       case 'lrc':
         raw = await meting.lyric(id)
@@ -336,9 +498,11 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
   }
 
   if (type === 'url') {
-    // 完整性体检需要 duration。前端从搜索结果里已有该值，直接传入；
-    // 缺失时回查一次歌曲详情（多一次上游请求，但不阻塞主流程）。
-    let durationSec = Number(query.get('duration') || 0)
+    // tencent/kugou 不再单独短路：让它们的自研直链作为候选进入下方「质量优先 +
+    // 完整性体检」的公共链路。这样即使两平台的直链接口对某曲目返回空/VIP 受限，
+    // 也能继续回退到网易云同名重搜与国内中继，取到完整音源；同时保留平台直链优先。
+    // （自研直链见上方 tencentUrl/kugouUrl 注释，meting 对这两平台取源有缺陷。）
+     let durationSec = Number(query.get('duration') || 0)
     if (!durationSec) {
       try {
         const detail = JSON.parse(await meting.song(id)) as Record<string, unknown>
@@ -351,11 +515,22 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
 
     // 候选源按「质量优先」排序，逐个校验：官方 eapi 最可靠但常给片段，
     // 国内中继与网易云同名重搜作为回退。任一候选通过体检即返回。
+    // tencent/kugou 优先走各自的自研直链（vkey / tracker），meting 对这两个
+    // 平台的取源有缺陷；其返回的直链也排在候选前列。
     const eapiUrl = data?.url ? String(data.url) : ''
     const candidates: Array<{ url: string; via: string }> = []
+    // 平台自研直链优先：tencent 走 vkey，kugou 走 tracker；netease 走官方 eapi。
+    if (server === 'tencent') candidates.push({ url: await tencentUrl(id), via: 'tencent-vkey' })
+    if (server === 'kugou') candidates.push({ url: await kugouUrl(id), via: 'kugou-tracker' })
     if (eapiUrl) candidates.push({ url: eapiUrl, via: 'netease-eapi' })
-    candidates.push({ url: await gdstudioUrl(id), via: 'gdstudio' })
-    candidates.push({ url: await injahowUrl(id), via: 'injahow' })
+    // gdstudio / injahow 都是网易云系中继，只对 netease 的歌曲 id 有效；
+    // 对 tencent/kugou 的 mid/hash 会白白多两次无效上游请求，故仅网易云开启。
+    if (server === 'netease') {
+      candidates.push({ url: await gdstudioUrl(id), via: 'gdstudio' })
+      candidates.push({ url: await injahowUrl(id), via: 'injahow' })
+    }
+    // 关键词（歌名+歌手）同名重搜：主源受限时用另一首重传/现场版补位，
+    // 对 tencent/kugou 而言这正是缺失直链时真正管用的回退，故保留。
     if (name) {
       for (const u of await crossServerFallback(name, artist, id)) {
         candidates.push({ url: u, via: 'netease-alt' })
@@ -387,5 +562,24 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
   }
 
   if (type === 'lrc') return json({ lyric: data?.lyric || '', tlyric: data?.tlyric || '' })
+
+  // 搜索结果补封面：netease 的 patchNetease 已在 format 里带 cover，
+  // 腾讯 meting format 只给 pic_id（专辑 mid），在此模板拼接补 cover；
+  // 酷狗已在 search 分支自行组装（含封面），不会走到这里。
+  if (type === 'search' && Array.isArray(data)) {
+    await Promise.all(
+      data.map(async (it) => {
+        const r = it as Record<string, unknown>
+        if (r.cover || r.pic_url) return
+        const picId = String(r.pic_id ?? '')
+        if (!picId) return
+        if (server === 'tencent') {
+          // 腾讯封面 = 专辑 mid 拼接（纯模板，无上游请求）
+          r.cover = `https://y.gtimg.cn/music/photo_new/T002R300x300M000${picId}.jpg?max_age=2592000`
+        }
+      }),
+    )
+  }
+
   return json(data)
 }

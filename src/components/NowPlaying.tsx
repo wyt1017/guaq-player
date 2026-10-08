@@ -12,7 +12,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react'
-import { formatTime, usePlayer } from '../hooks/usePlayer'
+import { formatTime, keyOf, usePlayer } from '../hooks/usePlayer'
 import type { PlayMode } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
 import Scrubber from './Scrubber'
@@ -102,7 +102,7 @@ export default function NowPlaying() {
   const loading = loadingUrlId !== null
   const ModeIcon = MODE_ICON[mode]
   const VolumeIcon = volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2
-  const liked = currentSong ? favorites.some((f) => f.id === currentSong.id) : false
+  const liked = currentSong ? favorites.some((f) => keyOf(f) === keyOf(currentSong)) : false
 
   return (
     <section className="np">
@@ -179,7 +179,7 @@ export default function NowPlaying() {
                 aria-label={liked ? '取消收藏' : '收藏'}
                 aria-pressed={liked}
                 disabled={!currentSong}
-                onClick={() => currentSong && toggleFavorite(currentSong.id, currentSong)}
+                onClick={() => currentSong && toggleFavorite(currentSong)}
               >
                 <Heart size={17} strokeWidth={2} fill={liked ? 'currentColor' : 'none'} />
               </button>
