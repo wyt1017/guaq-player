@@ -60,6 +60,28 @@ const api = {
   minimize: (): Promise<void> => ipcRenderer.invoke('win:minimize'),
   toggleMaximize: (): Promise<boolean> => ipcRenderer.invoke('win:toggle-maximize'),
   close: (): Promise<void> => ipcRenderer.invoke('win:close'),
+
+  // ── 桌面歌词浮窗 ──
+  /** 开关桌面歌词浮窗（显示/隐藏/创建） */
+  lyricToggle: (): void => { ipcRenderer.send('lyric:toggle') },
+  /** 下发一组歌词（上一/当前/下一 + 是否播放）给主进程 → 浮窗 */
+  lyricSet: (payload: { prev?: string; line?: string; next?: string; playing: boolean }): void => {
+    ipcRenderer.send('lyric:set', payload)
+  },
+  /** 订阅浮窗歌词数据（仅供浮窗页面自身使用） */
+  onLyric: (cb: (data: { prev?: string; line?: string; next?: string; playing: boolean }) => void): void => {
+    ipcRenderer.on('lyric:data', (_e, d) => cb(d))
+  },
+
+  // ── 桌面歌词：样式偏好（颜色/字号/单双行/锁定） ──
+  /** 把歌词偏好推给主进程 → 主进程改内存态并同步浮窗（解锁后可拖动移动） */
+  lyricSetPrefs: (prefs: { mode: 'single' | 'double'; fontSize: number; cur: string; dim: string; locked: boolean }): void => {
+    ipcRenderer.send('lyric:prefs', prefs)
+  },
+  /** 订阅浮窗样式偏好更新（仅供浮窗页面自身使用，热更 CSS 变量） */
+  onLyricPrefs: (cb: (prefs: { mode: 'single' | 'double'; fontSize: number; cur: string; dim: string; locked: boolean }) => void): void => {
+    ipcRenderer.on('lyric:prefs', (_e, p) => cb(p))
+  },
 }
 
 contextBridge.exposeInMainWorld('guaq', api)

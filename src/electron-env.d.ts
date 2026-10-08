@@ -29,6 +29,23 @@ interface GuaqAudioResolvePayload {
   error?: string
 }
 
+/** 桌面歌词浮窗载荷：上一句/当前句/下一句 + 播放状态 */
+interface GuaqLyricPayload {
+  prev?: string
+  line?: string
+  next?: string
+  playing: boolean
+}
+
+/** 桌面歌词样式偏好：颜色/字号/单双行/锁定（解锁后可拖动移动） */
+interface GuaqLyricPrefs {
+  mode: 'single' | 'double'
+  fontSize: number
+  cur: string
+  dim: string
+  locked: boolean
+}
+
 interface GuaqApi {
   /** 仅在 Electron 中为 true，Web 预览时 window.guaq 为 undefined */
   isDesktop: true
@@ -46,6 +63,16 @@ interface GuaqApi {
   minimize: () => Promise<void>
   toggleMaximize: () => Promise<boolean>
   close: () => Promise<void>
+  /** 开关桌面歌词浮窗 */
+  lyricToggle: () => void
+  /** 下发一组歌词给浮窗 */
+  lyricSet: (payload: GuaqLyricPayload) => void
+  /** 订阅浮窗歌词数据（仅供浮窗页面自身使用） */
+  onLyric: (cb: (data: GuaqLyricPayload) => void) => void
+  /** 把歌词偏好推给主进程（颜色/字号/单双行/锁定 → 解锁可拖动移动） */
+  lyricSetPrefs: (prefs: GuaqLyricPrefs) => void
+  /** 订阅浮窗样式偏好更新（仅供浮窗页面自身使用，热更 CSS 变量） */
+  onLyricPrefs: (cb: (prefs: GuaqLyricPrefs) => void) => void
 }
 
 interface Window {

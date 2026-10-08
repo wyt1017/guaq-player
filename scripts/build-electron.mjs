@@ -9,7 +9,7 @@
 //   dist-electron/main.js     主进程入口（package.json 的 main 指向这里）
 //   dist-electron/preload.cjs  preload，必须是 .cjs 以确保按 CommonJS 加载
 import { build } from 'esbuild'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -17,6 +17,11 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const outDir = join(root, 'dist-electron')
 
 mkdirSync(outDir, { recursive: true })
+
+// 把 electron/assets 下的静态资源（窗口/托盘图标等）拷贝到产物目录，
+// 让 ICON 路径在 dev（__dirname=dist-electron）与打包（files 含 dist-electron）下都可用。
+const assetsDir = join(root, 'electron/assets')
+cpSync(assetsDir, join(outDir, 'assets'), { recursive: true, force: true })
 
 const common = {
   bundle: true,

@@ -1,7 +1,7 @@
-import { Disc3, Heart, ListMusic, Minus, Search, SkipBack, SkipForward, Square, Trophy, X } from 'lucide-react'
+import { BarChart3, Disc3, Heart, ListMusic, Minus, Search, SkipBack, SkipForward, Square, Trophy, X } from 'lucide-react'
 import { formatTime, usePlayer } from '../hooks/usePlayer'
 
-export type View = 'now' | 'search' | 'rank' | 'queue' | 'likes'
+export type View = 'now' | 'search' | 'rank' | 'queue' | 'likes' | 'stats'
 
 interface TitleBarProps {
   view: View
@@ -14,6 +14,7 @@ const TABS: { key: View; label: string; Icon: typeof Disc3 }[] = [
   { key: 'rank', label: '排行', Icon: Trophy },
   { key: 'queue', label: '队列', Icon: ListMusic },
   { key: 'likes', label: '收藏', Icon: Heart },
+  { key: 'stats', label: '统计', Icon: BarChart3 },
 ]
 
 /** 沉浸式标题栏：品牌字 + 视图切换 + 迷你播放信息 + 窗口控件 */

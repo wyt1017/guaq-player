@@ -10,13 +10,14 @@ import SearchPage from './components/SearchPage'
 import RankingPage from './components/RankingPage'
 import Sidebar from './components/Sidebar'
 import LikesPage from './components/LikesPage'
+import StatsPage from './components/StatsPage'
 
 const LS_VIEW = 'guaq.view'
 
 function loadView(): View {
   try {
     const v = localStorage.getItem(LS_VIEW)
-    if (v === 'now' || v === 'search' || v === 'rank' || v === 'queue' || v === 'likes') return v
+    if (v === 'now' || v === 'search' || v === 'rank' || v === 'queue' || v === 'likes' || v === 'stats') return v
   } catch {
     /* 隐私模式等场景忽略 */
   }
@@ -37,6 +38,7 @@ export default function App() {
     currentTime,
     duration,
     volume,
+    lyrics,
     toggle,
     play,
     pause,
@@ -125,6 +127,10 @@ export default function App() {
         case 'M':
           setVolume(volume === 0 ? 0.8 : 0)
           break
+        case 'l':
+        case 'L':
+          window.guaq?.lyricToggle()
+          break
         default:
           return
       }
@@ -133,17 +139,52 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [toggle, next, prev, seek, setVolume, toggleFavorite, currentSong, currentTime, volume, total])
 
-  // ── Media Session：把歌名/封面/上一曲/下一曲交给系统媒体控制 ──
+  // ── Media Session：把封面/歌名/上一曲/下一曲交给系统媒体控制 ──
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return
-    const art = currentSong?.cover ? coverUrl(currentSong.cover) : ''
-    navigator.mediaSession.metadata = new MediaMetadata({
-      title: currentSong?.name ?? 'GUAQ',
-      artist: currentSong?.artists ?? '',
-      album: 'GUAQ',
-      artwork: art ? [{ src: art, sizes: '512x512', type: 'image/jpeg' }] : undefined,
-    })
+    const guaq = typeof window !== 'undefined' ? window.guaq : undefined
+    let alive = true
+
+    const setMetadata = (art: string) => {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: currentSong?.name ?? 'GUAQ',
+        artist: currentSong?.artists ?? '',
+        album: 'GUAQ',
+        artwork: art
+          ? [{ src: art, sizes: '512x512', type: 'image/jpeg' }]
+          : undefined,
+      })
+    }
+
+    const raw = currentSong?.cover ?? ''
+    if (!raw) {
+      setMetadata('')
+    } else if (guaq?.isDesktop) {
+      // 桌面端封面走 guaq-media://proxy 自定义协议，但系统媒体控制（Media Session）
+      // 的 artwork 只接受 http/https/data/blob，不认自定义协议，导致浮窗没封面。
+      // 这里经主进程拉取二进制转成 data URL（体积约几百 KB，仅单帧一次，可接受）。
+      setMetadata('')
+      guaq
+        .fetchMedia(raw)
+        .then((p: { ok: boolean; mime: string; body: number[] }) => {
+          if (!alive || !p.ok || p.body.length === 0) return
+          const bytes = new Uint8Array(p.body)
+          let bin = ''
+          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
+          setMetadata(`data:${p.mime || 'image/jpeg'};base64,${btoa(bin)}`)
+        })
+        .catch(() => {
+          /* 取封面失败则保持无封面，不阻塞媒体控制 */
+        })
+    } else {
+      // Web 预览：原 URL 本身就是 http(s)，可直接用
+      setMetadata(raw)
+    }
+
     navigator.mediaSession.playbackState = playing ? 'playing' : 'paused'
+    return () => {
+      alive = false
+    }
   }, [currentSong, playing])
 
   useEffect(() => {
@@ -155,6 +196,44 @@ export default function App() {
     ms.setActionHandler('nexttrack', () => next())
   }, [play, pause, prev, next])
 
+  // ── 桌面歌词：算好「上一/当前/下一」句，只在当前句变化时推给浮窗 ──
+  const lyricSent = useRef('')
+  useEffect(() => {
+    if (!window.guaq?.isDesktop) return
+    // 只在当前句文本真正变化时发送，避免节流循环刷 IPC
+    let cur = ''
+    if (currentSong && lyrics.length > 0) {
+      let idx = -1
+      for (let i = 0; i < lyrics.length; i++) {
+        if (lyrics[i].time <= currentTime) idx = i
+        else break
+      }
+      cur = idx >= 0 ? lyrics[idx].text : ''
+      const payload: GuaqLyricPayload = {
+        prev: idx > 0 ? lyrics[idx - 1].text : '',
+        line: cur,
+        next: idx >= 0 && idx < lyrics.length - 1 ? lyrics[idx + 1].text : '',
+        playing,
+      }
+      if (cur !== lyricSent.current) {
+        lyricSent.current = cur
+        window.guaq!.lyricSet(payload)
+      }
+    } else if (currentSong) {
+      // 有歌在放但暂时没有歌词，清空浮窗当前句
+      if (lyricSent.current !== '') {
+        lyricSent.current = ''
+        window.guaq!.lyricSet({ line: '', prev: '', next: '', playing })
+      }
+    } else {
+      // 无歌：复位浮窗为占位提示
+      if (lyricSent.current !== '') {
+        lyricSent.current = ''
+        window.guaq!.lyricSet({ line: '', prev: '', next: '', playing: false })
+      }
+    }
+  }, [lyrics, currentTime, currentSong, playing])
+
   return (
     <div className="app">
       <GuaqBackground />
@@ -165,6 +244,7 @@ export default function App() {
         {view === 'rank' && <RankingPage />}
         {view === 'queue' && <Sidebar />}
         {view === 'likes' && <LikesPage />}
+        {view === 'stats' && <StatsPage />}
       </main>
     </div>
   )

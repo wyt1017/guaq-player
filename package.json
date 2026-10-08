@@ -2,7 +2,7 @@
   "name": "liquid-glass-player",
   "productName": "GUAQ",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.5.0",
   "type": "module",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -65,6 +65,7 @@
       "target": [
         "nsis"
       ],
+      "icon": "electron/assets/guaq.ico",
       "artifactName": "${productName}-${version}.${ext}"
     },
     "nsis": {

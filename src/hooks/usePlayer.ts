@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { stopTrack, trackPlay } from '../lib/playStats'
 
 /** 音源平台。netease 为主源；tencent/kugou 做曲库补充 */
 export type MusicSource = 'netease' | 'tencent' | 'kugou'
@@ -469,6 +470,8 @@ async function loadAndPlay(song: Song, list?: Song[], manual = false) {
     }
   }
   loadingUrlId = song.id
+  // 切歌前先结算当前活跃聆听段的收听时长统计，再切到新歌
+  stopTrack()
   currentSong = song
   playing = false
   currentTime = 0
@@ -536,6 +539,7 @@ async function loadAndPlay(song: Song, list?: Song[], manual = false) {
     .then(() => {
       playing = true
       error = ''
+      trackPlay({ key: keyOf(song), name: song.name, artist: song.artists ?? '' })
       console.debug(`[dbg] play() 成功 currentTime=${a.currentTime} paused=${a.paused} state=${audioCtx?.state}`)
       emit()
     })
@@ -564,8 +568,10 @@ async function loadAndPlay(song: Song, list?: Song[], manual = false) {
     pendingRandom = false
     // 做了一个删除当前曲的续播约定：即使单曲循环也播完续播，不卡在已删曲上
     if (!postponed && !randomize && mode === 'loop' && audio) {
+      // 单曲循环重播：本次从头重新播放算又一次播放，计入统计（force 重计次）
       audio.currentTime = 0
       audio.play().catch(() => {})
+      if (currentSong) trackPlay({ key: keyOf(currentSong), name: currentSong.name, artist: currentSong.artists ?? '' }, true)
       return
     }
     // 随机模式下从保留队列重新随机一首，且不选刚删的当前曲
@@ -734,6 +740,7 @@ function play() {
     .play()
     .then(() => {
       playing = true
+      if (currentSong) trackPlay({ key: keyOf(currentSong), name: currentSong.name, artist: currentSong.artists ?? '' })
       emit()
     })
     .catch(() => {})
@@ -743,6 +750,7 @@ function pause() {
   if (!audio) return
   audio.pause()
   playing = false
+  stopTrack()
   emit()
 }
 

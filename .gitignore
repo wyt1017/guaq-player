@@ -2,6 +2,8 @@ node_modules/
 dist/
 dist-electron/
 release/
+# electron-builder 自动生成的资源目录（icon 等），图标源在 electron/assets/
+build/
 .electron-data/
 .dbg/
 *.local
