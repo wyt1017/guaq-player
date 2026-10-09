@@ -975,6 +975,55 @@
   color: var(--text-dim);
 }
 
+/* ── 列表播放头（排行榜 / 歌单「播放全部」操作条） ── */
+.list-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px 10px;
+}
+
+.list-head b {
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-hi);
+}
+
+.list-count {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+
+/* 播放全部：图标 + 文字的胶囊按钮，覆盖 .icon-btn 的圆形网格几何。
+   用 !important 兜底 .sidebar-head .icon-btn 的定宽/圆形覆盖。 */
+.play-all {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  width: auto !important;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 99px !important;
+  background: color-mix(in srgb, var(--guaq-primary) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--guaq-primary) 40%, transparent);
+  color: var(--text-hi);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.play-all::before {
+  border-radius: 99px;
+}
+
+.play-all:hover {
+  background: color-mix(in srgb, var(--guaq-primary) 30%, transparent);
+  border-color: color-mix(in srgb, var(--guaq-primary) 60%, transparent);
+}
+
 /* ── 排行榜页 ──────────────────────────────────────────────────────── */
 
 .ranking-page {

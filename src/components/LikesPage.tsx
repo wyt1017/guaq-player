@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Heart, ListMusic, Pencil, Plus, Trash2 } from 'lucide-react'
+import { Heart, ListMusic, Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import { formatTime, keyOf, sameSong, usePlayer } from '../hooks/usePlayer'
 import type { Song } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
@@ -27,6 +27,7 @@ export default function LikesPage() {
     currentSong,
     playing,
     loadAndPlay,
+    playList,
     toggleFavorite,
     createPlaylist,
     deletePlaylist,
@@ -98,6 +99,18 @@ export default function LikesPage() {
           {activeName}
         </span>
         <span className="sidebar-count">{list.length}</span>
+        {list.length > 0 && (
+          <button
+            type="button"
+            className="icon-btn solid play-all"
+            title="播放全部"
+            aria-label={`播放当前歌单全部 ${list.length} 首`}
+            onClick={() => playList(list)}
+          >
+            <Play size={14} strokeWidth={2} fill="currentColor" />
+            <span>播放全部</span>
+          </button>
+        )}
       </div>
 
       <div className="pl-chips">

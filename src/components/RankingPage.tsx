@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { Loader2, Play } from 'lucide-react'
 import { keyOf, usePlayer } from '../hooks/usePlayer'
 import type { Song, Toplist } from '../hooks/usePlayer'
 import SongRow from './SongRow'
@@ -11,8 +11,15 @@ type ListStatus = 'idle' | 'loading' | 'done' | 'error'
  * 榜单目录来自服务端内置清单，榜单歌曲复用 playlist 接口（榜即官方歌单）。
  */
 export default function RankingPage() {
-  const { fetchToplists, fetchToplistSongs, addToQueue, loadAndPlay, favorites, toggleFavorite } =
-    usePlayer()
+  const {
+    fetchToplists,
+    fetchToplistSongs,
+    addToQueue,
+    loadAndPlay,
+    playList,
+    favorites,
+    toggleFavorite,
+  } = usePlayer()
   const [toplists, setToplists] = useState<Toplist[]>([])
   const [activeId, setActiveId] = useState<number | null>(null)
   const [songs, setSongs] = useState<Song[]>([])
@@ -84,6 +91,22 @@ export default function RankingPage() {
         </aside>
 
         <div className="search-results ranking-results">
+          {status === 'done' && songs.length > 0 && (
+            <div className="list-head">
+              <b className="truncate">{toplists.find((t) => t.id === activeId)?.name ?? '排行榜'}</b>
+              <span className="list-count">{songs.length} 首</span>
+              <button
+                type="button"
+                className="icon-btn solid play-all"
+                title="播放全部"
+                aria-label={`播放当前排行榜全部 ${songs.length} 首`}
+                onClick={() => playList(songs)}
+              >
+                <Play size={15} strokeWidth={2} fill="currentColor" />
+                <span>播放全部</span>
+              </button>
+            </div>
+          )}
           {status === 'loading' && (
             <p className="search-empty">
               <Loader2 size={16} strokeWidth={2} className="search-spin" /> 加载榜单歌曲…

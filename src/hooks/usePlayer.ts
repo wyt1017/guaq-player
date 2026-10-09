@@ -496,6 +496,16 @@ let autoSkipCount = 0
 // 不得再创建 Audio 播放（否则两首歌同时出声/错乱跳歌），用自增序号判新旧
 let loadSeq = 0
 
+/**
+ * 播放整个列表（榜单 / 歌单「播放全部」）。
+ * 保留当前播放模式（顺序 / 单曲循环 / 随机），从列表第一首开始播。
+ * 列表为空时不做任何事。
+ */
+function playList(list: Song[]) {
+  if (list.length === 0) return
+  loadAndPlay(list[0], list, true)
+}
+
 async function loadAndPlay(song: Song, list?: Song[], manual = false) {
   clearAutoDelay()
   if (manual) autoSkipCount = 0
@@ -1112,6 +1122,7 @@ export function usePlayer() {
     setMode,
     cycleMode,
     loadAndPlay,
+    playList,
     addToQueue,
     removeFromQueue,
     removeManyFromQueue,

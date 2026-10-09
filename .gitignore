@@ -9,3 +9,5 @@ build/
 *.local
 .DS_Store
 tsconfig.tsbuildinfo
+dist-out.log
+*.log
