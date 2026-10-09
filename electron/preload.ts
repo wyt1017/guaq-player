@@ -36,7 +36,8 @@ const api = {
   platform: process.platform,
 
   /** 音乐接口：与 dev 时 vite 中间件 /api/music 同参数、同返回 */
-  music: (params: Record<string, string>): Promise<MusicPayload> => ipcRenderer.invoke('music:request', params),
+  music: (params: Record<string, string>): Promise<MusicPayload> =>
+    ipcRenderer.invoke('music:request', params),
 
   /**
    * 取封面二进制。走主进程转发以获得同源 + CORS 头，
@@ -51,8 +52,13 @@ const api = {
    * 取源 → 体检 → 下载落地，返回本地文件路径。
    * 由主进程完成校验与写盘，渲染层不接触直链，也不做任何大对象传输。
    */
-  resolveAudio: (args: { id: string | number; name: string; artist: string; duration: number; source?: string }): Promise<AudioResolvePayload> =>
-    ipcRenderer.invoke('audio:resolve', args),
+  resolveAudio: (args: {
+    id: string | number
+    name: string
+    artist: string
+    duration: number
+    source?: string
+  }): Promise<AudioResolvePayload> => ipcRenderer.invoke('audio:resolve', args),
 
   /** 把本地缓存音频路径包成可走 Range 的协议地址，供 <audio> 拖拽播放 */
   audioUrl: (path: string): string => `${MEDIA_SCHEME}://local?path=${encodeURIComponent(path)}`,
@@ -63,23 +69,41 @@ const api = {
 
   // ── 桌面歌词浮窗 ──
   /** 开关桌面歌词浮窗（显示/隐藏/创建） */
-  lyricToggle: (): void => { ipcRenderer.send('lyric:toggle') },
+  lyricToggle: (): void => {
+    ipcRenderer.send('lyric:toggle')
+  },
   /** 下发一组歌词（上一/当前/下一 + 是否播放）给主进程 → 浮窗 */
   lyricSet: (payload: { prev?: string; line?: string; next?: string; playing: boolean }): void => {
     ipcRenderer.send('lyric:set', payload)
   },
   /** 订阅浮窗歌词数据（仅供浮窗页面自身使用） */
-  onLyric: (cb: (data: { prev?: string; line?: string; next?: string; playing: boolean }) => void): void => {
+  onLyric: (
+    cb: (data: { prev?: string; line?: string; next?: string; playing: boolean }) => void,
+  ): void => {
     ipcRenderer.on('lyric:data', (_e, d) => cb(d))
   },
 
   // ── 桌面歌词：样式偏好（颜色/字号/单双行/锁定） ──
   /** 把歌词偏好推给主进程 → 主进程改内存态并同步浮窗（解锁后可拖动移动） */
-  lyricSetPrefs: (prefs: { mode: 'single' | 'double'; fontSize: number; cur: string; dim: string; locked: boolean }): void => {
+  lyricSetPrefs: (prefs: {
+    mode: 'single' | 'double'
+    fontSize: number
+    cur: string
+    dim: string
+    locked: boolean
+  }): void => {
     ipcRenderer.send('lyric:prefs', prefs)
   },
   /** 订阅浮窗样式偏好更新（仅供浮窗页面自身使用，热更 CSS 变量） */
-  onLyricPrefs: (cb: (prefs: { mode: 'single' | 'double'; fontSize: number; cur: string; dim: string; locked: boolean }) => void): void => {
+  onLyricPrefs: (
+    cb: (prefs: {
+      mode: 'single' | 'double'
+      fontSize: number
+      cur: string
+      dim: string
+      locked: boolean
+    }) => void,
+  ): void => {
     ipcRenderer.on('lyric:prefs', (_e, p) => cb(p))
   },
 }

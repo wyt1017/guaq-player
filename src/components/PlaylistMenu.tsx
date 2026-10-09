@@ -61,7 +61,9 @@ export default function PlaylistMenu({ song }: { song: Song }) {
                   type="button"
                   role="menuitem"
                   className={`pl-pop-item${inPl ? ' in' : ''}`}
-                  onClick={() => (inPl ? removeFromPlaylist(p.id, keyOf(song)) : addToPlaylist(p.id, song))}
+                  onClick={() =>
+                    inPl ? removeFromPlaylist(p.id, keyOf(song)) : addToPlaylist(p.id, song)
+                  }
                 >
                   <ListMusic size={13} strokeWidth={2} />
                   <span className="truncate">{p.name}</span>

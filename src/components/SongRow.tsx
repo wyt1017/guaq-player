@@ -15,7 +15,14 @@ interface SongRowProps {
 }
 
 /** 搜索页 / 排行榜共用的歌曲行：封面 + 信息 + 收藏/歌单/入队/播放 */
-export default function SongRow({ song, liked, rank, onToggleLike, onEnqueue, onPlay }: SongRowProps) {
+export default function SongRow({
+  song,
+  liked,
+  rank,
+  onToggleLike,
+  onEnqueue,
+  onPlay,
+}: SongRowProps) {
   return (
     <div className="row search-row">
       {rank !== undefined && <span className="row-rank">{rank}</span>}

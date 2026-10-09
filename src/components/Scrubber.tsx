@@ -14,7 +14,14 @@ interface ScrubberProps {
 }
 
 /** 进度/音量条。传入 onChange 时可拖拽与键盘微调，否则仅作展示。 */
-export default function Scrubber({ value, onChange, variant = 'track', vertical = false, label, step = 0.05 }: ScrubberProps) {
+export default function Scrubber({
+  value,
+  onChange,
+  variant = 'track',
+  vertical = false,
+  label,
+  step = 0.05,
+}: ScrubberProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const dragging = useRef(false)
 
@@ -31,14 +38,14 @@ export default function Scrubber({ value, onChange, variant = 'track', vertical 
         onChange(Math.min(1, Math.max(0, (clientX - r.left) / r.width)))
       }
     },
-    [onChange, vertical]
+    [onChange, vertical],
   )
 
   const pct = `${(value * 100).toFixed(2)}%`
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!onChange) return
-    let d = 0
+    let d: number
     if (e.key === 'ArrowRight' || e.key === 'ArrowUp') d = step
     else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') d = -step
     else if (e.key === 'Home') {
@@ -61,7 +68,6 @@ export default function Scrubber({ value, onChange, variant = 'track', vertical 
     <div
       ref={rootRef}
       className={vertical ? 'vol-track volv' : variant === 'vol' ? 'vol-track' : 'track'}
-      data-keys="local"
       role="slider"
       tabIndex={0}
       aria-label={label}

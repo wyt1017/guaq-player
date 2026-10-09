@@ -1,5 +1,17 @@
 // Electron 主进程：窗口生命周期 + 音乐 API 宿主 + 音频落地
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, net, protocol, screen, shell, Tray } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  nativeImage,
+  net,
+  protocol,
+  screen,
+  shell,
+  Tray,
+} from 'electron'
 import { createReadStream, createWriteStream, existsSync } from 'node:fs'
 import { mkdir, readdir, rename, stat, unlink } from 'node:fs/promises'
 import { join, resolve as resolvePath, sep, extname } from 'node:path'
@@ -74,10 +86,13 @@ function createWindow(): void {
   }, 1500)
 
   // 调试「没声音」：把渲染层 console 转发到主进程终端，方便一起排障
-  mainWindow.webContents.on('console-message', (_event: unknown, level: number, message?: string, line?: number) => {
-    const loc = line ? `[${line}] ` : ''
-    console.log(`[renderer]${loc}${message ?? ''} (level=${level})`)
-  })
+  mainWindow.webContents.on(
+    'console-message',
+    (_event: unknown, level: number, message?: string, line?: number) => {
+      const loc = line ? `[${line}] ` : ''
+      console.log(`[renderer]${loc}${message ?? ''} (level=${level})`)
+    },
+  )
 
   // 站外链接一律交给系统浏览器，不在应用内开新窗
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -173,7 +188,6 @@ ipcMain.handle('win:toggle-maximize', () => {
 })
 ipcMain.handle('win:close', () => mainWindow?.close())
 
-
 // ── 封面 /音频代理 ──────────────────────────────────────────────────
 // 渲染层要把封面画进 canvas 取色、也要喂给 <audio>，而网易云 CDN 不带
 // CORS 头。走主进程 net.fetch 转发后，同源且带 CORS 头，取色与频谱都可用。
@@ -197,7 +211,13 @@ ipcMain.handle('media:fetch', async (_e, url: string) => {
 protocol.registerSchemesAsPrivileged([
   {
     scheme: MEDIA_SCHEME,
-    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: false },
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      bypassCSP: false,
+    },
   },
 ])
 
@@ -241,7 +261,10 @@ const resolveInFlight = new Map<string, Promise<AudioResolveResult>>()
 function audioCachePath(id: string | number, source: string = 'netease'): string {
   // 腾讯/酷狗的平台 id 是字母数字串（mid / hash），网易云是纯数字，
   // 统一清洗为「小写字母 + 数字」，既保证跨 id 不冲突，也杜绝路径逃逸。
-  const safe = String(id).toLowerCase().replace(/[^a-z0-9%]/g, '') || '0'
+  const safe =
+    String(id)
+      .toLowerCase()
+      .replace(/[^a-z0-9%]/g, '') || '0'
   const src = source.replace(/[^a-z0-9]/gi, '').toLowerCase() || 'netease'
   return join(AUDIO_CACHE_DIR, `${src}-${safe}.mp3`)
 }
@@ -269,14 +292,22 @@ async function removeQuietly(file: string): Promise<void> {
  * 先写 .part 临时文件，成功后 rename 到正式名——避免渲染层在下载中途
  * 把不完整文件当成有效缓存命中（autoSkip 场景下会反复播半首歌）。
  */
-async function downloadTo(url: string, file: string, expectLen: number): Promise<AudioResolveResult> {
+async function downloadTo(
+  url: string,
+  file: string,
+  expectLen: number,
+): Promise<AudioResolveResult> {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), DOWNLOAD_TIMEOUT_MS)
   const part = `${file}.part`
   try {
     const resp = await net.fetch(url, { signal: ctrl.signal })
     if (!resp.ok || !resp.body) {
-      return { ok: false, reason: resp.status >= 500 || resp.status === 429 ? 'network' : 'upstream', error: `下载失败 HTTP ${resp.status}` }
+      return {
+        ok: false,
+        reason: resp.status >= 500 || resp.status === 429 ? 'network' : 'upstream',
+        error: `下载失败 HTTP ${resp.status}`,
+      }
     }
 
     const declared = Number(resp.headers.get('content-length') || 0)
@@ -299,7 +330,10 @@ async function downloadTo(url: string, file: string, expectLen: number): Promise
     }
 
     await mkdir(AUDIO_CACHE_DIR, { recursive: true })
-    await pipeline(Readable.fromWeb(resp.body as NodeWebReadableStream<Uint8Array>), createWriteStream(part))
+    await pipeline(
+      Readable.fromWeb(resp.body as NodeWebReadableStream<Uint8Array>),
+      createWriteStream(part),
+    )
 
     const st = await stat(part)
     if (st.size <= 0) {
@@ -328,9 +362,21 @@ async function downloadTo(url: string, file: string, expectLen: number): Promise
 }
 
 /** 取源并落地音频。id 为平台 id——网易云是纯数字；腾讯 mid / 酷狗 hash 是字母数字串。 */
-async function resolveAudio(id: string | number, name: string, artist: string, duration: number, source: string = 'netease'): Promise<AudioResolveResult> {
+async function resolveAudio(
+  id: string | number,
+  name: string,
+  artist: string,
+  duration: number,
+  source: string = 'netease',
+): Promise<AudioResolveResult> {
   const file = audioCachePath(id, source)
-  dlog('[resolve] id=%s source=%s name=%j duration=%ss acceptRanges? 走缓存即回到本地文件', id, source, name, duration)
+  dlog(
+    '[resolve] id=%s source=%s name=%j duration=%ss acceptRanges? 走缓存即回到本地文件',
+    id,
+    source,
+    name,
+    duration,
+  )
 
   const cached = await validCached(file)
   if (cached !== null) {
@@ -356,16 +402,33 @@ async function resolveAudio(id: string | number, name: string, artist: string, d
       token: MUSIC_TOKEN,
     })
     const resp = await handleMusicRequest(q)
-    const body = (await resp.json()) as { url?: string; reason?: string; via?: string; rejected?: number }
+    const body = (await resp.json()) as {
+      url?: string
+      reason?: string
+      via?: string
+      rejected?: number
+    }
     const directUrl = body.url ? String(body.url) : ''
-    dlog('[resolve] id=%s source=%s 取源 HTTP=%s reason=%s via=%s url=%s', id, source, resp.status, body.reason ?? 'n/a', body.via ?? 'n/a', directUrl ? directUrl.slice(0, 80) : '(无)')
+    dlog(
+      '[resolve] id=%s source=%s 取源 HTTP=%s reason=%s via=%s url=%s',
+      id,
+      source,
+      resp.status,
+      body.reason ?? 'n/a',
+      body.via ?? 'n/a',
+      directUrl ? directUrl.slice(0, 80) : '(无)',
+    )
 
     if (!directUrl) {
       // handleMusicRequest 已做过候选体检，全被拦下即意味着只有试听片段
       if (body.reason === 'preview-only') {
         return { ok: false, reason: 'preview-only', via: body.via }
       }
-      return { ok: false, reason: resp.status >= 500 ? 'upstream' : 'missing', error: `取源失败 HTTP ${resp.status}` }
+      return {
+        ok: false,
+        reason: resp.status >= 500 ? 'upstream' : 'missing',
+        error: `取源失败 HTTP ${resp.status}`,
+      }
     }
 
     const result = await downloadTo(directUrl, file, duration)
@@ -381,20 +444,43 @@ async function resolveAudio(id: string | number, name: string, artist: string, d
   }
 }
 
-ipcMain.handle('audio:resolve', async (_e, args: { id?: string | number; name?: string; artist?: string; duration?: number; source?: string }) => {
-  dlog('[audio:resolve] 收到请求 args=%o', args)
-  try {
-    const rawId = args?.id
-    const id = String(rawId ?? '').trim()
-    if (!id) return { ok: false, reason: 'missing', error: '无效的歌曲 id' }
-    const r = await resolveAudio(id, String(args?.name ?? ''), String(args?.artist ?? ''), Number(args?.duration ?? 0), String(args?.source ?? 'netease'))
-    dlog('[audio:resolve] 返回 ok=%s reason=%s path=%s', r.ok, r.reason ?? 'n/a', r.path ?? '(无)')
-    return r
-  } catch (e) {
-    dlog('[audio:resolve] 异常 %s', String(e))
-    return { ok: false, reason: 'upstream', error: String(e) }
-  }
-})
+ipcMain.handle(
+  'audio:resolve',
+  async (
+    _e,
+    args: {
+      id?: string | number
+      name?: string
+      artist?: string
+      duration?: number
+      source?: string
+    },
+  ) => {
+    dlog('[audio:resolve] 收到请求 args=%o', args)
+    try {
+      const rawId = args?.id
+      const id = String(rawId ?? '').trim()
+      if (!id) return { ok: false, reason: 'missing', error: '无效的歌曲 id' }
+      const r = await resolveAudio(
+        id,
+        String(args?.name ?? ''),
+        String(args?.artist ?? ''),
+        Number(args?.duration ?? 0),
+        String(args?.source ?? 'netease'),
+      )
+      dlog(
+        '[audio:resolve] 返回 ok=%s reason=%s path=%s',
+        r.ok,
+        r.reason ?? 'n/a',
+        r.path ?? '(无)',
+      )
+      return r
+    } catch (e) {
+      dlog('[audio:resolve] 异常 %s', String(e))
+      return { ok: false, reason: 'upstream', error: String(e) }
+    }
+  },
+)
 
 // ── 本地音频文件服务 ───────────────────────────────────────────────
 // <audio> 需要一个可走 Range 的地址才能拖拽进度条，而 file:// 不可靠、
@@ -466,7 +552,13 @@ function registerMediaProtocol(): void {
 
         const size = st.size
         const range = parseRange(rangeHdr, size)
-        dlog('[stream] local path=%s size=%s range=%s -> status=%s', path, size, rangeHdr ?? '(无)', range ? 206 : 200)
+        dlog(
+          '[stream] local path=%s size=%s range=%s -> status=%s',
+          path,
+          size,
+          rangeHdr ?? '(无)',
+          range ? 206 : 200,
+        )
         const headers: Record<string, string> = {
           'content-type': 'audio/mpeg',
           'accept-ranges': 'bytes',
@@ -518,7 +610,9 @@ async function cleanupPartFiles(): Promise<void> {
   try {
     await mkdir(AUDIO_CACHE_DIR, { recursive: true })
     const files = await readdir(AUDIO_CACHE_DIR)
-    await Promise.all(files.filter((f) => f.endsWith('.part')).map((f) => removeQuietly(join(AUDIO_CACHE_DIR, f))))
+    await Promise.all(
+      files.filter((f) => f.endsWith('.part')).map((f) => removeQuietly(join(AUDIO_CACHE_DIR, f))),
+    )
   } catch {
     /* 目录不可用时忽略，用户Data目录异常不应阻塞启动 */
   }
@@ -784,4 +878,3 @@ app.whenReady().then(() => {
   globalShortcut.register('CommandOrControl+Shift+L', () => toggleLyric())
 })
 process.on('will-quit', () => globalShortcut.unregisterAll())
-

@@ -17,7 +17,15 @@ const LS_VIEW = 'guaq.view'
 function loadView(): View {
   try {
     const v = localStorage.getItem(LS_VIEW)
-    if (v === 'now' || v === 'search' || v === 'rank' || v === 'queue' || v === 'likes' || v === 'stats') return v
+    if (
+      v === 'now' ||
+      v === 'search' ||
+      v === 'rank' ||
+      v === 'queue' ||
+      v === 'likes' ||
+      v === 'stats'
+    )
+      return v
   } catch {
     /* 隐私模式等场景忽略 */
   }
@@ -91,12 +99,29 @@ export default function App() {
   const total = duration || currentSong?.duration || 0
 
   // ── 快捷键：输入框聚焦时全部让位，避免打字触发切歌 ──
+  // 播放中 currentTime 每 250ms 变化，若把值塞进 deps，keydown 监听会频繁卸载重挂；
+  // 用 ref 持有最新值，effect 只在稳定函数变化时挂载一次。
+  const hotRef = useRef({ total, currentTime, volume, currentSong })
+  // 每次渲染后把最新值写入 ref，供下方稳定的全局 keydown 监听读取（ref 不能在渲染期写入）
+  useEffect(() => {
+    hotRef.current = { total, currentTime, volume, currentSong }
+  })
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // 组合键（Ctrl/Cmd/Alt）一律让位，避免覆盖系统/媒体快捷键
+      if (e.ctrlKey || e.metaKey || e.altKey) return
       const el = e.target as HTMLElement | null
       // 输入框和进度/音量滑杆（role=slider，自身用方向键微调）聚焦时全局快捷键让位，
       // 否则在音量滑杆上按 ←/→ 会同时误触发进度条 seek ±5 秒
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable || el.getAttribute('role') === 'slider')) return
+      if (
+        el &&
+        (el.tagName === 'INPUT' ||
+          el.tagName === 'TEXTAREA' ||
+          el.isContentEditable ||
+          el.getAttribute('role') === 'slider')
+      )
+        return
+      const { total, currentTime, volume, currentSong } = hotRef.current
       switch (e.key) {
         case ' ':
         case 'Spacebar':
@@ -137,7 +162,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [toggle, next, prev, seek, setVolume, toggleFavorite, currentSong, currentTime, volume, total])
+  }, [toggle, next, prev, seek, setVolume, toggleFavorite])
 
   // ── Media Session：把封面/歌名/上一曲/下一曲交给系统媒体控制 ──
   useEffect(() => {
@@ -150,9 +175,7 @@ export default function App() {
         title: currentSong?.name ?? 'GUAQ',
         artist: currentSong?.artists ?? '',
         album: 'GUAQ',
-        artwork: art
-          ? [{ src: art, sizes: '512x512', type: 'image/jpeg' }]
-          : undefined,
+        artwork: art ? [{ src: art, sizes: '512x512', type: 'image/jpeg' }] : undefined,
       })
     }
 
@@ -201,7 +224,7 @@ export default function App() {
   useEffect(() => {
     if (!window.guaq?.isDesktop) return
     // 只在当前句文本真正变化时发送，避免节流循环刷 IPC
-    let cur = ''
+    let cur: string
     if (currentSong && lyrics.length > 0) {
       let idx = -1
       for (let i = 0; i < lyrics.length; i++) {

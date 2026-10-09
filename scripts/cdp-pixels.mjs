@@ -37,10 +37,14 @@ const alive = await fetchJson(`http://127.0.0.1:${PORT}/json/version`, 1).then(
 )
 if (!alive) {
   profile = mkdtempSync(join(tmpdir(), 'guaq-el-'))
-  child = spawn(join(APP_DIR, 'node_modules', 'electron', 'dist', 'electron.exe'), ['.', `--remote-debugging-port=${PORT}`], {
-    cwd: APP_DIR,
-    stdio: 'ignore',
-  })
+  child = spawn(
+    join(APP_DIR, 'node_modules', 'electron', 'dist', 'electron.exe'),
+    ['.', `--remote-debugging-port=${PORT}`],
+    {
+      cwd: APP_DIR,
+      stdio: 'ignore',
+    },
+  )
 }
 const list = await fetchJson(`http://127.0.0.1:${PORT}/json/list`)
 const page = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)
@@ -71,7 +75,11 @@ function send(method, params = {}) {
 for (const d of ['Runtime', 'Page']) await send(`${d}.enable`)
 await sleep(2000)
 async function evaluate(expr) {
-  const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true })
+  const r = await send('Runtime.evaluate', {
+    expression: expr,
+    returnByValue: true,
+    awaitPromise: true,
+  })
   if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails))
   return r.result.value
 }

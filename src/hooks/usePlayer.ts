@@ -28,7 +28,10 @@ export interface Song {
 export function keyOf(song: Pick<Song, 'id' | 'source'>): string {
   return `${song.source ?? 'netease'}:${song.id}`
 }
-export function sameSong(a?: Pick<Song, 'id' | 'source'> | null, b?: Pick<Song, 'id' | 'source'> | null): boolean {
+export function sameSong(
+  a?: Pick<Song, 'id' | 'source'> | null,
+  b?: Pick<Song, 'id' | 'source'> | null,
+): boolean {
   return !!a && !!b && keyOf(a) === keyOf(b)
 }
 
@@ -79,7 +82,9 @@ function loadPlaylists(): Playlist[] {
     if (!raw) return []
     const list = JSON.parse(raw) as Playlist[]
     if (!Array.isArray(list)) return []
-    return list.filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string' && Array.isArray(p.songs))
+    return list.filter(
+      (p) => p && typeof p.id === 'string' && typeof p.name === 'string' && Array.isArray(p.songs),
+    )
   } catch {
     return []
   }
@@ -101,22 +106,42 @@ export function formatTime(sec: number | undefined): string {
   return `${m}:${s.toString().padStart(2, '0')}`
 }
 
+// 网络请求统一超时：上游/主进程任一环节挂起时不能无限等，否则「取源中…」永久转圈。
+// 超时按各调用方既有错误路径收敛（搜索→失败提示、取源→network、歌词→空、榜单→error）
+const REQUEST_TIMEOUT_MS = 20_000
+
+function withTimeout<T>(p: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('request timeout')), REQUEST_TIMEOUT_MS)
+    p.then(
+      (v) => {
+        clearTimeout(t)
+        resolve(v)
+      },
+      (e) => {
+        clearTimeout(t)
+        reject(e)
+      },
+    )
+  })
+}
+
 // 音乐 API 统一入口，双通道返回结构一致：
 // - 桌面端：走 preload 暴露的 IPC，由主进程直接 import handleMusicRequest。
 //   dev（连 vite）与打包（loadFile 静态）走同一条代码路径，不会出现「开发能播、
 //   打包 404」——因为它压根不依赖 vite 中间件。
 // - Web 预览：无主进程时退回同源 /api/music（仅 vite dev 中间件提供）。
 // 两条通道最终都由 server/music.ts 的 handleMusicRequest 出结果，参数完全相同。
-async function musicJson<T = any>(params: Record<string, string>): Promise<T> {
+async function musicJson<T>(params: Record<string, string>): Promise<T> {
   const guaq = typeof window !== 'undefined' ? window.guaq : undefined
   if (guaq?.isDesktop) {
-    const payload = await guaq.music(params)
+    const payload = await withTimeout(guaq.music(params))
     // 主进程把响应体降成逐字节数组跨进程传递（音频级大对象才致命，JSON 很小），
     // 这里还原成字符串再解析。
     return JSON.parse(new TextDecoder().decode(new Uint8Array(payload.body))) as T
   }
   const qs = new URLSearchParams(params)
-  const res = await fetch(`/api/music?${qs.toString()}`)
+  const res = await withTimeout(fetch(`/api/music?${qs.toString()}`))
   return (await res.json()) as T
 }
 
@@ -141,13 +166,15 @@ function parseLyric(lrc: string): LyricLine[] {
 async function searchSongs(keyword: string, source: MusicSource = 'netease'): Promise<Song[]> {
   // 失败向上抛异常（网络异常/上游错误），由调用方区分「搜索失败」与「无结果」；
   // 上游返回错误/错误（非数组）同样视为失败，不能静默当作空结果。
-  const json = await musicJson<Array<{
-    id: number | string
-    name?: string
-    artist?: string[]
-    duration?: number
-    cover?: string
-  }>>({ server: source, type: 'search', id: keyword, limit: '50' })
+  const json = await musicJson<
+    Array<{
+      id: number | string
+      name?: string
+      artist?: string[]
+      duration?: number
+      cover?: string
+    }>
+  >({ server: source, type: 'search', id: keyword, limit: '50' })
   if (!Array.isArray(json)) throw new Error('search upstream error')
   return json.map((s) => ({
     id: s.id,
@@ -173,13 +200,15 @@ async function fetchToplists(): Promise<Toplist[]> {
 
 /** 读取某个排行榜（榜即官方歌单）的完整歌曲列表 */
 async function fetchToplistSongs(id: number): Promise<Song[]> {
-  const json = await musicJson<Array<{
-    id: number
-    name?: string
-    artist?: string[]
-    duration?: number
-    cover?: string
-  }>>({ server: 'netease', type: 'playlist', id: String(id) })
+  const json = await musicJson<
+    Array<{
+      id: number
+      name?: string
+      artist?: string[]
+      duration?: number
+      cover?: string
+    }>
+  >({ server: 'netease', type: 'playlist', id: String(id) })
   if (!Array.isArray(json)) throw new Error('toplist upstream error')
   return json.map((s) => ({
     id: s.id,
@@ -225,7 +254,9 @@ async function fetchSongUrl(song: Song): Promise<UrlResult> {
         duration: song.duration ?? 0,
         source: song.source ?? 'netease',
       })
-      console.debug(`[dbg] resolveAudio 返回 ok=${r.ok} reason=${r.reason ?? 'n/a'} path=${r.path ?? '(无)'}`)
+      console.debug(
+        `[dbg] resolveAudio 返回 ok=${r.ok} reason=${r.reason ?? 'n/a'} path=${r.path ?? '(无)'}`,
+      )
       if (r.ok && r.path) return { url: guaq.audioUrl(r.path) }
       return { url: null, reason: r.reason ?? 'upstream' }
     } catch {
@@ -253,9 +284,17 @@ async function fetchSongUrl(song: Song): Promise<UrlResult> {
   }
 }
 
-async function fetchLyrics(id: number | string, source: MusicSource = 'netease'): Promise<LyricLine[]> {
+async function fetchLyrics(
+  id: number | string,
+  source: MusicSource = 'netease',
+): Promise<LyricLine[]> {
   try {
-    const json = await musicJson<{ lyric?: string }>({ server: source, type: 'lrc', id: String(id), token: MUSIC_TOKEN })
+    const json = await musicJson<{ lyric?: string }>({
+      server: source,
+      type: 'lrc',
+      id: String(id),
+      token: MUSIC_TOKEN,
+    })
     return parseLyric(json.lyric ?? '')
   } catch {
     return []
@@ -342,7 +381,20 @@ let snapshot: Snapshot = {
 const listeners = new Set<() => void>()
 
 function makeSnapshot(): Snapshot {
-  return { currentSong, playing, loadingUrlId, currentTime, duration, volume, lyrics, error, queue, mode, favorites, playlists }
+  return {
+    currentSong,
+    playing,
+    loadingUrlId,
+    currentTime,
+    duration,
+    volume,
+    lyrics,
+    error,
+    queue,
+    mode,
+    favorites,
+    playlists,
+  }
 }
 
 function emit() {
@@ -482,7 +534,10 @@ async function loadAndPlay(song: Song, list?: Song[], manual = false) {
 
   if (manual) resetShuffleForManual()
 
-  const [urlResult, lyricsResult] = await Promise.all([fetchSongUrl(song), fetchLyrics(song.id, song.source ?? 'netease')])
+  const [urlResult, lyricsResult] = await Promise.all([
+    fetchSongUrl(song),
+    fetchLyrics(song.id, song.source ?? 'netease'),
+  ])
   // 取源期间用户已点了别的歌：本次结果整体作废，不再创建 Audio（防双音频/跳歌）
   if (seq !== loadSeq) return
   loadingUrlId = null
@@ -540,7 +595,9 @@ async function loadAndPlay(song: Song, list?: Song[], manual = false) {
       playing = true
       error = ''
       trackPlay({ key: keyOf(song), name: song.name, artist: song.artists ?? '' })
-      console.debug(`[dbg] play() 成功 currentTime=${a.currentTime} paused=${a.paused} state=${audioCtx?.state}`)
+      console.debug(
+        `[dbg] play() 成功 currentTime=${a.currentTime} paused=${a.paused} state=${audioCtx?.state}`,
+      )
       emit()
     })
     .catch((err) => {
@@ -571,7 +628,11 @@ async function loadAndPlay(song: Song, list?: Song[], manual = false) {
       // 单曲循环重播：本次从头重新播放算又一次播放，计入统计（force 重计次）
       audio.currentTime = 0
       audio.play().catch(() => {})
-      if (currentSong) trackPlay({ key: keyOf(currentSong), name: currentSong.name, artist: currentSong.artists ?? '' }, true)
+      if (currentSong)
+        trackPlay(
+          { key: keyOf(currentSong), name: currentSong.name, artist: currentSong.artists ?? '' },
+          true,
+        )
       return
     }
     // 随机模式下从保留队列重新随机一首，且不选刚删的当前曲
@@ -593,7 +654,9 @@ async function loadAndPlay(song: Song, list?: Song[], manual = false) {
   })
   a.addEventListener('loadedmetadata', () => {
     duration = a.duration || song.duration || 0
-    console.debug(`[dbg] loadedmetadata duration=${a.duration} fragments=${a.seekable?.length ?? 0} readyState=${a.readyState}`)
+    console.debug(
+      `[dbg] loadedmetadata duration=${a.duration} fragments=${a.seekable?.length ?? 0} readyState=${a.readyState}`,
+    )
     emit()
   })
   a.addEventListener('playing', () => {
@@ -614,51 +677,53 @@ const analysed = new WeakSet<HTMLAudioElement>()
  * 不接入（元素保持天然播放，声音正常，只是没有频谱）。
  */
 async function attachAnalyser(a: HTMLAudioElement): Promise<void> {
-    if (analysed.has(a)) return
-    try {
-      const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
-      audioCtx = audioCtx || new Ctor()
-      // 等上下文真正进入 running 再建图，否则下游全静音（声+频谱一起丢）
-      if (audioCtx.state === 'suspended') {
-        try {
-          await audioCtx.resume()
-        } catch {
-          /* 个别环境 resume 失败，下面的状态检查兜底 */
-        }
+  if (analysed.has(a)) return
+  try {
+    const Ctor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+    audioCtx = audioCtx || new Ctor()
+    // 等上下文真正进入 running 再建图，否则下游全静音（声+频谱一起丢）
+    if (audioCtx.state === 'suspended') {
+      try {
+        await audioCtx.resume()
+      } catch {
+        /* 个别环境 resume 失败，下面的状态检查兜底 */
       }
-      console.debug(`[dbg] audioCtx state=${audioCtx.state}`)
-      if (audioCtx.state !== 'running') {
-        // 实在无权 resume：不接入，元素保持原生输出，保证有声音
-        console.warn('[dbg] AudioContext 未 running，放弃接入频谱，保持原生输出')
-        return
-      }
-      const src = audioCtx.createMediaElementSource(a)
-      const an = audioCtx.createAnalyser()
-      an.fftSize = 128
-      an.smoothingTimeConstant = 0.82
-      // 默认 maxDecibels=-30 会让现代母带的低频恒饱和在 230~255，歌曲间无差异；
-      // 抬高到 -12dB 恢复动态空间，节拍起伏才能体现在字节数据上
-      an.minDecibels = -85
-      an.maxDecibels = -12
-      src.connect(an)
-      an.connect(audioCtx.destination)
-      analyser = an
-      freqData = new Uint8Array(an.frequencyBinCount)
-      analysed.add(a)
-      console.debug('[dbg] 频谱接入成功 analyser+destination 已连')
-    } catch (err) {
-      console.warn('[dbg] 频谱接线异常（已尝试保住声音）:', err)
-      // 音频图不可用时不该静音：此时若已在 createMediaElementSource 之后抛错，
-      // 元素已被重新路由进图里，这里尽量把它接回 destination 保住声音
-      if (audioCtx && analyser) {
-        try {
-          analyser.connect(audioCtx.destination)
-        } catch {
-          /* ignore */
-        }
+    }
+    console.debug(`[dbg] audioCtx state=${audioCtx.state}`)
+    if (audioCtx.state !== 'running') {
+      // 实在无权 resume：不接入，元素保持原生输出，保证有声音
+      console.warn('[dbg] AudioContext 未 running，放弃接入频谱，保持原生输出')
+      return
+    }
+    const src = audioCtx.createMediaElementSource(a)
+    const an = audioCtx.createAnalyser()
+    an.fftSize = 128
+    an.smoothingTimeConstant = 0.82
+    // 默认 maxDecibels=-30 会让现代母带的低频恒饱和在 230~255，歌曲间无差异；
+    // 抬高到 -12dB 恢复动态空间，节拍起伏才能体现在字节数据上
+    an.minDecibels = -85
+    an.maxDecibels = -12
+    src.connect(an)
+    an.connect(audioCtx.destination)
+    analyser = an
+    freqData = new Uint8Array(an.frequencyBinCount)
+    analysed.add(a)
+    console.debug('[dbg] 频谱接入成功 analyser+destination 已连')
+  } catch (err) {
+    console.warn('[dbg] 频谱接线异常（已尝试保住声音）:', err)
+    // 音频图不可用时不该静音：此时若已在 createMediaElementSource 之后抛错，
+    // 元素已被重新路由进图里，这里尽量把它接回 destination 保住声音
+    if (audioCtx && analyser) {
+      try {
+        analyser.connect(audioCtx.destination)
+      } catch {
+        /* ignore */
       }
     }
   }
+}
 
 /**
  * 读取当前频谱能量（0~1）。播放中返回真实音频数据，暂停或频谱不可用时返回 0。
@@ -740,7 +805,12 @@ function play() {
     .play()
     .then(() => {
       playing = true
-      if (currentSong) trackPlay({ key: keyOf(currentSong), name: currentSong.name, artist: currentSong.artists ?? '' })
+      if (currentSong)
+        trackPlay({
+          key: keyOf(currentSong),
+          name: currentSong.name,
+          artist: currentSong.artists ?? '',
+        })
       emit()
     })
     .catch(() => {})
@@ -924,7 +994,8 @@ function removeManyFromQueue(keys: string[]) {
   const set = new Set(keys)
   const removingCurrent = currentSong ? set.has(keyOf(currentSong)) : false
   // 记录删除前队列里当前曲的下一首，供移除当前曲后续播
-  const curIdx = removingCurrent && currentSong ? queue.findIndex((s) => sameSong(s, currentSong)) : -1
+  const curIdx =
+    removingCurrent && currentSong ? queue.findIndex((s) => sameSong(s, currentSong)) : -1
   const wasNext = curIdx >= 0 ? queue[(curIdx + 1) % queue.length] : undefined
   const prevQueue = queue
   queue = queue.filter((s) => !set.has(keyOf(s)))
@@ -1019,7 +1090,9 @@ function addToPlaylist(pid: string, song: Song) {
 function removeFromPlaylist(pid: string, songKey: string) {
   const pl = playlists.find((p) => p.id === pid)
   if (!pl || !pl.songs.some((s) => keyOf(s) === songKey)) return
-  playlists = playlists.map((p) => (p.id === pid ? { ...p, songs: p.songs.filter((s) => keyOf(s) !== songKey) } : p))
+  playlists = playlists.map((p) =>
+    p.id === pid ? { ...p, songs: p.songs.filter((s) => keyOf(s) !== songKey) } : p,
+  )
   persistPlaylists()
   emit()
 }

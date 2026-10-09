@@ -32,6 +32,27 @@ const TYPES = ['search', 'song', 'album', 'artist', 'playlist', 'lrc', 'url', 'p
 // 主进程 audio:resolve 直接调用 handleMusicRequest，需自行携带同一令牌，故导出。
 export const MUSIC_TOKEN = 'guaq-player-2026'
 
+// meting 内部请求不受控，外层包一个 promise 超时：上游挂起时 handleMusicRequest
+// 也能及时返回（走 502），避免渲染层「取源中…」/ 主进程 handler 永久挂起。
+// 超时不中止底层请求，仅让 handler 先返回，最坏多消耗一次在途上游请求。
+const METING_TIMEOUT_MS = 15_000
+
+function withTimeout<T>(p: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('upstream timeout')), METING_TIMEOUT_MS)
+    p.then(
+      (v) => {
+        clearTimeout(t)
+        resolve(v)
+      },
+      (e) => {
+        clearTimeout(t)
+        reject(e)
+      },
+    )
+  })
+}
+
 // ── 官方排行榜清单 ──
 // 网易云的排行榜在底层就是一批官方固定歌单（id 长期稳定），歌单内容本身随榜更新。
 // 这里维护一份常见榜的元数据，前端展示列表；点进某个榜后复用 playlist 接口拉取歌曲。
@@ -148,7 +169,7 @@ async function tencentVkey(
   codec: string,
   ext: string,
   headers: Record<string, string>,
-  signal: AbortSignal
+  signal: AbortSignal,
 ): Promise<string> {
   const guid = String(Math.floor(1e10 * Math.random()))
   const filename = `${codec}${songmid}.${ext}`
@@ -156,13 +177,23 @@ async function tencentVkey(
     req_0: {
       module: 'vkey.GetVkeyServer',
       method: 'CgiGetVkey',
-      param: { guid, songmid: [songmid], filename: [filename], songtype: [type], uin: 0, loginflag: 0, platform: '20' },
+      param: {
+        guid,
+        songmid: [songmid],
+        filename: [filename],
+        songtype: [type],
+        uin: 0,
+        loginflag: 0,
+        platform: '20',
+      },
     },
   }
   const vUrl = `https://u.y.qq.com/cgi-bin/musicu.fcg?format=json&platform=yqq.json&needNewCode=0&data=${encodeURIComponent(JSON.stringify(req))}`
   const res = await fetch(vUrl, { headers, signal })
   if (!res.ok) return ''
-  const j = (await res.json()) as { req_0?: { data?: { sip?: string[]; midurlinfo?: Array<{ purl?: string }> } } }
+  const j = (await res.json()) as {
+    req_0?: { data?: { sip?: string[]; midurlinfo?: Array<{ purl?: string }> } }
+  }
   const info = j?.req_0?.data?.midurlinfo?.[0]
   if (info?.purl) return `${j.req_0?.data?.sip?.[0] || ''}${info.purl}`
   return ''
@@ -219,19 +250,37 @@ async function _kugou(hash: string): Promise<string> {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
-      relate: '1', userid: '0', vip: '0', appid: '1000', token: '', behavior: 'download',
-      area_code: '1', clientver: '8990', resource: JSON.stringify([{ id: 0, type: 'audio', hash }]),
+      relate: '1',
+      userid: '0',
+      vip: '0',
+      appid: '1000',
+      token: '',
+      behavior: 'download',
+      area_code: '1',
+      clientver: '8990',
+      resource: JSON.stringify([{ id: 0, type: 'audio', hash }]),
     }).toString(),
-  }).then((r) => r.json() as Promise<{
-    data?: Array<{ url?: string; hash?: string; relate_goods?: Array<{ hash?: string; url?: string }> }>
-  }>)
+  }).then(
+    (r) =>
+      r.json() as Promise<{
+        data?: Array<{
+          url?: string
+          hash?: string
+          relate_goods?: Array<{ hash?: string; url?: string }>
+        }>
+      }>,
+  )
   const data = pr?.data?.[0]
   if (!data) return ''
   if (data.url) return data.url
-  const hashes = [data.hash, ...(data.relate_goods || []).map((g) => g.hash)].filter(Boolean) as string[]
+  const hashes = [data.hash, ...(data.relate_goods || []).map((g) => g.hash)].filter(
+    Boolean,
+  ) as string[]
   for (const h of hashes) {
     const track = await fetch(
-      `http://trackercdn.kugou.com/i/v2/?hash=${encodeURIComponent(h)}&key=${createHash('md5').update(h + 'kgcloudv2').digest('hex')}&pid=3&behavior=play&cmd=25&version=8990`
+      `http://trackercdn.kugou.com/i/v2/?hash=${encodeURIComponent(h)}&key=${createHash('md5')
+        .update(h + 'kgcloudv2')
+        .digest('hex')}&pid=3&behavior=play&cmd=25&version=8990`,
     ).then((r) => r.json() as Promise<{ url?: string | string[] }>)
     const u = track?.url
     if (u) return Array.isArray(u) ? u[0] : u
@@ -244,10 +293,14 @@ async function _kugou(hash: string): Promise<string> {
 // （types=url 返回空 url），原「酷我以歌搜歌」跨源方案彻底失效；改为主源受限时
 // 重搜网易云的其他资源——翻唱、重传、现场版常不受同一份版权限制。
 // 返回列表而非单条，是为了让上层逐条做完整性体检——遇到试听片段时继续尝试下一条。
-async function crossServerFallback(name: string, artist: string, excludeId: string): Promise<string[]> {
+async function crossServerFallback(
+  name: string,
+  artist: string,
+  excludeId: string,
+): Promise<string[]> {
   const keyword = `${name} ${artist}`.trim() || name
   const list = await gdJson(
-    `?types=search&source=netease&name=${encodeURIComponent(keyword)}&count=20&pages=1&br=128`
+    `?types=search&source=netease&name=${encodeURIComponent(keyword)}&count=20&pages=1&br=128`,
   )
   if (!Array.isArray(list)) return []
   const urls: string[] = []
@@ -294,7 +347,7 @@ export function isPreviewSize(len: number, durationSec: number): boolean {
 async function isPreviewClip(url: string, durationSec: number): Promise<boolean> {
   // duration 未知（0）时无法做标定，保守放行，交由播放器自身行为兜底
   if (!durationSec || durationSec <= 0) return false
-  let len = 0
+  let len: number
   try {
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), 8000)
@@ -328,9 +381,7 @@ function patchNetease(meting: Meting) {
     proto.eapiEncrypt = (req: EapiRequest): EapiRequest => {
       const bodyStr = JSON.stringify(req.body)
       const path = req.url.replace(/https?:\/\/[^/]+/, '')
-      const sign = createHash('md5')
-        .update(`nobody${path}use${bodyStr}md5forencrypt`)
-        .digest('hex')
+      const sign = createHash('md5').update(`nobody${path}use${bodyStr}md5forencrypt`).digest('hex')
       const payload = `${path}-36cd479b6b5-${bodyStr}-36cd479b6b5-${sign}`
       const key = Buffer.from('e82ckenh8dichen8', 'utf8')
       const padded = aesjs.padding.pkcs7.pad(Buffer.from(payload, 'utf8'))
@@ -412,7 +463,7 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
           // getSongInfo imgUrl 已不稳定（常返回空或歌手头像）。改用原始搜索
           // 响应自行组装，并按专辑去重调专辑信息接口取真实专辑封面。
           meting.format(false)
-          const rawText = await meting.search(id, { type: 1, limit })
+          const rawText = await withTimeout(meting.search(id, { type: 1, limit }))
           meting.format(true)
           type KugouItem = {
             hash?: string
@@ -433,9 +484,12 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
           const albumCover = (albumId: string): Promise<string> => {
             let p = coverCache.get(albumId)
             if (!p) {
-              p = fetch(`http://mobilecdn.kugou.com/api/v3/album/info?albumid=${encodeURIComponent(albumId)}`, {
-                headers: { 'User-Agent': 'IPhone-8990-searchSong' },
-              })
+              p = fetch(
+                `http://mobilecdn.kugou.com/api/v3/album/info?albumid=${encodeURIComponent(albumId)}`,
+                {
+                  headers: { 'User-Agent': 'IPhone-8990-searchSong' },
+                },
+              )
                 .then((r) => r.json() as Promise<{ data?: { imgurl?: string } }>)
                 .then((j) => (j.data?.imgurl || '').replace('{size}', '240'))
                 .catch(() => '')
@@ -447,7 +501,9 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
             info.map(async (t) => ({
               id: String(t.hash || ''),
               name: String(t.songname || t.filename || ''),
-              artist: String(t.singername || '').split('、').filter(Boolean),
+              artist: String(t.singername || '')
+                .split('、')
+                .filter(Boolean),
               album: String(t.album_name || ''),
               duration: Number(t.duration) > 0 ? Number(t.duration) : 0,
               cover: t.album_id ? await albumCover(String(t.album_id)) : '',
@@ -456,31 +512,31 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
           )
           return json(list)
         }
-        raw = await meting.search(id, { type: 1, limit })
+        raw = await withTimeout(meting.search(id, { type: 1, limit }))
         break
       }
       case 'song':
-        raw = await meting.song(id)
+        raw = await withTimeout(meting.song(id))
         break
       case 'album':
-        raw = await meting.album(id)
+        raw = await withTimeout(meting.album(id))
         break
       case 'artist':
-        raw = await meting.artist(id)
+        raw = await withTimeout(meting.artist(id))
         break
       case 'playlist':
-        raw = await meting.playlist(id)
+        raw = await withTimeout(meting.playlist(id))
         break
       case 'url':
         // tencent/kugou 的 meting urlDecode 有缺陷（见上方自研取源注释）：
         // 容忍其抛错或返回空，由下方候选链里的自研直链兜底。
-        raw = await meting.url(id, 128).catch(() => 'null')
+        raw = await withTimeout(meting.url(id, 128)).catch(() => 'null')
         break
       case 'lrc':
-        raw = await meting.lyric(id)
+        raw = await withTimeout(meting.lyric(id))
         break
       case 'pic': {
-        const p = JSON.parse(await meting.pic(id, 300)) as { url?: string }
+        const p = JSON.parse(await withTimeout(meting.pic(id, 300))) as { url?: string }
         return json({ url: p.url || '' })
       }
       default:
@@ -502,10 +558,10 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
     // 完整性体检」的公共链路。这样即使两平台的直链接口对某曲目返回空/VIP 受限，
     // 也能继续回退到网易云同名重搜与国内中继，取到完整音源；同时保留平台直链优先。
     // （自研直链见上方 tencentUrl/kugouUrl 注释，meting 对这两平台取源有缺陷。）
-     let durationSec = Number(query.get('duration') || 0)
+    let durationSec = Number(query.get('duration') || 0)
     if (!durationSec) {
       try {
-        const detail = JSON.parse(await meting.song(id)) as Record<string, unknown>
+        const detail = JSON.parse(await withTimeout(meting.song(id))) as Record<string, unknown>
         const d = Number(detail?.duration || 0)
         if (Number.isFinite(d) && d > 0) durationSec = d
       } catch {

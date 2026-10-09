@@ -11,32 +11,39 @@ type ListStatus = 'idle' | 'loading' | 'done' | 'error'
  * 榜单目录来自服务端内置清单，榜单歌曲复用 playlist 接口（榜即官方歌单）。
  */
 export default function RankingPage() {
-  const { fetchToplists, fetchToplistSongs, addToQueue, loadAndPlay, favorites, toggleFavorite } = usePlayer()
+  const { fetchToplists, fetchToplistSongs, addToQueue, loadAndPlay, favorites, toggleFavorite } =
+    usePlayer()
   const [toplists, setToplists] = useState<Toplist[]>([])
   const [activeId, setActiveId] = useState<number | null>(null)
   const [songs, setSongs] = useState<Song[]>([])
   const [status, setStatus] = useState<ListStatus>('idle')
   const seq = useRef(0)
 
-  // 载入榜单目录；载入后默认选中第一个
+  // 载入榜单目录；载入后默认选中第一个。目录加载失败置 error，避免永久「正在加载榜单…」
   useEffect(() => {
     let alive = true
-    fetchToplists().then((list) => {
-      if (!alive || list.length === 0) return
-      setToplists(list)
-      setActiveId((prev) => prev ?? list[0].id)
-    })
+    fetchToplists()
+      .then((list) => {
+        if (!alive || list.length === 0) return
+        setToplists(list)
+        setStatus('loading')
+        setActiveId((prev) => prev ?? list[0].id)
+      })
+      .catch(() => {
+        if (!alive) return
+        setStatus('error')
+      })
     return () => {
       alive = false
     }
   }, [fetchToplists])
 
-  // 拉取当前选中榜单的歌曲（activeId 变化时）
+  // 拉取当前选中榜单的歌曲（activeId 变化时）。loading 态在触发处（点击/默认选中）同步置位，
+  // 不在 effect 体内同步 setState，避免级联渲染（react-hooks/set-state-in-effect）
   useEffect(() => {
     if (activeId == null) return
     let alive = true
     const my = ++seq.current
-    setStatus('loading')
     fetchToplistSongs(activeId)
       .then((list) => {
         if (!alive || my !== seq.current) return
@@ -52,6 +59,13 @@ export default function RankingPage() {
     }
   }, [activeId, fetchToplistSongs])
 
+  // 切换榜单：先置 loading 再改 activeId 触发拉取；点当前榜不重复置 loading
+  const selectToplist = (id: number) => {
+    if (id === activeId) return
+    setStatus('loading')
+    setActiveId(id)
+  }
+
   return (
     <section className="ranking-page">
       <div className="ranking-body">
@@ -62,7 +76,7 @@ export default function RankingPage() {
               key={t.id}
               type="button"
               className={`toplist-item${activeId === t.id ? ' on' : ''}`}
-              onClick={() => setActiveId(t.id)}
+              onClick={() => selectToplist(t.id)}
             >
               <span className="toplist-item-name truncate">{t.name}</span>
             </button>
@@ -77,7 +91,9 @@ export default function RankingPage() {
           )}
           {status === 'error' && <p className="search-empty">加载排行榜失败，检查网络后重试</p>}
           {status === 'idle' && <p className="search-empty">正在加载榜单…</p>}
-          {status === 'done' && songs.length === 0 && <p className="search-empty">这个榜单暂时没有歌曲</p>}
+          {status === 'done' && songs.length === 0 && (
+            <p className="search-empty">这个榜单暂时没有歌曲</p>
+          )}
 
           {songs.map((s, i) => (
             <SongRow

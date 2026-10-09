@@ -13,7 +13,9 @@ function loadHistory(): string[] {
   try {
     const raw = localStorage.getItem(HISTORY_KEY)
     const arr = raw ? JSON.parse(raw) : []
-    return Array.isArray(arr) ? arr.filter((x) => typeof x === 'string' && x.trim()).slice(0, HISTORY_MAX) : []
+    return Array.isArray(arr)
+      ? arr.filter((x) => typeof x === 'string' && x.trim()).slice(0, HISTORY_MAX)
+      : []
   } catch {
     return []
   }
@@ -70,10 +72,23 @@ export default function SearchPage() {
     setKeyword(kw)
     setStatus('loading')
     const my = ++seq.current
-    // 任一平台搜索失败只丢弃该平台的结果，不拖垮整体，其余平台照常展示
-    Promise.all(SOURCE_LIST.map((s) => searchSongs(kw, s).catch(() => [] as Song[])))
+    // 任一平台搜索失败只丢弃该平台的结果，不拖垮整体，其余平台照常展示；
+    // 三个平台全失败说明是网络/上游异常，按「搜索失败」提示而非「没找到相关歌曲」
+    let failed = 0
+    Promise.all(
+      SOURCE_LIST.map((s) =>
+        searchSongs(kw, s).catch(() => {
+          failed++
+          return [] as Song[]
+        }),
+      ),
+    )
       .then((batches) => {
         if (my !== seq.current) return
+        if (failed === SOURCE_LIST.length) {
+          setStatus('error')
+          return
+        }
         // 逐平台轮流交叉，避免「网易云一堆、QQ音乐一堆、酷狗一堆」的堆叠观感
         const interleaved: Song[] = []
         const idx = batches.map(() => 0)
@@ -125,7 +140,9 @@ export default function SearchPage() {
           placeholder="搜索歌曲、歌手"
           aria-label="搜索歌曲"
         />
-        {status === 'loading' && <Loader2 size={16} strokeWidth={2} className="search-spin" aria-hidden="true" />}
+        {status === 'loading' && (
+          <Loader2 size={16} strokeWidth={2} className="search-spin" aria-hidden="true" />
+        )}
         <button
           type="button"
           className="search-go"
@@ -147,10 +164,20 @@ export default function SearchPage() {
           <div className="sh-chips">
             {history.map((h) => (
               <span key={h} className="sh-chip">
-                <button type="button" className="sh-term" onClick={() => runSearch(h)} title={`搜索「${h}」`}>
+                <button
+                  type="button"
+                  className="sh-term"
+                  onClick={() => runSearch(h)}
+                  title={`搜索「${h}」`}
+                >
                   {h}
                 </button>
-                <button type="button" className="sh-del" aria-label={`删除历史「${h}」`} onClick={() => removeHistory(h)}>
+                <button
+                  type="button"
+                  className="sh-del"
+                  aria-label={`删除历史「${h}」`}
+                  onClick={() => removeHistory(h)}
+                >
                   <X size={11} strokeWidth={2.2} aria-hidden="true" />
                 </button>
               </span>
@@ -165,7 +192,9 @@ export default function SearchPage() {
 
       <div className="search-results">
         {status === 'error' && <p className="search-empty">搜索失败，检查网络后重试</p>}
-        {status === 'done' && results.length === 0 && <p className="search-empty">没找到「{keyword.trim()}」相关的歌曲</p>}
+        {status === 'done' && results.length === 0 && (
+          <p className="search-empty">没找到「{keyword.trim()}」相关的歌曲</p>
+        )}
         {status === 'idle' && <p className="search-empty">输入关键词开始搜索</p>}
 
         {results.map((s, i) => (

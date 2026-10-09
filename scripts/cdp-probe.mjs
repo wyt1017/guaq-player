@@ -9,15 +9,19 @@ const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
 const URL_ = process.argv[2] || 'http://localhost:5180/'
 const profile = mkdtempSync(join(tmpdir(), 'guaq-cdp-'))
 
-const child = spawn(EDGE, [
-  '--headless=new',
-  '--remote-debugging-port=9333',
-  '--no-first-run',
-  '--no-default-browser-check',
-  '--disable-gpu',
-  '--user-data-dir=' + profile,
-  'about:blank',
-], { stdio: 'ignore' })
+const child = spawn(
+  EDGE,
+  [
+    '--headless=new',
+    '--remote-debugging-port=9333',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-gpu',
+    '--user-data-dir=' + profile,
+    'about:blank',
+  ],
+  { stdio: 'ignore' },
+)
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -73,7 +77,11 @@ await send('Page.navigate', { url: URL_ }, sessionId)
 await sleep(3500)
 
 async function evaluate(expr) {
-  const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true }, sessionId)
+  const r = await send(
+    'Runtime.evaluate',
+    { expression: expr, returnByValue: true, awaitPromise: true },
+    sessionId,
+  )
   if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails))
   return r.result.value
 }
@@ -125,10 +133,16 @@ console.log(JSON.stringify(probe, null, 2))
 
 // 收集控制台错误
 const logs = events
-  .filter((e) => e.method === 'Runtime.consoleAPICalled' || e.method === 'Log.entryAdded' || e.method === 'Runtime.exceptionThrown')
+  .filter(
+    (e) =>
+      e.method === 'Runtime.consoleAPICalled' ||
+      e.method === 'Log.entryAdded' ||
+      e.method === 'Runtime.exceptionThrown',
+  )
   .map((e) => {
     if (e.method === 'Log.entryAdded') return `[log:${e.params.entry.level}] ${e.params.entry.text}`
-    if (e.method === 'Runtime.exceptionThrown') return `[exc] ${e.params.exceptionDetails.text} ${e.params.exceptionDetails.exception?.description || ''}`
+    if (e.method === 'Runtime.exceptionThrown')
+      return `[exc] ${e.params.exceptionDetails.text} ${e.params.exceptionDetails.exception?.description || ''}`
     return `[console:${e.params.type}] ${e.params.args.map((a) => a.value ?? a.description ?? '').join(' ')}`
   })
 console.log('--- CONSOLE ---')

@@ -112,7 +112,7 @@ export function localAudioAllowed(path: string) {
 
 void existsSync
 `,
-  'utf8'
+  'utf8',
 )
 
 const outfile = join(outDir, 'bundle.mjs')
@@ -130,25 +130,42 @@ await build({
 const mod = await import(pathToFileURL(outfile).href)
 
 // ── 第一部分：真实网络取源 → 体检 → 落盘 ──
-console.log(`\n=== 验证 resolveAudio( id=${songId}, duration=${duration} ) 「${name} ${artist}」 ===`)
+console.log(
+  `\n=== 验证 resolveAudio( id=${songId}, duration=${duration} ) 「${name} ${artist}」 ===`,
+)
 const t0 = Date.now()
 const result = await mod.resolveAudio(songId, name, artist, duration)
 console.log('  · 结果:', JSON.stringify(result), `(${Date.now() - t0}ms)`)
 
 if (result.ok && result.path) {
   const st = await stat(result.path)
-  console.log(`  · 落盘字节 ${st.size}，ratio=${(st.size / (duration * 16000)).toFixed(3)}（阈值 0.42；完整音频实测 0.53~1.66，片段 0.10~0.34）`)
+  console.log(
+    `  · 落盘字节 ${st.size}，ratio=${(st.size / (duration * 16000)).toFixed(3)}（阈值 0.42；完整音频实测 0.53~1.66，片段 0.10~0.34）`,
+  )
   console.log('  · 缓存目录:', await readdir(cacheDir))
   // 二次调用应命中缓存（模拟重开应用后复用）
   const again = await mod.resolveAudio(songId, name, artist, duration)
   console.log('  · 二次调用命中缓存 =', again.cached === true)
 
   console.log('  · Range 解析（size=' + st.size + '）:')
-  for (const h of ['bytes=0-1', 'bytes=100-', 'bytes=-500', 'bytes=-0', 'bytes=99999999-', 'garbage', null]) {
+  for (const h of [
+    'bytes=0-1',
+    'bytes=100-',
+    'bytes=-500',
+    'bytes=-0',
+    'bytes=99999999-',
+    'garbage',
+    null,
+  ]) {
     console.log(`      ${String(h).padEnd(16)} -> ${JSON.stringify(mod.parseRange(h, st.size))}`)
   }
   console.log('  · 目录穿越防护:')
-  for (const p of [result.path, result.path.replace(/\.mp3$/, '.txt'), join(cacheDir, '..', 'evil.mp3'), 'C:/Windows/win.ini']) {
+  for (const p of [
+    result.path,
+    result.path.replace(/\.mp3$/, '.txt'),
+    join(cacheDir, '..', 'evil.mp3'),
+    'C:/Windows/win.ini',
+  ]) {
     console.log(`      ${p.padEnd(52)} -> ${mod.localAudioAllowed(p)}`)
   }
 } else {
@@ -174,11 +191,19 @@ console.log('=== 验证 downloadTo 的落盘后复检 ===')
     console.log('  · 落盘后判片段 ->', JSON.stringify(r1), '| 残留:', await residues())
 
     // 2) content-type 为 HTML 的上游错误页
-    const r2 = await mod.downloadTo('data:text/html,<html>502</html>', join(cacheDir, 'probe-html.mp3'), 319)
+    const r2 = await mod.downloadTo(
+      'data:text/html,<html>502</html>',
+      join(cacheDir, 'probe-html.mp3'),
+      319,
+    )
     console.log('  · HTML 错误页 ->', JSON.stringify(r2), '| 残留:', await residues())
 
     // 3) 完全不可达 → network 分类，且不留 .part
-    const r3 = await mod.downloadTo('https://127.0.0.1:9/nope.mp3', join(cacheDir, 'probe-dead.mp3'), 319)
+    const r3 = await mod.downloadTo(
+      'https://127.0.0.1:9/nope.mp3',
+      join(cacheDir, 'probe-dead.mp3'),
+      319,
+    )
     console.log('  · 不可达地址 ->', JSON.stringify(r3), '| 残留:', await residues())
   }
 }

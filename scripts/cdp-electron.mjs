@@ -33,16 +33,27 @@ const alive = await fetchJson(`http://127.0.0.1:${PORT}/json/version`, 1).then(
 
 if (!alive) {
   profile = mkdtempSync(join(tmpdir(), 'guaq-el-'))
-  child = spawn(join(APP_DIR, 'node_modules', 'electron', 'dist', 'electron.exe'), ['.', `--remote-debugging-port=${PORT}`], {
-    cwd: APP_DIR,
-    stdio: 'ignore',
-  })
+  child = spawn(
+    join(APP_DIR, 'node_modules', 'electron', 'dist', 'electron.exe'),
+    ['.', `--remote-debugging-port=${PORT}`],
+    {
+      cwd: APP_DIR,
+      stdio: 'ignore',
+    },
+  )
 }
 
 const list = await fetchJson(`http://127.0.0.1:${PORT}/json/list`)
 const page = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)
 if (!page) {
-  console.log('没有可attach 的 page target:', JSON.stringify(list.map((t) => ({ type: t.type, url: t.url })), null, 2))
+  console.log(
+    '没有可attach 的 page target:',
+    JSON.stringify(
+      list.map((t) => ({ type: t.type, url: t.url })),
+      null,
+      2,
+    ),
+  )
   process.exit(1)
 }
 
@@ -78,7 +89,11 @@ for (const d of ['Runtime', 'Log', 'Page']) await send(`${d}.enable`)
 await sleep(2500)
 
 async function evaluate(expr) {
-  const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true })
+  const r = await send('Runtime.evaluate', {
+    expression: expr,
+    returnByValue: true,
+    awaitPromise: true,
+  })
   if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails))
   return r.result.value
 }
@@ -93,7 +108,10 @@ async function waitFor(expr, timeout = 25000, step = 400) {
   return false
 }
 
-console.log('主窗口:', await evaluate(`window.guaq && window.guaq.isDesktop ? 'ok' : '(无 preload)'`))
+console.log(
+  '主窗口:',
+  await evaluate(`window.guaq && window.guaq.isDesktop ? 'ok' : '(无 preload)'`),
+)
 console.log(
   '切搜索页:',
   await evaluate(`(() => {
@@ -175,7 +193,12 @@ writeFileSync(join(APP_DIR, '.electron-data', 'probe-search.png'), Buffer.from(s
 console.log('截图: .electron-data/probe-search.png')
 
 const logs = events
-  .filter((e) => e.method === 'Runtime.consoleAPICalled' || e.method === 'Log.entryAdded' || e.method === 'Runtime.exceptionThrown')
+  .filter(
+    (e) =>
+      e.method === 'Runtime.consoleAPICalled' ||
+      e.method === 'Log.entryAdded' ||
+      e.method === 'Runtime.exceptionThrown',
+  )
   .map((e) => {
     if (e.method === 'Log.entryAdded') return `[log:${e.params.entry.level}] ${e.params.entry.text}`
     if (e.method === 'Runtime.exceptionThrown')

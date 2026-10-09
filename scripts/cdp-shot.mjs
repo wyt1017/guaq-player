@@ -31,10 +31,14 @@ const alive = await fetchJson(`http://127.0.0.1:${PORT}/json/version`, 1).then(
 )
 if (!alive) {
   profile = mkdtempSync(join(tmpdir(), 'guaq-el-'))
-  child = spawn(join(APP_DIR, 'node_modules', 'electron', 'dist', 'electron.exe'), ['.', `--remote-debugging-port=${PORT}`], {
-    cwd: APP_DIR,
-    stdio: 'ignore',
-  })
+  child = spawn(
+    join(APP_DIR, 'node_modules', 'electron', 'dist', 'electron.exe'),
+    ['.', `--remote-debugging-port=${PORT}`],
+    {
+      cwd: APP_DIR,
+      stdio: 'ignore',
+    },
+  )
 }
 
 const list = await fetchJson(`http://127.0.0.1:${PORT}/json/list`)
@@ -68,7 +72,11 @@ for (const d of ['Runtime', 'Log', 'Page']) await send(`${d}.enable`)
 await sleep(2500)
 
 async function evaluate(expr) {
-  const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true })
+  const r = await send('Runtime.evaluate', {
+    expression: expr,
+    returnByValue: true,
+    awaitPromise: true,
+  })
   if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails))
   return r.result.value
 }
@@ -82,7 +90,10 @@ async function waitFor(expr, timeout = 25000) {
   return false
 }
 async function shot(name, clip) {
-  const r = await send('Page.captureScreenshot', clip ? { format: 'png', clip: { ...clip, scale: 3 } } : { format: 'png' })
+  const r = await send(
+    'Page.captureScreenshot',
+    clip ? { format: 'png', clip: { ...clip, scale: 3 } } : { format: 'png' },
+  )
   writeFileSync(join(OUT, name), Buffer.from(r.data, 'base64'))
   console.log('→', name)
 }
@@ -101,7 +112,10 @@ await evaluate(`(() => {
   inp.dispatchEvent(new Event('input', { bubbles: true }));
   return true;
 })()`)
-console.log('结果条数:', await waitFor(`document.querySelectorAll('.search-row').length || 0`, 30000))
+console.log(
+  '结果条数:',
+  await waitFor(`document.querySelectorAll('.search-row').length || 0`, 30000),
+)
 
 // ── 1. 字体到底加载成功了吗 ──
 console.log(
@@ -138,8 +152,14 @@ await shot('shot-1-baseline.png', box)
 
 // ── 3. 逐项排除：改字体 / 改颜色 / 去动画 / 去滤镜，看哪一项能让字出现 ──
 const steps = [
-  ['2-font-monospace', `document.querySelectorAll('.row-main b, .row-main em').forEach(e => e.style.fontFamily = 'monospace')`],
-  ['3-color-red', `document.querySelectorAll('.row-main b, .row-main em').forEach(e => e.style.color = '#ff2d2d')`],
+  [
+    '2-font-monospace',
+    `document.querySelectorAll('.row-main b, .row-main em').forEach(e => e.style.fontFamily = 'monospace')`,
+  ],
+  [
+    '3-color-red',
+    `document.querySelectorAll('.row-main b, .row-main em').forEach(e => e.style.color = '#ff2d2d')`,
+  ],
   [
     '4-no-animation',
     `document.querySelectorAll('*').forEach(e => { e.style.animation = 'none'; e.style.transition = 'none' })`,

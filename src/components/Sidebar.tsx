@@ -33,7 +33,9 @@ export default function Sidebar() {
   }
 
   const toggleSelectAll = () => {
-    setSelected((prev) => (prev.size === list.length ? new Set() : new Set(list.map((s) => keyOf(s)))))
+    setSelected((prev) =>
+      prev.size === list.length ? new Set() : new Set(list.map((s) => keyOf(s))),
+    )
   }
 
   const deleteSelected = () => {
@@ -51,12 +53,20 @@ export default function Sidebar() {
           <ListMusic size={15} strokeWidth={2} />
           播放队列
         </span>
-        <span className="sidebar-count">{multi ? `${selectedCount}/${list.length}` : list.length}</span>
+        <span className="sidebar-count">
+          {multi ? `${selectedCount}/${list.length}` : list.length}
+        </span>
 
         {list.length > 0 &&
           (multi ? (
             <>
-              <button type="button" className="icon-btn ghost" title="全选" aria-label="全选" onClick={toggleSelectAll}>
+              <button
+                type="button"
+                className="icon-btn ghost"
+                title="全选"
+                aria-label="全选"
+                onClick={toggleSelectAll}
+              >
                 <Check size={14} strokeWidth={2} />
               </button>
               <button
@@ -69,12 +79,24 @@ export default function Sidebar() {
               >
                 <Trash2 size={14} strokeWidth={2} />
               </button>
-              <button type="button" className="icon-btn ghost" title="退出多选" aria-label="退出多选" onClick={exitMulti}>
+              <button
+                type="button"
+                className="icon-btn ghost"
+                title="退出多选"
+                aria-label="退出多选"
+                onClick={exitMulti}
+              >
                 <X size={14} strokeWidth={2} />
               </button>
             </>
           ) : (
-            <button type="button" className="icon-btn ghost" title="多选删除" aria-label="多选删除" onClick={enterMulti}>
+            <button
+              type="button"
+              className="icon-btn ghost"
+              title="多选删除"
+              aria-label="多选删除"
+              onClick={enterMulti}
+            >
               <ListChecks size={14} strokeWidth={2} />
             </button>
           ))}

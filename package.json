@@ -21,7 +21,6 @@
   },
   "dependencies": {
     "@meting/core": "^1.6.1",
-    "@supabase/supabase-js": "^2.117.2",
     "aes-js": "^3.1.2",
     "lucide-react": "^0.511.0",
     "react": "^18.3.1",

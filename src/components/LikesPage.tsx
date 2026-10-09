@@ -90,7 +90,11 @@ export default function LikesPage() {
     <aside className="sidebar">
       <div className="sidebar-head">
         <span className="sidebar-title">
-          {activeId === FAV_ID ? <Heart size={15} strokeWidth={2} /> : <ListMusic size={15} strokeWidth={2} />}
+          {activeId === FAV_ID ? (
+            <Heart size={15} strokeWidth={2} />
+          ) : (
+            <ListMusic size={15} strokeWidth={2} />
+          )}
           {activeName}
         </span>
         <span className="sidebar-count">{list.length}</span>
@@ -138,12 +142,24 @@ export default function LikesPage() {
                   y: Math.min(e.clientY, window.innerHeight - 110),
                 })
               }}
+              onKeyDown={(e) => {
+                // 键盘入口：菜单键 或 Shift+F10，等价于右键
+                if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+                  e.preventDefault()
+                  const r = e.currentTarget.getBoundingClientRect()
+                  setCtxMenu({
+                    pid: p.id,
+                    x: Math.min(r.left, window.innerWidth - 210),
+                    y: Math.min(r.bottom + 4, window.innerHeight - 110),
+                  })
+                }
+              }}
             >
               <ListMusic size={12} strokeWidth={2} />
               <span className="truncate">{p.name}</span>
               <i>{p.songs.length}</i>
             </button>
-          )
+          ),
         )}
 
         {creating ? (

@@ -10,7 +10,9 @@ import eslintConfigPrettier from 'eslint-config-prettier'
 const baseTypescriptConfig = tseslint.configs.recommended
 
 export default tseslint.config(
-  { ignores: ['dist/**', 'dist-electron/**', 'release/**', 'node_modules/**', '.electron-data/**'] },
+  {
+    ignores: ['dist/**', 'dist-electron/**', 'release/**', 'node_modules/**', '.electron-data/**'],
+  },
   {
     files: ['**/*.{ts,tsx}'],
     extends: [js.configs.recommended, ...baseTypescriptConfig, eslintConfigPrettier],

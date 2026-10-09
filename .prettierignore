@@ -5,3 +5,4 @@ node_modules
 .electron-data
 *.min.js
 package-lock.json
+*.md

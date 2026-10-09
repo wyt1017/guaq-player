@@ -32,6 +32,8 @@ declare module 'aes-js' {
   // 链式写法 `new aesjs.ModeOfOperation.ecb(key).encrypt(...)` 中的 new 作用在 ecb 上，
   // 且 aes-js 的构造函数会返回带 encrypt 的实例对象
   export const ModeOfOperation: {
-    ecb: new (key: Uint8Array | ArrayBuffer) => { encrypt(data: Uint8Array | ArrayBuffer): ArrayBuffer }
+    ecb: new (key: Uint8Array | ArrayBuffer) => {
+      encrypt(data: Uint8Array | ArrayBuffer): ArrayBuffer
+    }
   }
 }

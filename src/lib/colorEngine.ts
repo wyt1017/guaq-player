@@ -55,7 +55,11 @@ function shift(hex: string, dl: number, ds: number): string {
     else h = (r - g) / d + 4
     h *= 60
   }
-  return hslToHex(h, Math.max(0, Math.min(100, s * 100 + ds)), Math.max(0, Math.min(100, l * 100 + dl)))
+  return hslToHex(
+    h,
+    Math.max(0, Math.min(100, s * 100 + ds)),
+    Math.max(0, Math.min(100, l * 100 + dl)),
+  )
 }
 
 let canvas: HTMLCanvasElement | null = null
@@ -183,6 +187,3 @@ export async function extractPalette(url: string | undefined): Promise<Palette> 
   cache.set(url, palette)
   return palette
 }
-
-/** 无封面时的呼吸色板（青→紫），用于空状态与加载中 */
-export const IDLE_PALETTE = FALLBACK

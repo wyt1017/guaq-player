@@ -167,7 +167,9 @@ export default function NowPlaying() {
           <div className="np-meta">
             <h1 className="np-title truncate">{currentSong?.name ?? '未在播放'}</h1>
             <p className="np-artist truncate">{currentSong?.artists ?? '从搜索页添加歌曲'}</p>
-            <p className="np-album truncate">{currentSong ? `GUAQ 原声 · ${MODE_TEXT[mode]}` : '—'}</p>
+            <p className="np-album truncate">
+              {currentSong ? `GUAQ 原声 · ${MODE_TEXT[mode]}` : '—'}
+            </p>
             <div className="np-tags">
               <span className="chip">GUAQ 原声</span>
               <span className="chip on">{MODE_TEXT[mode]}</span>
@@ -249,6 +251,13 @@ export default function NowPlaying() {
                       e.preventDefault()
                       setLyricMenuOpen((v) => !v)
                     }}
+                    onKeyDown={(e) => {
+                      // 键盘入口：菜单键 或 Shift+F10，等价于右键打开设置菜单
+                      if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+                        e.preventDefault()
+                        setLyricMenuOpen((v) => !v)
+                      }
+                    }}
                   >
                     <Captions size={17} strokeWidth={2} />
                   </button>
@@ -257,7 +266,12 @@ export default function NowPlaying() {
                     <div className="lyric-menu glass-soft" onClick={(e) => e.stopPropagation()}>
                       <div className="lyric-menu-head">
                         <span>桌面歌词设置</span>
-                        <button type="button" className="icon-btn ghost" aria-label="关闭" onClick={() => setLyricMenuOpen(false)}>
+                        <button
+                          type="button"
+                          className="icon-btn ghost"
+                          aria-label="关闭"
+                          onClick={() => setLyricMenuOpen(false)}
+                        >
                           <X size={14} />
                         </button>
                       </div>
@@ -399,7 +413,13 @@ export default function NowPlaying() {
             </div>
 
             <div className="np-transport">
-              <button type="button" className="icon-btn" title="上一曲" aria-label="上一曲" onClick={() => prev()}>
+              <button
+                type="button"
+                className="icon-btn"
+                title="上一曲"
+                aria-label="上一曲"
+                onClick={() => prev()}
+              >
                 <SkipBack size={22} strokeWidth={2} fill="currentColor" />
               </button>
               <button
@@ -416,7 +436,13 @@ export default function NowPlaying() {
                   <Play size={24} strokeWidth={2} fill="currentColor" />
                 )}
               </button>
-              <button type="button" className="icon-btn" title="下一曲" aria-label="下一曲" onClick={() => next()}>
+              <button
+                type="button"
+                className="icon-btn"
+                title="下一曲"
+                aria-label="下一曲"
+                onClick={() => next()}
+              >
                 <SkipForward size={22} strokeWidth={2} fill="currentColor" />
               </button>
             </div>
@@ -433,7 +459,13 @@ export default function NowPlaying() {
               </button>
               <div className="np-volume">
                 <div className="vol-pop">
-                  <Scrubber variant="vol" vertical value={volume} label="音量" onChange={setVolume} />
+                  <Scrubber
+                    variant="vol"
+                    vertical
+                    value={volume}
+                    label="音量"
+                    onChange={setVolume}
+                  />
                 </div>
                 <button
                   type="button"
