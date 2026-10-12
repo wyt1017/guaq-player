@@ -146,7 +146,13 @@ export default function NowPlaying() {
 
           <div className="np-progress">
             <span className="np-time">{formatTime(position)}</span>
-            <Scrubber value={progress} label="播放进度" onChange={(v) => seek(v * total)} />
+            <Scrubber
+              value={progress}
+              label="播放进度"
+              // 屏幕阅读器读「1:23 / 3:45」而非裸数字 37
+              valueText={`${formatTime(position)} / ${formatTime(total)}`}
+              onChange={(v) => seek(v * total)}
+            />
             <span className="np-time dim">{formatTime(total)}</span>
           </div>
 
@@ -221,6 +227,7 @@ export default function NowPlaying() {
                     vertical
                     value={volume}
                     label="音量"
+                    valueText={`${Math.round(volume * 100)}%`}
                     onChange={setVolume}
                   />
                 </div>

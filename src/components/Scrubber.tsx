@@ -11,6 +11,11 @@ interface ScrubberProps {
   vertical?: boolean
   label: string
   step?: number
+  /**
+   * 人类可读的当前值（如「1:23」/「60%」），供 aria-valuetext。
+   * 仅靠 aria-valuenow=73 屏幕阅读器只会念「73」，用户无法判断这是时长还是百分比。
+   */
+  valueText?: string
 }
 
 /** 进度/音量条。传入 onChange 时可拖拽与键盘微调，否则仅作展示。 */
@@ -21,6 +26,7 @@ export default function Scrubber({
   vertical = false,
   label,
   step = 0.05,
+  valueText,
 }: ScrubberProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const dragging = useRef(false)
@@ -74,6 +80,7 @@ export default function Scrubber({
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(value * 100)}
+      aria-valuetext={valueText}
       aria-orientation={vertical ? 'vertical' : 'horizontal'}
       onKeyDown={onKeyDown}
       onPointerDown={(e: PointerEvent<HTMLDivElement>) => {
@@ -86,7 +93,19 @@ export default function Scrubber({
       }}
       onPointerUp={(e: PointerEvent<HTMLDivElement>) => {
         dragging.current = false
-        e.currentTarget.releasePointerCapture(e.pointerId)
+        // 捕获可能已被系统释放（pointercancel 等），先判断再释放，避免抛错
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId)
+        }
+      }}
+      // 指针捕获被系统中断（触控板手势 / 窗口失焦 / 右键菜单 / Alt+Tab）时浏览器
+      // 发 pointercancel 而非 pointerup。若不处理，dragging 会一直为 true，之后
+      // 鼠标移到滑杆上（不按键）也会改进度——即「幽灵拖拽」。
+      onPointerCancel={() => {
+        dragging.current = false
+      }}
+      onLostPointerCapture={() => {
+        dragging.current = false
       }}
     >
       <div className={railCls}>

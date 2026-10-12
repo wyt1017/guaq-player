@@ -154,6 +154,30 @@ button {
   cursor: pointer;
 }
 
+/* 封面换色过渡：@property 把 --guaq-* 注册为 <color> 之后，它们才可参与过渡。
+   此前只注册了类型却没有任何 transition 声明，换歌时整页光影仍是瞬切——
+   注册的目的（见上方 @property 注释）没有达成。
+   放在 html 上：这些变量 inherits:true，从根节点过渡即可让所有消费方一起渐变。
+   --guaq-pulse 刻意不参与（JS 侧已做低通平滑，再叠 CSS 过渡会每帧触发重绘）。 */
+html {
+  transition:
+    --guaq-primary 0.7s var(--ease),
+    --guaq-secondary 0.7s var(--ease),
+    --guaq-accent 0.7s var(--ease),
+    --guaq-base 0.7s var(--ease),
+    --guaq-on-primary 0.7s var(--ease),
+    --guaq-on-accent 0.7s var(--ease),
+    --guaq-grad-from 0.7s var(--ease),
+    --guaq-grad-to 0.7s var(--ease);
+}
+
+/* 减少动态效果：颜色渐变也是动态效果，直接关掉过渡（瞬间换色） */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    transition: none;
+  }
+}
+
 input {
   font-family: inherit;
   color: inherit;
