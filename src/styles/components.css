@@ -864,8 +864,10 @@
   font-size: 13px;
   font-weight: 560;
   letter-spacing: 0.06em;
-  color: #fff;
-  background: linear-gradient(135deg, var(--guaq-primary), var(--guaq-accent));
+  /* 前景色由取色引擎按 WCAG 对比度挑选；渐变端点已做等亮度化，
+     故单一前景色对两端都达标（此前 accent 端仅 1.38:1，白封面 1.04:1） */
+  color: var(--guaq-on-accent);
+  background: linear-gradient(135deg, var(--guaq-grad-from), var(--guaq-grad-to));
   box-shadow: 0 2px 14px color-mix(in srgb, var(--guaq-primary) 45%, transparent);
   transition:
     filter 0.18s var(--ease),
@@ -1696,7 +1698,8 @@
   font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.3px;
-  color: #fff;
+  /* 压在主色上：亮封面下主色很亮，白字仅 4.44:1，改由令牌挑黑/白 */
+  color: var(--guaq-on-primary);
   background: color-mix(in srgb, var(--guaq-primary) 85%, transparent);
 }
 

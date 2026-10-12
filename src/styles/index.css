@@ -30,17 +30,26 @@
   --ink-2: #10101c;
   --ink-3: #171727;
 
-  /* 文字 */
+  /* 文字。
+     层级：hi > mid > low > dim。dim 由 #76768f 提亮到 #8585a3：前者对
+     --ink-1/--ink-2/--ink-3 只有 4.47/4.28/4.00，低于 WCAG AA 正文 4.5:1；
+     提亮后对四档底色最差 4.95，且仍明显暗于 --text-low，层级不塌。 */
   --text-hi: #f4f4f8;
   --text-mid: #b6b6c8;
   --text-low: #8b8ba6;
-  --text-dim: #76768f;
+  --text-dim: #8585a3;
 
   /* 光影色（由 JS 随封面注入，初始为中性偏冷） */
   --guaq-primary: #7c7dff;
   --guaq-secondary: #ff5f8f;
   --guaq-accent: #9be7ff;
   --guaq-base: #07070c;
+  /* 主色/渐变之上的前景色，由 useCoverPalette 随封面写入（默认白字） */
+  --guaq-on-primary: #ffffff;
+  --guaq-on-accent: #ffffff;
+  /* 按钮渐变端点（等亮度），由 useCoverPalette 写入 */
+  --guaq-grad-from: #7c7dff;
+  --guaq-grad-to: #9be7ff;
 
   /* 玻璃层 */
   --glass-fill: rgba(255, 255, 255, 0.045);
@@ -97,6 +106,28 @@
   syntax: '<number>';
   inherits: true;
   initial-value: 0;
+}
+/* 主色/渐变之上的前景色：由 colorEngine 按 WCAG 对比度挑选（黑或白），
+   保证亮封面（纯白/亮黄）上仍有 ≥4.5:1，不再恒用白字 */
+@property --guaq-on-primary {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #ffffff;
+}
+@property --guaq-on-accent {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #ffffff;
+}
+@property --guaq-grad-from {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #7c7dff;
+}
+@property --guaq-grad-to {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #9be7ff;
 }
 
 html,
@@ -770,7 +801,8 @@ input {
   place-items: center;
   border-radius: 50%;
   border: 1.5px solid rgba(255, 255, 255, 0.28);
-  color: #fff;
+  /* 选中态背景是纯主色，亮封面下白勾只有 2.15:1，改由令牌挑黑/白 */
+  color: var(--guaq-on-primary);
   transition:
     background-color 0.18s var(--ease),
     border-color 0.18s var(--ease);
