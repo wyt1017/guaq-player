@@ -1,21 +1,45 @@
 import { useEffect, useRef } from 'react'
 import { readSpectrumBars } from '../hooks/usePlayer'
+import { onReducedMotionChange, prefersReducedMotion } from '../lib/a11y'
 
 const BARS = 28
+/** 静止态柱高（px）：不放音乐时固定在基座，不做呼吸动画以免干扰真实律动 */
+const IDLE_H = 6
 
 /**
- * 频谱律动条：接usePlayer 的真实频谱数据。
+ * 频谱律动条：接 usePlayer 的真实频谱数据。
  * 高度在 rAF 里直接写 DOM style，不进 React 状态，否则每帧 re-render 会拖垮帧率。
- * 无播放时回落到轻微呼吸，避免静止画面显得死板。
+ *
+ * 减少动态效果：频谱柱是全应用变化最快的动效（60fps 改 28 个元素），系统要求
+ * 减少动效时停掉循环并把柱高归位到基座。CSS 媒体查询只能归零 transition，
+ * 拦不住这里的 JS 逐帧写入。
  */
 export default function Spectrum() {
   const ref = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     let raf = 0
+    let reduced = prefersReducedMotion()
     // 逐柱包络（平滑）：attack 快、release 慢，峰随之跟随，回落留尾，避免过度抽动
     const levels = new Array<number>(BARS).fill(0)
+
+    /** 把柱高统一归位到基座（停止动画时调用） */
+    const flatten = () => {
+      const box = ref.current
+      if (!box) return
+      const els = box.children as HTMLCollectionOf<HTMLElement>
+      for (let i = 0; i < els.length; i++) els[i].style.height = `${IDLE_H}px`
+      levels.fill(0)
+    }
+
+    const stop = () => {
+      cancelAnimationFrame(raf)
+      raf = 0
+      flatten()
+    }
+
     const tick = () => {
+      if (reduced) return // 已停：不再自调度
       const box = ref.current
       if (box) {
         const els = box.children as HTMLCollectionOf<HTMLElement>
@@ -34,15 +58,26 @@ export default function Spectrum() {
             // 上限 60px：面板高 66px，柱顶圆点(::before)会伸出柱顶约 4px，60+4=64 不越界
             els[i].style.height = `${6 + Math.round(54 * levels[i])}px`
           } else {
-            // 完全静止：不放音乐时固定在基座高度，不播放呼吸动画，避免干扰真实律动
-            els[i].style.height = `${6}px`
+            els[i].style.height = `${IDLE_H}px`
           }
         }
       }
       raf = requestAnimationFrame(tick)
     }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
+
+    if (reduced) flatten()
+    else raf = requestAnimationFrame(tick)
+
+    const off = onReducedMotionChange((v) => {
+      reduced = v
+      if (v) stop()
+      else raf = requestAnimationFrame(tick)
+    })
+
+    return () => {
+      off()
+      cancelAnimationFrame(raf)
+    }
   }, [])
 
   return (

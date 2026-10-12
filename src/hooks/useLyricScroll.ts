@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { LyricLine } from './usePlayer'
+import { prefersReducedMotion } from '../lib/a11y'
 
 /**
  * 歌词滚动（重构 P3 步骤 3 从 NowPlaying 迁出，纯搬移）：
@@ -35,7 +36,9 @@ export function useLyricScroll(lyrics: LyricLine[], active: number) {
     if (!line) return
     box.scrollTo({
       top: Math.max(0, line.offsetTop - box.clientHeight / 2 + line.clientHeight / 2),
-      behavior: 'smooth',
+      // 减少动态效果时用 auto 直接跳到位：smooth 是编程式滚动，
+      // CSS 的 prefers-reduced-motion 管不到它（逐句平滑滚动对前庭敏感用户不友好）
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
     })
   }, [active])
 
