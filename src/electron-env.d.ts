@@ -22,8 +22,8 @@ interface GuaqAudioResolvePayload {
   ok: boolean
   /** 本地文件绝对路径，ok 为 true 时有效 */
   path?: string
-  /** 失败分类，供界面区分「只有试听片段」/「网络异常」/「接口异常」 */
-  reason?: 'preview-only' | 'network' | 'upstream' | 'missing'
+  /** 失败分类，供界面区分「只有试听片段」/「网络异常」/「接口异常」/「无音源」/「本地缓存写入失败」 */
+  reason?: 'preview-only' | 'network' | 'upstream' | 'missing' | 'disk'
   via?: string
   size?: number
   error?: string

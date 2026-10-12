@@ -15,7 +15,7 @@ import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web'
 import { isPreviewSize } from '../server/music'
 import { dlog } from './log'
 
-export type ResolveReason = 'ok' | 'preview-only' | 'network' | 'upstream' | 'missing'
+export type ResolveReason = 'ok' | 'preview-only' | 'network' | 'upstream' | 'missing' | 'disk'
 
 export interface AudioResolveResult {
   ok: boolean
@@ -30,7 +30,20 @@ export interface AudioResolveResult {
   error?: string
 }
 
-export const AUDIO_CACHE_DIR = join(app.getPath('userData'), 'audio-cache')
+/**
+ * 音频缓存目录。
+ *
+ * 必须是**惰性求值**（函数），不能在模块顶层算成常量：
+ *   main.ts 里 `app.setPath('userData', …)`（dev 期改到项目内 .electron-data）
+ *   写在 import 语句**之后**，而 ES 模块的 import 会被提升到文件顶部先执行。
+ *   若写成 `export const AUDIO_CACHE_DIR = join(app.getPath('userData'), …)`，
+ *   该值在 import 阶段就已固化为 Electron 默认的 %APPDATA%\<productName>，
+ *   之后 setPath 再也改不动它 —— dev 版会把缓存写进打包版目录，
+ *   导致「开发期污染正式版缓存」且「dev 配置的 userData 形同虚设」。
+ */
+export function getAudioCacheDir(): string {
+  return join(app.getPath('userData'), 'audio-cache')
+}
 /** 单个音频的体积上限，超过视为异常响应而非音频，避免写盘被超大响应拖垮 */
 const MAX_AUDIO_BYTES = 60 * 1024 * 1024
 const DOWNLOAD_TIMEOUT_MS = 60_000
@@ -47,7 +60,7 @@ export function audioCachePath(id: string | number, source: string = 'netease'):
       .toLowerCase()
       .replace(/[^a-z0-9%]/g, '') || '0'
   const src = source.replace(/[^a-z0-9]/gi, '').toLowerCase() || 'netease'
-  return join(AUDIO_CACHE_DIR, `${src}-${safe}.mp3`)
+  return join(getAudioCacheDir(), `${src}-${safe}.mp3`)
 }
 
 /** 缓存文件是否可用：存在且非空才算命中，避免上次写一半的残留被当成有效缓存 */
@@ -123,7 +136,7 @@ export async function downloadTo(
       return { ok: false, reason: 'upstream', error: '音源体积异常' }
     }
 
-    await mkdir(AUDIO_CACHE_DIR, { recursive: true })
+    await mkdir(getAudioCacheDir(), { recursive: true })
     await pipeline(
       Readable.fromWeb(resp.body as NodeWebReadableStream<Uint8Array>),
       createWriteStream(part),
@@ -149,6 +162,14 @@ export async function downloadTo(
     await removeQuietly(part)
     const msg = String(e)
     dlog('[resolve] id落地失败 error=%s aborted=%s', msg, ctrl.signal.aborted)
+    // 区分「网络/上游失败」与「本地写盘失败」。
+    // 写盘失败（EPERM/EACCES/ENOSPC/EROFS）此前一律归 network，界面显示
+    // 「网络异常，检查连接」——而网络其实完全正常，用户照提示排查永远修不好。
+    // 这类失败归 upstream 之外的语义仍不精确，故单独给 'disk' 分类。
+    const isDiskErr = /EPERM|EACCES|ENOSPC|EROFS|EBUSY|ENOTDIR|EISDIR|ENOENT/i.test(msg)
+    if (isDiskErr) {
+      return { ok: false, reason: 'disk', error: `缓存写入失败：${msg}` }
+    }
     return { ok: false, reason: 'network', error: ctrl.signal.aborted ? '下载超时' : msg }
   } finally {
     clearTimeout(timer)
@@ -158,10 +179,11 @@ export async function downloadTo(
 /** 启动时清掉历史残留的 .part 文件（上次异常退出可能留下半截文件） */
 export async function cleanupPartFiles(): Promise<void> {
   try {
-    await mkdir(AUDIO_CACHE_DIR, { recursive: true })
-    const files = await readdir(AUDIO_CACHE_DIR)
+    const dir = getAudioCacheDir()
+    await mkdir(dir, { recursive: true })
+    const files = await readdir(dir)
     await Promise.all(
-      files.filter((f) => f.endsWith('.part')).map((f) => removeQuietly(join(AUDIO_CACHE_DIR, f))),
+      files.filter((f) => f.endsWith('.part')).map((f) => removeQuietly(join(dir, f))),
     )
   } catch {
     /* 目录不可用时忽略，用户Data目录异常不应阻塞启动 */
@@ -170,15 +192,16 @@ export async function cleanupPartFiles(): Promise<void> {
 
 export async function enforceCacheLimit(): Promise<void> {
   try {
-    const entries = await readdir(AUDIO_CACHE_DIR)
+    const dir = getAudioCacheDir()
+    const entries = await readdir(dir)
     const files: Array<{ file: string; size: number; mtime: number }> = []
     let total = 0
     for (const f of entries) {
       if (!f.endsWith('.mp3')) continue
       try {
-        const st = await stat(join(AUDIO_CACHE_DIR, f))
+        const st = await stat(join(dir, f))
         if (st.isFile()) {
-          files.push({ file: join(AUDIO_CACHE_DIR, f), size: st.size, mtime: st.mtimeMs })
+          files.push({ file: join(dir, f), size: st.size, mtime: st.mtimeMs })
           total += st.size
         }
       } catch {

@@ -59,8 +59,8 @@ export interface Toplist {
   desc?: string
 }
 
-/** 取源失败分类，供界面区分「只有试听片段」/「网络异常」/「接口异常」/「无音源」 */
-export type UrlFailureReason = 'preview-only' | 'network' | 'upstream' | 'missing'
+/** 取源失败分类，供界面区分「只有试听片段」/「网络异常」/「接口异常」/「无音源」/「本地缓存写入失败」 */
+export type UrlFailureReason = 'preview-only' | 'network' | 'upstream' | 'missing' | 'disk'
 
 export interface UrlResult {
   /** 可直接喂给 <audio> 的地址；失败时为 null */

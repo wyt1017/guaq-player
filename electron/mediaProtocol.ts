@@ -11,7 +11,7 @@ import { stat } from 'node:fs/promises'
 import { extname, resolve as resolvePath, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web'
-import { AUDIO_CACHE_DIR } from './audioCache'
+import { getAudioCacheDir } from './audioCache'
 import { dlog } from './log'
 
 export const MEDIA_SCHEME = 'guaq-media'
@@ -36,7 +36,10 @@ protocol.registerSchemesAsPrivileged([
 // 只允许读 audio-cache 目录内的 .mp3，其余一律 403。
 
 function localAudioAllowed(path: string): boolean {
-  const base = resolvePath(AUDIO_CACHE_DIR)
+  // 每次调用现取缓存目录（getAudioCacheDir 惰性求值，见 audioCache.ts 的说明）：
+  // 若缓存成模块常量，dev 期 setPath 改 userData 后会与真实写盘目录不一致，
+  // 导致「文件明明落地了却一律 403」。
+  const base = resolvePath(getAudioCacheDir())
   const target = resolvePath(path)
   // 防目录穿越：必须严格落在缓存目录内，且不能只靠前缀相似（xx-evil 目录）
   if (target !== base && !target.startsWith(base + sep)) return false

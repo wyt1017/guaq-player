@@ -22,7 +22,9 @@ export interface AudioResolvePayload {
   ok: boolean
   /** 本地文件绝对路径，ok 为 true 时有效 */
   path?: string
-  reason?: 'preview-only' | 'network' | 'upstream' | 'missing'
+  /** 失败分类。disk 表示本地缓存写入失败（网络正常），与 network 区分开，
+      避免界面把「磁盘/权限问题」误报成「网络异常」。 */
+  reason?: 'preview-only' | 'network' | 'upstream' | 'missing' | 'disk'
   via?: string
   size?: number
   error?: string

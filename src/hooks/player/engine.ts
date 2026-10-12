@@ -22,6 +22,8 @@ const FAILURE_TEXT: Record<UrlFailureReason, string> = {
   network: '网络异常，检查连接',
   upstream: '音源接口异常，稍后再试',
   missing: '这首歌暂时没有免费音源',
+  // 与 network 分开：本地写盘失败时网络其实正常，提示「检查连接」会把人引偏。
+  disk: '无法写入本地缓存，请检查磁盘空间与目录权限',
 }
 
 /**
