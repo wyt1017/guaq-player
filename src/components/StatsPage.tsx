@@ -23,14 +23,28 @@ function fmtDuration(sec: number): string {
 }
 
 /** 一行歌曲统计 */
-function StatsRow({ entry, cover, onPlay }: { entry: PlayStatsEntry; cover?: string; onPlay: () => void }) {
+function StatsRow({
+  entry,
+  cover,
+  onPlay,
+}: {
+  entry: PlayStatsEntry
+  cover?: string
+  onPlay: () => void
+}) {
   return (
-    <div className="row" role="button" tabIndex={0} onClick={onPlay} onKeyDown={(e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault()
-        onPlay()
-      }
-    }}>
+    <div
+      className="row"
+      role="button"
+      tabIndex={0}
+      onClick={onPlay}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          onPlay()
+        }
+      }}
+    >
       <span className="row-thumb">
         {cover ? <img src={coverUrl(cover)} alt="" /> : <i className="thumb-empty" />}
       </span>
@@ -90,18 +104,24 @@ export default function StatsPage() {
             </div>
             <p className="stats-head-sub">
               本地记录，仅存于本机 · 不上传
-              <em className="stats-head-tip">（数据实时记录，本页每 5 秒自动刷新，也可点右上角刷新）</em>
+              <em className="stats-head-tip">
+                （数据实时记录，本页每 5 秒自动刷新，也可点右上角刷新）
+              </em>
             </p>
           </header>
 
           <div className="stats-cards">
             <div className="stat-card glass-soft">
-              <span className="stat-label"><Flame size={14} strokeWidth={2} /> 今日已听</span>
+              <span className="stat-label">
+                <Flame size={14} strokeWidth={2} /> 今日已听
+              </span>
               <b className="stat-num">{fmtDuration(stats.todaySeconds)}</b>
               <em className="stat-sub">累计 {stats.todayPlayCount} 次播放</em>
             </div>
             <div className="stat-card glass-soft">
-              <span className="stat-label"><Clock size={14} strokeWidth={2} /> 累计收听</span>
+              <span className="stat-label">
+                <Clock size={14} strokeWidth={2} /> 累计收听
+              </span>
               <b className="stat-num">{fmtDuration(stats.totalSeconds)}</b>
               <em className="stat-sub">累计 {stats.totalPlayCount} 次播放</em>
             </div>
@@ -110,9 +130,11 @@ export default function StatsPage() {
           {stats.todaySong && (
             <div className="stats-hero glass-soft">
               <div className="stats-hero-cover">
-                {coverOf(stats.todaySong)
-                  ? <img src={coverUrl(coverOf(stats.todaySong)!)} alt="" />
-                  : <span className="thumb-empty" />}
+                {coverOf(stats.todaySong) ? (
+                  <img src={coverUrl(coverOf(stats.todaySong)!)} alt="" />
+                ) : (
+                  <span className="thumb-empty" />
+                )}
               </div>
               <div className="stats-hero-body">
                 <span className="stats-hero-tag">今日单曲循环</span>

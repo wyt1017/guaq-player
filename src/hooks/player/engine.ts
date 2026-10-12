@@ -184,6 +184,8 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
   playerState.lyrics = []
   playerState.error = ''
   markDirty()
+  // currentTime 已归零，进度通道必须同步：否则切歌瞬间进度条残留上一首的位置
+  markPosition()
 
   if (manual) resetShuffleForManual()
 
@@ -316,6 +318,8 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
       playerState.playing = false
       playerState.currentTime = 0
       markDirty()
+      // 播完停下时进度归零，同步进度通道
+      markPosition()
     }
   })
   a.addEventListener('loadedmetadata', () => {
@@ -408,6 +412,8 @@ export function seek(t: number) {
   if (audio) audio.currentTime = t
   playerState.currentTime = t
   markDirty()
+  // 拖动进度条后必须立刻推一次进度，否则进度条会回弹到拖动前的位置
+  markPosition()
 }
 
 export function setMode(m: PlayMode) {
@@ -442,6 +448,7 @@ export function clearQueue() {
   playerState.duration = 0
   playerState.lyrics = []
   playerState.error = ''
+  markPosition()
   queueStore.clearQueue()
 }
 
@@ -463,6 +470,7 @@ export function removeFromQueue(key: string) {
   playerState.duration = 0
   playerState.lyrics = []
   markDirty()
+  markPosition()
 }
 
 /** 批量移除队列；keys 为复合主键数组。若包含当前歌曲且队列移空，则停播并复位 */
@@ -477,4 +485,5 @@ export function removeManyFromQueue(keys: string[]) {
   playerState.duration = 0
   playerState.lyrics = []
   markDirty()
+  markPosition()
 }

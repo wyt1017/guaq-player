@@ -57,7 +57,13 @@ interface GuaqApi {
   /** 把远端 URL 包成同源自定义协议地址 */
   mediaUrl: (url: string) => string
   /** 取源 → 体检 → 下载落地，返回本地文件路径 */
-  resolveAudio: (args: { id: number | string; name: string; artist: string; duration: number; source?: string }) => Promise<GuaqAudioResolvePayload>
+  resolveAudio: (args: {
+    id: number | string
+    name: string
+    artist: string
+    duration: number
+    source?: string
+  }) => Promise<GuaqAudioResolvePayload>
   /** 把本地缓存音频路径包成可走 Range 的协议地址 */
   audioUrl: (path: string) => string
   minimize: () => Promise<void>

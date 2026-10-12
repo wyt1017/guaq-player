@@ -1,4 +1,16 @@
-import { BarChart3, Disc3, Heart, ListMusic, Minus, Search, SkipBack, SkipForward, Square, Trophy, X } from 'lucide-react'
+import {
+  BarChart3,
+  Disc3,
+  Heart,
+  ListMusic,
+  Minus,
+  Search,
+  SkipBack,
+  SkipForward,
+  Square,
+  Trophy,
+  X,
+} from 'lucide-react'
 import { formatTime, usePlayer } from '../hooks/usePlayer'
 
 export type View = 'now' | 'search' | 'rank' | 'queue' | 'likes' | 'stats'
@@ -41,7 +53,9 @@ export default function TitleBar({ view, onView }: TitleBarProps) {
             <Icon size={14} strokeWidth={2} />
             <span>{label}</span>
             {key === 'queue' && queue.length > 0 && <i className="tab-count">{queue.length}</i>}
-            {key === 'likes' && favorites.length > 0 && <i className="tab-count">{favorites.length}</i>}
+            {key === 'likes' && favorites.length > 0 && (
+              <i className="tab-count">{favorites.length}</i>
+            )}
           </button>
         ))}
       </nav>
@@ -50,10 +64,22 @@ export default function TitleBar({ view, onView }: TitleBarProps) {
         {currentSong ? (
           <>
             <div className="np-switch">
-              <button type="button" className="icon-btn ghost" title="上一曲" aria-label="上一曲" onClick={() => prev()}>
+              <button
+                type="button"
+                className="icon-btn ghost"
+                title="上一曲"
+                aria-label="上一曲"
+                onClick={() => prev()}
+              >
                 <SkipBack size={15} strokeWidth={2} fill="currentColor" />
               </button>
-              <button type="button" className="icon-btn ghost" title="下一曲" aria-label="下一曲" onClick={() => next()}>
+              <button
+                type="button"
+                className="icon-btn ghost"
+                title="下一曲"
+                aria-label="下一曲"
+                onClick={() => next()}
+              >
                 <SkipForward size={15} strokeWidth={2} fill="currentColor" />
               </button>
             </div>
@@ -77,13 +103,29 @@ export default function TitleBar({ view, onView }: TitleBarProps) {
 
       {guaq?.isDesktop && (
         <div className="win-ctrls">
-          <button type="button" title="最小化" aria-label="最小化" onClick={() => void guaq.minimize()}>
+          <button
+            type="button"
+            title="最小化"
+            aria-label="最小化"
+            onClick={() => void guaq.minimize()}
+          >
             <Minus size={15} strokeWidth={1.6} />
           </button>
-          <button type="button" title="最大化" aria-label="最大化" onClick={() => void guaq.toggleMaximize()}>
+          <button
+            type="button"
+            title="最大化"
+            aria-label="最大化"
+            onClick={() => void guaq.toggleMaximize()}
+          >
             <Square size={12} strokeWidth={1.8} />
           </button>
-          <button type="button" className="close" title="关闭" aria-label="关闭" onClick={() => void guaq.close()}>
+          <button
+            type="button"
+            className="close"
+            title="关闭"
+            aria-label="关闭"
+            onClick={() => void guaq.close()}
+          >
             <X size={16} strokeWidth={1.6} />
           </button>
         </div>
