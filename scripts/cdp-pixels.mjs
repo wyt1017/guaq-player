@@ -3,48 +3,28 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { globSync } from 'node:fs'
 import { join } from 'node:path'
+import { launchElectron, waitForCdp } from './lib/electron-launch.mjs'
 
 const OUT = join(process.cwd(), '.electron-data')
 
 // 用 CDP 的 PNG 解码太麻烦，直接让页面端先把关键区画进离屏 canvas 再读像素。
 // 走 CDP 在页面里跑，最可靠。
-import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-
 const PORT = 9222
 const APP_DIR = process.cwd()
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 async function fetchJson(url, tries = 60) {
-  for (let i = 0; i < tries; i++) {
-    try {
-      const r = await fetch(url)
-      if (r.ok) return await r.json()
-    } catch {
-      /* 等 */
-    }
-    await sleep(300)
-  }
-  throw new Error(`端口未就绪: ${url}`)
+  return waitForCdp(url, tries)
 }
 
 let child = null
-let profile = null
 const alive = await fetchJson(`http://127.0.0.1:${PORT}/json/version`, 1).then(
   () => true,
   () => false,
 )
 if (!alive) {
-  profile = mkdtempSync(join(tmpdir(), 'guaq-el-'))
-  child = spawn(
-    join(APP_DIR, 'node_modules', 'electron', 'dist', 'electron.exe'),
-    ['.', `--remote-debugging-port=${PORT}`],
-    {
-      cwd: APP_DIR,
-      stdio: 'ignore',
-    },
-  )
+  // 统一启动适配：剔除 ELECTRON_RUN_AS_NODE、必要时自动补 --no-sandbox
+  ;({ child } = await launchElectron({ port: PORT, cwd: APP_DIR }))
 }
 const list = await fetchJson(`http://127.0.0.1:${PORT}/json/list`)
 const page = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)
@@ -134,9 +114,4 @@ console.log('像素统计:', JSON.stringify(report, null, 2))
 
 ws.close()
 if (child) child.kill()
-if (profile) {
-  try {
-    rmSync(profile, { recursive: true, force: true })
-  } catch {}
-}
 process.exit(0)

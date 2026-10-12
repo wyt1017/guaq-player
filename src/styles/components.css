@@ -389,6 +389,11 @@
 
 .np-controls {
   flex: none;
+  /* 控件区是 .glass（backdrop-filter + isolation:isolate），本身就是一个层叠上下文：
+     内部的弹出层（桌面歌词设置菜单、音量条）会被一并关进来，若不抬到 .np-meta 之上，
+     透明的唱片信息区会覆盖菜单左半边 —— 表现为色块看得见却点不动。
+     z-index 作用于 flex 子项，无需额外定位。 */
+  z-index: 3;
   display: flex;
   flex-direction: column;
   gap: 15px;

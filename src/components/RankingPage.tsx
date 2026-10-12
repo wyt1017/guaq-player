@@ -93,7 +93,9 @@ export default function RankingPage() {
         <div className="search-results ranking-results">
           {status === 'done' && songs.length > 0 && (
             <div className="list-head">
-              <b className="truncate">{toplists.find((t) => t.id === activeId)?.name ?? '排行榜'}</b>
+              <b className="truncate">
+                {toplists.find((t) => t.id === activeId)?.name ?? '排行榜'}
+              </b>
               <span className="list-count">{songs.length} 首</span>
               <button
                 type="button"

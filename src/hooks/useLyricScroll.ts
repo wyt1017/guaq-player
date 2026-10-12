@@ -1,0 +1,43 @@
+import { useEffect, useRef } from 'react'
+import type { LyricLine } from './usePlayer'
+
+/**
+ * 歌词滚动（重构 P3 步骤 3 从 NowPlaying 迁出，纯搬移）：
+ * 1) 给 .lyric-lines 加半容器高的上下 padding，让开头/结尾的行也能滚到中线
+ *    （否则首行需要的滚动位置为负，被 clamp 到 0 后高亮行贴顶）；
+ * 2) 把当前高亮行平滑滚到容器中线（active 行位于第一层子元素 .lyric-lines 内），
+ *    smooth 让换行时滚动过渡丝滑，而不是每句瞬移。
+ *
+ * 返回绑定到 .lyric-scroll 的 ref。
+ */
+export function useLyricScroll(lyrics: LyricLine[], active: number) {
+  const lyricBox = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const box = lyricBox.current
+    const lines = box?.firstElementChild as HTMLElement | null
+    if (!box || !lines) return
+    const applyPad = () => {
+      const h = Math.max(0, Math.round(box.clientHeight / 2))
+      lines.style.paddingTop = `${h}px`
+      lines.style.paddingBottom = `${h}px`
+    }
+    applyPad()
+    window.addEventListener('resize', applyPad)
+    return () => window.removeEventListener('resize', applyPad)
+  }, [lyrics])
+
+  useEffect(() => {
+    const box = lyricBox.current
+    if (!box || active < 0) return
+    const lines = box.firstElementChild
+    const line = lines?.children[active] as HTMLElement | undefined
+    if (!line) return
+    box.scrollTo({
+      top: Math.max(0, line.offsetTop - box.clientHeight / 2 + line.clientHeight / 2),
+      behavior: 'smooth',
+    })
+  }, [active])
+
+  return lyricBox
+}

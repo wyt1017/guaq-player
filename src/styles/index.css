@@ -177,9 +177,10 @@ input {
   filter: blur(70px);
   will-change: transform;
   /* 独立的 scale 属性与 keyframes 里的 transform 叠加而不冲突，
-     于是频谱能量可以直接乘进体积里，光影会随鼓点「呼吸」 */
+     于是频谱能量可以直接乘进体积里，光影会随鼓点「呼吸」。
+     不设 transition：--guaq-pulse 写入本身已做 JS 低通平滑，
+     再叠加 CSS 过渡会每帧触发样式计算与重绘 */
   scale: calc(1 + var(--guaq-pulse) * 0.07);
-  transition: scale 0.16s linear;
 }
 
 .blob-a {

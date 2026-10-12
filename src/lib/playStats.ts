@@ -53,11 +53,7 @@ function save(store: StatsStore): void {
   }
 }
 
-function bump(
-  store: StatsStore,
-  dayKey: string,
-  song: { key: string; name: string; artist: string },
-): void {
+function bump(store: StatsStore, dayKey: string, song: { key: string; name: string; artist: string }): void {
   const mk = (prev?: PlayStatsEntry): PlayStatsEntry => ({
     key: song.key,
     name: song.name,
@@ -87,10 +83,7 @@ function addSeconds(store: StatsStore, dayKey: string, key: string, seconds: num
  * force 为 true 表示「重新开始播放」（单曲循环重播 / 手动重播），即使仍在该歌
  * 的活跃段也再一次计数并重置计时起点。
  */
-export function trackPlay(
-  song: { key: string; name: string; artist: string },
-  force = false,
-): void {
+export function trackPlay(song: { key: string; name: string; artist: string }, force = false): void {
   if (!song) return
   if (!force && active && active.key === song.key) return // 已在该歌的活跃段里，不重复计数
   active = { key: song.key, start: Date.now() }
@@ -132,9 +125,7 @@ export function getStats(): StatsSummary {
   const todayMap = store.days[todayKey()] ?? {}
   const todayEntries = entriesOf(todayMap).filter((e) => e.seconds > 0 || e.plays > 0)
 
-  const topToday = [...todayEntries]
-    .sort((a, b) => b.plays - a.plays || b.seconds - a.seconds)
-    .slice(0, 20)
+  const topToday = [...todayEntries].sort((a, b) => b.plays - a.plays || b.seconds - a.seconds).slice(0, 20)
   const topAll = entriesOf(store.total)
     .filter((e) => e.seconds > 0 || e.plays > 0)
     .sort((a, b) => b.plays - a.plays || b.seconds - a.seconds)

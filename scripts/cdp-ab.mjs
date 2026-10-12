@@ -1,43 +1,26 @@
 // 一次性排障脚本：定位「DOM 说文字可见、像素里却看不见」的成因。用完即弃。
-import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { launchElectron, waitForCdp } from './lib/electron-launch.mjs'
 
 const PORT = 9222
 const APP_DIR = process.cwd()
 const OUT = join(APP_DIR, '.electron-data')
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+/** 轮询 CDP HTTP 端点（tries 传 1 即「只探一次」，用于判断是否已有实例） */
 async function fetchJson(url, tries = 60) {
-  for (let i = 0; i < tries; i++) {
-    try {
-      const r = await fetch(url)
-      if (r.ok) return await r.json()
-    } catch {
-      /* 等 */
-    }
-    await sleep(300)
-  }
-  throw new Error(`端口未就绪: ${url}`)
+  return waitForCdp(url, tries)
 }
 
 let child = null
-let profile = null
 const alive = await fetchJson(`http://127.0.0.1:${PORT}/json/version`, 1).then(
   () => true,
   () => false,
 )
 if (!alive) {
-  profile = mkdtempSync(join(tmpdir(), 'guaq-el-'))
-  child = spawn(
-    join(APP_DIR, 'node_modules', 'electron', 'dist', 'electron.exe'),
-    ['.', `--remote-debugging-port=${PORT}`],
-    {
-      cwd: APP_DIR,
-      stdio: 'ignore',
-    },
-  )
+  // 统一启动适配：剔除 ELECTRON_RUN_AS_NODE、必要时自动补 --no-sandbox
+  ;({ child } = await launchElectron({ port: PORT, cwd: APP_DIR }))
 }
 
 const list = await fetchJson(`http://127.0.0.1:${PORT}/json/list`)
@@ -163,9 +146,4 @@ await shot('ab-clone-row.png', { x: 36, y: 426, width: 580, height: 70 })
 
 ws.close()
 if (child) child.kill()
-if (profile) {
-  try {
-    rmSync(profile, { recursive: true, force: true })
-  } catch {}
-}
 process.exit(0)

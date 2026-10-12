@@ -1,29 +1,18 @@
 // 一次性排障脚本：在 Electron 渲染层里复现「搜索结果只显示封面」的现象。用完即弃。
 // Electron 不支持 Target.createTarget（报 Not supported），只能 attach 已有的主窗口。
-import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { launchElectron, waitForCdp } from './lib/electron-launch.mjs'
 
 const PORT = 9222
 const APP_DIR = process.cwd()
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 async function fetchJson(url, tries = 60) {
-  for (let i = 0; i < tries; i++) {
-    try {
-      const r = await fetch(url)
-      if (r.ok) return await r.json()
-    } catch {
-      /* 还没起来 */
-    }
-    await sleep(300)
-  }
-  throw new Error(`调试端口未就绪: ${url}`)
+  return waitForCdp(url, tries)
 }
 
 let child = null
-let profile = null
 
 // 端口已被占用说明用户自己开着应用，直接 attach，不重复启动
 const alive = await fetchJson(`http://127.0.0.1:${PORT}/json/version`, 1).then(
@@ -32,15 +21,8 @@ const alive = await fetchJson(`http://127.0.0.1:${PORT}/json/version`, 1).then(
 )
 
 if (!alive) {
-  profile = mkdtempSync(join(tmpdir(), 'guaq-el-'))
-  child = spawn(
-    join(APP_DIR, 'node_modules', 'electron', 'dist', 'electron.exe'),
-    ['.', `--remote-debugging-port=${PORT}`],
-    {
-      cwd: APP_DIR,
-      stdio: 'ignore',
-    },
-  )
+  // 统一启动适配：剔除 ELECTRON_RUN_AS_NODE、必要时自动补 --no-sandbox
+  ;({ child } = await launchElectron({ port: PORT, cwd: APP_DIR }))
 }
 
 const list = await fetchJson(`http://127.0.0.1:${PORT}/json/list`)
@@ -210,9 +192,4 @@ console.log(logs.join('\n') || '(无)')
 
 ws.close()
 if (child) child.kill()
-if (profile) {
-  try {
-    rmSync(profile, { recursive: true, force: true })
-  } catch {}
-}
 process.exit(0)

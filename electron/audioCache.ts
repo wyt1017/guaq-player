@@ -1,0 +1,207 @@
+// 音频落地缓存层：缓存路径、完整性校验、下载落盘、体积上限清理。
+//
+// PLAN.md 阶段 1.2：直链只是「候选」，必须先体检再落地，落地后 <audio> 直读本地文件。
+// 为什么不直接把 URL 给 <audio>：
+//   1. 直链含签发时间戳，约 1 小时后失效，长时间挂着的歌会突然播不出；
+//   2. 走 guaq-media 代理每次播放都要拉几十兆，切换曲目明显卡顿。
+// 落地为文件后 <audio> 走本地流式读取，渲染层永远不碰大对象。
+import { app, net } from 'electron'
+import { createWriteStream, existsSync } from 'node:fs'
+import { mkdir, readdir, rename, stat, unlink } from 'node:fs/promises'
+import { join } from 'node:path'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web'
+import { isPreviewSize } from '../server/music'
+import { dlog } from './log'
+
+export type ResolveReason = 'ok' | 'preview-only' | 'network' | 'upstream' | 'missing'
+
+export interface AudioResolveResult {
+  ok: boolean
+  /** 本地文件绝对路径，ok 为 true 时存在 */
+  path?: string
+  /** 失败分类，供渲染层区分提示文案 */
+  reason?: ResolveReason
+  /** 取源时命中的渠道，成功时用于排查 */
+  via?: string
+  /** 本地文件字节数 */
+  size?: number
+  error?: string
+}
+
+export const AUDIO_CACHE_DIR = join(app.getPath('userData'), 'audio-cache')
+/** 单个音频的体积上限，超过视为异常响应而非音频，避免写盘被超大响应拖垮 */
+const MAX_AUDIO_BYTES = 60 * 1024 * 1024
+const DOWNLOAD_TIMEOUT_MS = 60_000
+
+// 缓存体积上限：每首约 3~10MB，1GB 约可存一两百首。超过后按最旧优先清理，
+// 否则 audio-cache 只增不减，长期使用会吃满磁盘。
+const AUDIO_CACHE_LIMIT_BYTES = 1024 * 1024 * 1024
+
+export function audioCachePath(id: string | number, source: string = 'netease'): string {
+  // 腾讯/酷狗的平台 id 是字母数字串（mid / hash），网易云是纯数字，
+  // 统一清洗为「小写字母 + 数字」，既保证跨 id 不冲突，也杜绝路径逃逸。
+  const safe =
+    String(id)
+      .toLowerCase()
+      .replace(/[^a-z0-9%]/g, '') || '0'
+  const src = source.replace(/[^a-z0-9]/gi, '').toLowerCase() || 'netease'
+  return join(AUDIO_CACHE_DIR, `${src}-${safe}.mp3`)
+}
+
+/** 缓存文件是否可用：存在且非空才算命中，避免上次写一半的残留被当成有效缓存 */
+export async function validCached(file: string): Promise<number | null> {
+  try {
+    const st = await stat(file)
+    return st.size > 0 && st.size <= MAX_AUDIO_BYTES ? st.size : null
+  } catch {
+    return null
+  }
+}
+
+// 当前正在播放的缓存文件：由 audioResolve 在把本地路径交给渲染层时上报。
+// 清理按「最旧优先」删除，若把正在播的那首删掉，<audio> 会立刻读流失败中断播放，
+// 故清理时跳过它（其余文件照常回收，上限仍能收敛）。
+let inUseFile: string | null = null
+
+/** 上报当前在播的缓存文件（audioResolve 每次把本地路径交给渲染层时调用） */
+export function markInUse(file: string): void {
+  inUseFile = file
+}
+
+export async function removeQuietly(file: string): Promise<void> {
+  try {
+    await unlink(file)
+  } catch {
+    /* 文件可能已被清掉，忽略 */
+  }
+}
+
+/**
+ * 下载直链到本地缓存目录。
+ * 先写 .part 临时文件，成功后 rename 到正式名——避免渲染层在下载中途
+ * 把不完整文件当成有效缓存命中（autoSkip 场景下会反复播半首歌）。
+ */
+export async function downloadTo(
+  url: string,
+  file: string,
+  expectLen: number,
+): Promise<AudioResolveResult> {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), DOWNLOAD_TIMEOUT_MS)
+  const part = `${file}.part`
+  try {
+    const resp = await net.fetch(url, { signal: ctrl.signal })
+    if (!resp.ok || !resp.body) {
+      // 非 2xx 时上游常带一段错误页 body；不 cancel 会把连接挂在 socket 上，
+      // 长时间批量取源会累积泄漏。cancel 失败不影响下面的错误分类。
+      await resp.body?.cancel().catch(() => {})
+      return {
+        ok: false,
+        reason: resp.status >= 500 || resp.status === 429 ? 'network' : 'upstream',
+        error: `下载失败 HTTP ${resp.status}`,
+      }
+    }
+
+    const declared = Number(resp.headers.get('content-length') || 0)
+    const finalUrl = resp.url || url
+    const mime = resp.headers.get('content-type') || ''
+
+    // 落地后复检：取源环节的 HEAD 体检可能被 CDN 跳过，这里拿真实字节数再判一次。
+    if (expectLen > 0 && declared > 0 && isPreviewSize(declared, expectLen)) {
+      await resp.body.cancel()
+      return { ok: false, reason: 'preview-only', error: '音源为试听片段' }
+    }
+    // 上游返回了 HTML/JSON 之类的错误页而非音频
+    if (/text\/html|application\/json/i.test(mime)) {
+      await resp.body.cancel()
+      return { ok: false, reason: 'upstream', error: `音源返回非音频内容(${mime})` }
+    }
+    if (declared > MAX_AUDIO_BYTES) {
+      await resp.body.cancel()
+      return { ok: false, reason: 'upstream', error: '音源体积异常' }
+    }
+
+    await mkdir(AUDIO_CACHE_DIR, { recursive: true })
+    await pipeline(
+      Readable.fromWeb(resp.body as NodeWebReadableStream<Uint8Array>),
+      createWriteStream(part),
+    )
+
+    const st = await stat(part)
+    if (st.size <= 0) {
+      await removeQuietly(part)
+      return { ok: false, reason: 'upstream', error: '音源为空' }
+    }
+    // 以落盘的真实字节数为准做片段判定，不依赖上游的 content-length 是否诚实
+    if (expectLen > 0 && isPreviewSize(st.size, expectLen)) {
+      await removeQuietly(part)
+      return { ok: false, reason: 'preview-only', error: '音源为试听片段' }
+    }
+
+    await rename(part, file)
+    dlog('[resolve] id落地完成 path=%s bytes=%s => ok', file, st.size)
+    // 落地后异步巡检缓存体积，超限即按最旧优先清理（不阻塞播放返回）
+    void enforceCacheLimit()
+    return { ok: true, path: file, size: st.size, via: finalUrl }
+  } catch (e) {
+    await removeQuietly(part)
+    const msg = String(e)
+    dlog('[resolve] id落地失败 error=%s aborted=%s', msg, ctrl.signal.aborted)
+    return { ok: false, reason: 'network', error: ctrl.signal.aborted ? '下载超时' : msg }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** 启动时清掉历史残留的 .part 文件（上次异常退出可能留下半截文件） */
+export async function cleanupPartFiles(): Promise<void> {
+  try {
+    await mkdir(AUDIO_CACHE_DIR, { recursive: true })
+    const files = await readdir(AUDIO_CACHE_DIR)
+    await Promise.all(
+      files.filter((f) => f.endsWith('.part')).map((f) => removeQuietly(join(AUDIO_CACHE_DIR, f))),
+    )
+  } catch {
+    /* 目录不可用时忽略，用户Data目录异常不应阻塞启动 */
+  }
+}
+
+export async function enforceCacheLimit(): Promise<void> {
+  try {
+    const entries = await readdir(AUDIO_CACHE_DIR)
+    const files: Array<{ file: string; size: number; mtime: number }> = []
+    let total = 0
+    for (const f of entries) {
+      if (!f.endsWith('.mp3')) continue
+      try {
+        const st = await stat(join(AUDIO_CACHE_DIR, f))
+        if (st.isFile()) {
+          files.push({ file: join(AUDIO_CACHE_DIR, f), size: st.size, mtime: st.mtimeMs })
+          total += st.size
+        }
+      } catch {
+        /* 单个文件 stat 失败不阻塞整体清理 */
+      }
+    }
+    if (total <= AUDIO_CACHE_LIMIT_BYTES) return
+    files.sort((a, b) => a.mtime - b.mtime)
+    for (const f of files) {
+      if (total <= AUDIO_CACHE_LIMIT_BYTES) break
+      // 跳过正在播放的文件：删掉它会让 <audio> 读流失败、当前曲中断
+      if (f.file === inUseFile) continue
+      await removeQuietly(f.file)
+      total -= f.size
+    }
+    dlog('[cache] 超限清理完成，audio-cache 剩余 %s 字节', total)
+  } catch {
+    /* 清理失败不影响播放 */
+  }
+}
+
+/** 崩溃/退出留下的 .part 残留不参与命中判定，取源前顺手清掉 */
+export async function clearStalePart(file: string): Promise<void> {
+  const stale = `${file}.part`
+  if (existsSync(stale)) await removeQuietly(stale)
+}
