@@ -24,6 +24,39 @@ const FAILURE_TEXT: Record<UrlFailureReason, string> = {
   missing: '这首歌暂时没有免费音源',
 }
 
+/**
+ * 本轮自动跳歌已试过（且取源失败）的歌曲主键集合。
+ *
+ * 为什么不用原来的「自增计数 > 队列长度」：计数与队列长度是两条独立变化的量，
+ * 用户在自动跳歌过程中删歌会让队列变短，计数可能瞬间超过新长度而**提前**报
+ * 「队列里的歌都找不到音源」，此时其实还有没试过的歌；队列变长则反之放宽上限。
+ * 改成按主键记「试过哪些」后，判定与队列增删解耦，且天然去重（同一首不会被
+ * 试两次）。遍历完所有歌（tried.size >= queue.length）才认定全无音源。
+ */
+const triedNoSource = new Set<string>()
+
+/** 清空「已试无源」记录（主动播放 / 清空队列 / 成功取到源时调用） */
+function resetTriedNoSource() {
+  triedNoSource.clear()
+  playerState.autoSkipCount = 0
+}
+
+/** 跳歌提示的自动清除定时器（避免提示永久留在界面上） */
+let noticeTimer: ReturnType<typeof setTimeout> | null = null
+const NOTICE_HOLD_MS = 6000
+
+/** 提示保留数秒后自动清除；期间若有新提示则重新计时 */
+function clearNoticeLater() {
+  if (noticeTimer) clearTimeout(noticeTimer)
+  noticeTimer = setTimeout(() => {
+    noticeTimer = null
+    if (playerState.notice) {
+      playerState.notice = ''
+      markDirty()
+    }
+  }, NOTICE_HOLD_MS)
+}
+
 // 当前音频元素（引擎独占持有）
 let audio: HTMLAudioElement | null = null
 
@@ -144,6 +177,23 @@ function pickNext(): Song | null {
 }
 
 /**
+ * 取下一首**尚未试过**的歌曲（自动跳歌用）。
+ * pickNext 可能绕回已判定无源的那几首，导致同一首被反复重试；
+ * 这里从当前曲之后顺序找第一首不在 triedNoSource 里的歌。
+ */
+function pickUntried(): Song | null {
+  const q = playerState.queue
+  if (q.length === 0) return null
+  const cur = q.findIndex((s) => sameSong(s, playerState.currentSong))
+  const start = cur === -1 ? 0 : cur
+  for (let k = 1; k <= q.length; k++) {
+    const cand = q[(start + k) % q.length]
+    if (!triedNoSource.has(keyOf(cand))) return cand
+  }
+  return null
+}
+
+/**
  * 播放整个列表（榜单 / 歌单「播放全部」）。
  * 保留当前播放模式（顺序 / 单曲循环 / 随机），从列表第一首开始播。
  * 列表为空时不做任何事。
@@ -155,7 +205,12 @@ export function playList(list: Song[]) {
 
 export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
   clearAutoDelay()
-  if (manual) playerState.autoSkipCount = 0
+  // 主动播放视为新一轮：清空「已试无源」记录；用户主动点的歌不该再显示
+  // 上一轮的「已跳过」提示，故一并清掉（自动跳歌走 manual=false，不受影响）
+  if (manual) {
+    resetTriedNoSource()
+    playerState.notice = ''
+  }
   const seq = ++playerState.loadSeq
   // 任何新的主动播放都作废此前「删除当前曲后待播」的续播目标
   playerState.pendingNext = null
@@ -200,23 +255,32 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
   markDirty()
 
   if (!urlResult.url) {
-    playerState.autoSkipCount++
-    if (playerState.autoSkipCount > playerState.queue.length) {
+    // 记录「这首试过了」，判定改为「试过的主键数 >= 队列长度」。
+    // 与队列增删解耦：用户中途删歌不会让判定提前成立或放宽。
+    triedNoSource.add(keyOf(song))
+    playerState.autoSkipCount = triedNoSource.size
+    if (triedNoSource.size >= playerState.queue.length) {
       playerState.error = '队列里的歌都找不到音源，换几首试试'
-      playerState.autoSkipCount = 0
+      playerState.notice = ''
+      resetTriedNoSource()
       markDirty()
       return
     }
     const target = pickNext()
-    if (target && !sameSong(target, song)) scheduleAutoPlay(target)
-    else {
-      // 有下一首就继续自动切，只在无处可去时把具体原因摆给用户
+    // 跳过的目标若也已试过，pickNext 会绕回它 —— 换一个未试过的
+    const fresh = target && !triedNoSource.has(keyOf(target)) ? target : pickUntried()
+    if (fresh && !sameSong(fresh, song)) {
+      // 可见提示：告诉用户「为什么突然切歌」，而不是让错误一闪而过
+      playerState.notice = `《${song.name}》${FAILURE_TEXT[urlResult.reason ?? 'missing']}，已跳过`
+      scheduleAutoPlay(fresh)
+    } else {
+      // 无处可去：把具体原因摆给用户
       playerState.error = FAILURE_TEXT[urlResult.reason ?? 'missing']
       markDirty()
     }
     return
   }
-  playerState.autoSkipCount = 0
+  resetTriedNoSource()
 
   const a = new Audio(urlResult.url)
   a.volume = playerState.volume
@@ -258,6 +322,9 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
     .then(() => {
       playerState.playing = true
       playerState.error = ''
+      // 真正出声后再清跳歌提示，让用户有机会看清「刚才跳过了什么」。
+      // 延迟清除：立刻清会让提示在同一帧内出现又消失。
+      clearNoticeLater()
       trackPlay({ key: keyOf(song), name: song.name, artist: song.artists ?? '' })
       console.debug(
         `[dbg] play() 成功 currentTime=${a.currentTime} paused=${a.paused} state=${audioContextState()}`,
@@ -448,6 +515,7 @@ export function clearQueue() {
   playerState.duration = 0
   playerState.lyrics = []
   playerState.error = ''
+  playerState.notice = ''
   markPosition()
   queueStore.clearQueue()
 }

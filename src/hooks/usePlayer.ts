@@ -64,6 +64,7 @@ interface Snapshot {
   volume: number
   lyrics: (typeof playerState)['lyrics']
   error: string
+  notice: string
   queue: (typeof playerState)['queue']
   mode: (typeof playerState)['mode']
   favorites: (typeof playerState)['favorites']
@@ -79,6 +80,7 @@ function makeSnapshot(): Snapshot {
     volume: playerState.volume,
     lyrics: playerState.lyrics,
     error: playerState.error,
+    notice: playerState.notice,
     queue: playerState.queue,
     mode: playerState.mode,
     favorites: playerState.favorites,

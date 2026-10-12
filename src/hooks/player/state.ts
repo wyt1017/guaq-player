@@ -21,13 +21,20 @@ export interface PlayerState {
   volume: number
   lyrics: LyricLine[]
   error: string
+  /**
+   * 自动跳歌的可见提示（非错误）。
+   * 与 error 分开：自动跳过某首无源歌曲时若复用 error，会被紧接着的成功播放
+   * 立刻清空，用户只看到提示一闪而过、且不知为何切歌。notice 独立保留，
+   * 由引擎在若干秒后自动清除。
+   */
+  notice: string
   mode: PlayMode
   queue: Song[]
   favorites: Song[]
   playlists: Playlist[]
   /** 随机模式的全列表洗牌索引序列 */
   shuffleOrder: number[]
-  /** 自动跳过计数：防止「全部歌曲无音源」时无限递归跳过 */
+  /** 自动跳过计数：仅供调试/兼容展示，判定已改用引擎内的「已试无源」主键集合 */
   autoSkipCount: number
   /** 取源竞态序号：loadAndPlay 期间用户又点别的歌时作废过期结果 */
   loadSeq: number
@@ -50,6 +57,7 @@ export const playerState: PlayerState = {
   volume: 0.8,
   lyrics: [],
   error: '',
+  notice: '',
   mode: 'order',
   queue: [],
   favorites: [],

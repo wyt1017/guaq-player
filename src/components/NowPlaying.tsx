@@ -1,4 +1,4 @@
-﻿import { useMemo } from 'react'
+import { useMemo } from 'react'
 import {
   Heart,
   ListOrdered,
@@ -54,6 +54,7 @@ export default function NowPlaying() {
     volume,
     lyrics,
     error,
+    notice,
     mode,
     favorites,
     toggle,
@@ -135,6 +136,13 @@ export default function NowPlaying() {
 
         <div className="np-controls glass">
           {error && <p className="np-error">{error}</p>}
+          {/* 自动跳歌提示：与 error 分开，不会随下一次成功播放立刻消失，
+              aria-live=polite 让屏幕阅读器也能读到「已跳过」 */}
+          {notice && (
+            <p className="np-notice" role="status" aria-live="polite">
+              {notice}
+            </p>
+          )}
 
           <div className="np-progress">
             <span className="np-time">{formatTime(position)}</span>
