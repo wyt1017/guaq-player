@@ -803,41 +803,6 @@
   color: var(--text-low);
 }
 
-/* 搜索平台选择：单平台切换 + 合并搜索 */
-.source-picker {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.source-picker-label {
-  font-size: 12px;
-  color: var(--text-low);
-  margin-right: 2px;
-}
-.src-chip {
-  border: 1px solid var(--line);
-  background: color-mix(in srgb, var(--glass-a) 60%, transparent);
-  color: var(--text-mid);
-  border-radius: 99px;
-  padding: 5px 14px;
-  font-size: 12.5px;
-  cursor: pointer;
-  transition:
-    border-color 0.18s,
-    color 0.18s,
-    background 0.18s;
-}
-.src-chip:hover {
-  color: var(--text);
-  border-color: var(--glass-b);
-}
-.src-chip.on {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-}
-
 .search-input {
   flex: 1;
   min-width: 0;

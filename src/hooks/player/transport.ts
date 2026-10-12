@@ -12,7 +12,16 @@
 // - Web 预览：无主进程时退回同源 /api/music（仅 vite dev 中间件提供）。
 // 两条通道最终都由 server/music.ts 的 handleMusicRequest 出结果，参数完全相同。
 
-// 音乐 API 访问令牌（与服务端一致，url/lrc 接口校验用）
+// 音乐 API 访问令牌（与服务端 server/music.ts 的 MUSIC_TOKEN 保持一致，url/lrc 接口校验用）。
+//
+// 为什么这里必须重复一份字面量、而不能 import 服务端常量：
+//   tsconfig.json 的 include 只有 src，且 server/music.ts 依赖 @meting/core /
+//   aes-js / node:crypto —— 渲染层 import 它会把服务端依赖拖进浏览器包并直接报错。
+// 因此两处必须手工同步。改令牌时务必同时改 server/music.ts:33。
+//
+// 安全定位：该令牌会出现在前端产物里，**不是安全边界**，只能挡住「扫到接口就当
+// 公开代理用」的无意滥用。生产环境渲染层走 IPC（musicHost.ts），不暴露 HTTP 端点；
+// /api/audio 与 /api/music 仅存在于 vite dev 中间件。
 export const MUSIC_TOKEN = 'guaq-player-2026'
 
 // 网络请求统一超时：上游/主进程任一环节挂起时不能无限等，否则「取源中…」永久转圈。

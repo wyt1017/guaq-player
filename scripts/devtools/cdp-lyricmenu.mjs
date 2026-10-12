@@ -1,7 +1,7 @@
 // 一次性排障脚本：用 CDP 在真实 Electron 里打开桌面歌词设置菜单，
 // 逐色块做命中测试（elementFromPoint）与真实点击，定位「点不中/点不动」的根因。
 // 用完即弃，不属于生产代码。
-import { launchElectron, waitForCdp } from './lib/electron-launch.mjs'
+import { launchElectron, waitForCdp } from '../lib/electron-launch.mjs'
 
 const PORT = 9222
 const APP_DIR = process.cwd()

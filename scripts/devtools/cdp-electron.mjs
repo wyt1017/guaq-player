@@ -2,7 +2,7 @@
 // Electron 不支持 Target.createTarget（报 Not supported），只能 attach 已有的主窗口。
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { launchElectron, waitForCdp } from './lib/electron-launch.mjs'
+import { launchElectron, waitForCdp } from '../lib/electron-launch.mjs'
 
 const PORT = 9222
 const APP_DIR = process.cwd()

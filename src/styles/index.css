@@ -745,48 +745,6 @@ input {
 }
 
 /* =========================================================================
-   搜索框：胶囊玻璃 + 聚焦时描边点亮
-   ========================================================================= */
-.search {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 13px 18px;
-  border-radius: 99px;
-  background: rgba(255, 255, 255, 0.05);
-  backdrop-filter: blur(20px) saturate(170%);
-  -webkit-backdrop-filter: blur(20px) saturate(170%);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  transition:
-    border-color 0.3s var(--ease),
-    background-color 0.3s var(--ease),
-    box-shadow 0.3s var(--ease);
-}
-
-.search:focus-within {
-  border-color: color-mix(in srgb, var(--guaq-primary) 52%, transparent);
-  background: rgba(255, 255, 255, 0.075);
-  box-shadow:
-    0 0 0 4px color-mix(in srgb, var(--guaq-primary) 11%, transparent),
-    0 14px 40px rgba(0, 0, 0, 0.3);
-}
-
-.search input {
-  flex: 1;
-  min-width: 0;
-  background: none;
-  border: none;
-  outline: none;
-  font-size: 15px;
-  font-weight: 350;
-  letter-spacing: 0.01em;
-}
-
-.search input::placeholder {
-  color: var(--text-low);
-}
-
-/* =========================================================================
    列表项
    ========================================================================= */
 .row {

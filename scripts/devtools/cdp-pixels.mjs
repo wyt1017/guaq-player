@@ -3,7 +3,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { globSync } from 'node:fs'
 import { join } from 'node:path'
-import { launchElectron, waitForCdp } from './lib/electron-launch.mjs'
+import { launchElectron, waitForCdp } from '../lib/electron-launch.mjs'
 
 const OUT = join(process.cwd(), '.electron-data')
 

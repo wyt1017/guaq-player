@@ -47,8 +47,10 @@ interface GuaqLyricPrefs {
 }
 
 interface GuaqApi {
-  /** 仅在 Electron 中为 true，Web 预览时 window.guaq 为 undefined */
-  isDesktop: true
+  /** 仅在 Electron 中为 true；Web 预览时 window.guaq 整个为 undefined。
+      声明为 boolean 而非字面量 true：后者会让渲染层的 `guaq?.isDesktop` 判断
+      在类型层面恒真，未来若出现「桌面但非 Electron」形态会骗过类型检查。 */
+  isDesktop: boolean
   platform: string
   /** 音乐接口，参数与返回同 dev 时的 /api/music */
   music: (params: Record<string, string>) => Promise<GuaqMusicPayload>

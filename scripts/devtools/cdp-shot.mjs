@@ -2,7 +2,7 @@
 // 手段：拿 fontFace 状态 + 文字量宽对比 + 局部放大截图 + 逐项改样式后复拍。
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { launchElectron, waitForCdp } from './lib/electron-launch.mjs'
+import { launchElectron, waitForCdp } from '../lib/electron-launch.mjs'
 
 const PORT = 9222
 const APP_DIR = process.cwd()

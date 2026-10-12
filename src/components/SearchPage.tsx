@@ -21,7 +21,7 @@ function loadHistory(): string[] {
   }
 }
 
-/** 搜索页：输入 → 防抖 → 合并三平台搜索并归并结果，每项提供「收藏 / 歌单 / 入队 / 播放」 */
+/** 搜索页：输入 → 回车/按钮触发 → 三平台并行搜索并交叉合并结果，每项提供「收藏 / 歌单 / 入队 / 播放」 */
 export default function SearchPage() {
   const { searchSongs, addToQueue, loadAndPlay, favorites, toggleFavorite } = usePlayer()
   const [keyword, setKeyword] = useState('')

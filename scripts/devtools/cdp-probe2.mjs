@@ -1,7 +1,7 @@
 // 一次性排障脚本：定位「DOM 说文字可见、像素里却看不见」的成因。用完即弃。
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { launchElectron, waitForCdp } from './lib/electron-launch.mjs'
+import { launchElectron, waitForCdp } from '../lib/electron-launch.mjs'
 
 const PORT = 9222
 const APP_DIR = process.cwd()
