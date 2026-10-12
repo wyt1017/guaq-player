@@ -1204,6 +1204,29 @@
   color: var(--text-dim);
 }
 
+/* 幽灵态行：当前播放曲已被移出队列，但按续播约定仍会播完。
+   用虚线边框 + 斜纹底与普通行区分，明确它不是队列成员。 */
+.row.ghost {
+  border: 1px dashed color-mix(in srgb, var(--guaq-primary) 42%, transparent);
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.035) 0 6px,
+    transparent 6px 12px
+  );
+  margin-bottom: 6px;
+}
+
+.ghost-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-style: normal;
+  color: var(--text-dim);
+  background: rgba(255, 255, 255, 0.07);
+}
+
 /* 列表行：封面 + 文本 + 删除。删除键默认隐藏，悬停淡入 */
 .row-thumb {
   position: relative;
