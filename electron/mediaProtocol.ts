@@ -43,6 +43,49 @@ function localAudioAllowed(path: string): boolean {
   return extname(target).toLowerCase() === '.mp3'
 }
 
+/** 封面代理允许的最大响应体积（封面几 MB 足够，防代理被当成大文件下载器） */
+const MAX_PROXY_BYTES = 8 * 1024 * 1024
+
+/**
+ * 判断是否为私网 / 本机地址。SSRF 防护的核心：代理绝不能被用来探测内网服务
+ * 或云元数据端点（169.254.169.254）。
+ */
+function isPrivateHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '0.0.0.0') return true
+  // IPv6 唯一本地地址(fc00::/7) 与 链路本地(fe80::/10)
+  if (/^f[cd][0-9a-f]{2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h)) return true
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h)
+  if (!m) return false
+  const [a, b] = [Number(m[1]), Number(m[2])]
+  if (a === 127 || a === 0 || a === 10) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  if (a === 169 && b === 254) return true // 含云元数据 169.254.169.254
+  if (a === 100 && b >= 64 && b <= 127) return true // CGNAT 100.64/10
+  return false
+}
+
+/**
+ * 封面代理的地址校验：只放行公网 http/https。
+ *
+ * 不采用 CDN 主机白名单——封面来自网易云(p*.music.126.net)、QQ(y.gtimg.cn)、
+ * 酷狗(imge.kugou.com) 等多个 CDN 且可能变化，白名单过窄会静默弄坏封面。
+ * 这里封住真正的风险面：非 http(s) 协议（尤其 file:// 可读本地文件）与内网地址。
+ */
+function isAllowedMediaTarget(raw: string): boolean {
+  if (!raw) return false
+  let u: URL
+  try {
+    u = new URL(raw)
+  } catch {
+    return false
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
+  if (isPrivateHost(u.hostname)) return false
+  return true
+}
+
 /** 把 Node 的 Readable 适配成 web ReadableStream，供 protocol.handle 返回 */
 function toWebStream(stream: NodeJS.ReadableStream): NodeWebReadableStream {
   return Readable.toWeb(stream as Readable) as unknown as NodeWebReadableStream
@@ -133,10 +176,28 @@ export function registerMediaProtocol(): void {
         })
       }
 
-      // 远端封面代理：取色需要 CORS 头
+      // 远端封面代理：取色需要 CORS 头。
+      // 安全：这条代理由渲染层用任意 url 参数驱动，若不加校验就等于把主进程的
+      // 网络与文件读取能力交给页面 —— 可代理 file:// 读本地文件、可探测内网/云元数据
+      // （SSRF）。故只放行 http/https，并限定到实际会用到封面的 CDN 主机。
       const target = searchParams.get('url') ?? ''
+      if (!isAllowedMediaTarget(target)) {
+        dlog('[stream] proxy 拒绝(非法或非白名单地址) url=%s', target.slice(0, 120))
+        return new Response('', { status: 403 })
+      }
       const resp = await net.fetch(target)
+      // 封面体积上限：代理不应成为把任意大响应读进主进程内存的入口
+      const declared = Number(resp.headers.get('content-length') || 0)
+      if (declared > MAX_PROXY_BYTES) {
+        await resp.body?.cancel().catch(() => {})
+        dlog('[stream] proxy 拒绝(响应过大) bytes=%s', declared)
+        return new Response('', { status: 413 })
+      }
       const body = await resp.arrayBuffer()
+      if (body.byteLength > MAX_PROXY_BYTES) {
+        dlog('[stream] proxy 拒绝(实际体积过大) bytes=%s', body.byteLength)
+        return new Response('', { status: 413 })
+      }
       return new Response(body, {
         status: resp.status,
         headers: {

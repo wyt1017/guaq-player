@@ -36,6 +36,34 @@ function musicApiPlugin(): Plugin {
 // 音频代理：把跨域 CDN 直链经同源 /api/audio 流式转发。浏览器侧变成同源媒体，
 // Web Audio 的 createMediaElementSource 不再因 CORS 把输出归零（Web 端频谱可用）。
 // Range 透传保证进度条拖拽；token 校验防止被当公开代理滥用。
+/** 私网 / 本机地址判定（SSRF 防护） */
+function isPrivateHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '0.0.0.0') return true
+  if (/^f[cd][0-9a-f]{2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h)) return true
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h)
+  if (!m) return false
+  const [a, b] = [Number(m[1]), Number(m[2])]
+  if (a === 127 || a === 0 || a === 10) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  if (a === 169 && b === 254) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  return false
+}
+
+/** 只放行公网 http/https 目标 */
+function isAllowedProxyTarget(raw: string): boolean {
+  let u: URL
+  try {
+    u = new URL(raw)
+  } catch {
+    return false
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
+  return !isPrivateHost(u.hostname)
+}
+
 function audioProxyPlugin(): Plugin {
   return {
     name: 'guaq-audio-proxy',
@@ -48,7 +76,9 @@ function audioProxyPlugin(): Plugin {
         }
         const q = new URL(req.url || '', 'http://localhost').searchParams
         const target = q.get('u')
-        if (!target || !/^https?:\/\//i.test(target) || q.get('t') !== MUSIC_TOKEN) {
+        // 与 electron/mediaProtocol.ts 的封面代理同源策略：只放行公网 http/https，
+        // 封住 file:// 读本地文件与内网探测（dev server 同样不该被当跳板）
+        if (!target || !isAllowedProxyTarget(target) || q.get('t') !== MUSIC_TOKEN) {
           res.statusCode = 400
           res.end()
           return
