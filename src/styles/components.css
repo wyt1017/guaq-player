@@ -120,6 +120,35 @@
   border-color: color-mix(in srgb, var(--guaq-primary) 30%, transparent);
 }
 
+/* 窄窗口降级：实测（CDP 量测 1600→560px）标题栏最小内容宽约 813px，
+   低于此值 .win-ctrls 被 .app 的 overflow:hidden 裁掉、关闭按钮点不到。
+   桌面端 minWidth=900 不受影响，但 Web 预览 / 更小窗口需要这层降级：
+   收起文字标签只留图标 + 收紧留白，把最小宽压到 ~560px 以内。
+   注意 .now-text 已有 min-width:0 + flex-shrink:1，会先被压到 0，故它不是瓶颈。 */
+@media (max-width: 900px) {
+  .titlebar {
+    gap: 10px;
+    padding: 0 14px;
+  }
+
+  .titlebar-tabs {
+    gap: 4px;
+  }
+
+  .tab {
+    padding: 7px 10px;
+  }
+
+  .tab-label {
+    display: none;
+  }
+
+  .now-text {
+    width: auto;
+    max-width: 200px;
+  }
+}
+
 .titlebar-now {
   display: flex;
   align-items: center;

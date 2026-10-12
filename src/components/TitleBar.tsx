@@ -48,10 +48,13 @@ export default function TitleBar({ view, onView }: TitleBarProps) {
             type="button"
             className={`tab glass-soft${view === key ? ' on' : ''}`}
             aria-current={view === key ? 'page' : undefined}
+            // 窄窗口下 CSS 会隐藏文字标签只留图标，故显式给出可访问名
+            aria-label={label}
+            title={label}
             onClick={() => onView(key)}
           >
             <Icon size={14} strokeWidth={2} />
-            <span>{label}</span>
+            <span className="tab-label">{label}</span>
             {key === 'queue' && queue.length > 0 && <i className="tab-count">{queue.length}</i>}
             {key === 'likes' && favorites.length > 0 && (
               <i className="tab-count">{favorites.length}</i>
