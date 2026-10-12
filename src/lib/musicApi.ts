@@ -87,7 +87,11 @@ export async function fetchSongUrl(song: Song): Promise<UrlResult> {
       if (r.ok && r.path) return { url: guaq.audioUrl(r.path) }
       return { url: null, reason: r.reason ?? 'upstream' }
     } catch {
-      return { url: null, reason: 'upstream' }
+      // IPC 本身失败（主进程未响应/通道异常）属于传输层问题，归 network。
+      // 若归 upstream，界面会显示「音源接口异常，稍后再试」，而用户真正该做的
+      // 是检查连接——文案会把人引向错误的排查方向。上游业务失败走上面的
+      // r.reason 分支，不会落到这里。
+      return { url: null, reason: 'network' }
     }
   }
 

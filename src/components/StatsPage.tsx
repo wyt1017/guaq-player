@@ -5,16 +5,6 @@ import { getStats } from '../lib/playStats'
 import type { PlayStatsEntry, StatsSummary } from '../lib/playStats'
 import { coverUrl } from '../lib/mediaUrl'
 
-const EMPTY: StatsSummary = {
-  todaySong: null,
-  todayPlayCount: 0,
-  todaySeconds: 0,
-  totalPlayCount: 0,
-  totalSeconds: 0,
-  topToday: [],
-  topAll: [],
-}
-
 function fmtDuration(sec: number): string {
   if (sec < 60) return `${Math.round(sec)} 秒`
   const m = Math.floor(sec / 60)
@@ -66,11 +56,12 @@ function StatsRow({
  */
 export default function StatsPage() {
   const { queue, loadAndPlay } = usePlayer()
-  const [stats, setStats] = useState<StatsSummary>(EMPTY)
+  // 惰性初值直接读一次统计：避免在 effect 体内同步 setState（会触发级联渲染，
+  // 也是 react-hooks/set-state-in-effect 报的那条）。effect 只负责起定时器。
+  const [stats, setStats] = useState<StatsSummary>(getStats)
 
   const refresh = () => setStats(getStats())
   useEffect(() => {
-    refresh()
     // 播放中每 5 秒刷新一次时长，让「今日已听」随收听实时增长
     const timer = window.setInterval(refresh, 5000)
     return () => window.clearInterval(timer)
