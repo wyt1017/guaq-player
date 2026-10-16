@@ -1,0 +1,242 @@
+# AGENTS.md — GUAQ 桌面音乐播放器
+
+> 面向 AI 编程代理的项目说明书。人类开发者请同步参考 `docs/` 下的设计/方案/记录文档。
+> 本文件是**权威入口**：架构、命令、规范、禁区、调试方式都在这里集中说明。
+
+项目代号 **GUAQ**（包名 `liquid-glass-player`），一个基于 Electron + React + Vite 的液态玻璃风格桌面音乐播放器。音乐数据来自网易云（`@meting/core` eapi 加密）及腾讯/酷狗补充曲库，取源走多级回退与完整性体检。
+
+---
+
+## 1. 项目架构与模块职责
+
+整体分三层：**渲染层（React/Vite）** + **主进程（Electron）** + **音乐 API 服务端（纯 Node，可复用）**。
+
+```
+播放器/
+├─ electron/                主进程 + preload（桌面壳）
+│  ├─ main.ts               装配：app 生命周期 + 各功能模块 register*()
+│  ├─ preload.ts            contextBridge 暴露 window.guaq（唯一主进程桥，白名单 API）
+│  ├─ window.ts             主窗口创建 / 窗口控制 IPC（min/max/close）
+│  ├─ tray.ts               系统托盘
+│  ├─ lyricWindow.ts        桌面歌词浮窗 + 快捷键
+│  ├─ musicHost.ts          音乐 API 宿主 IPC（music:request）+ 封面代理 IPC（media:fetch）
+│  ├─ audioResolve.ts       取源编排：resolveAudio → 下载落地，返回本地文件路径
+│  ├─ audioCache.ts         缓存目录/路径、完整性复检、下载落盘(.part→rename)、体积限额清理
+│  ├─ mediaProtocol.ts      guaq-media 自定义协议（本地音频 Range 流 + 远端封面代理 + SSRF 防护）
+│  ├─ log.ts                主进程日志 dlog（中文日志，[dbg]/[resolve]/[stream] 前缀）
+│  └─ assets/               窗口/托盘图标（guaq.ico、icon.png）
+├─ server/
+│  └─ music.ts              音乐 API 实现（无框架，纯函数 handleMusicRequest），被主进程与 vite 中间件共用
+├─ src/                     渲染层（React + 纯 CSS）
+│  ├─ main.tsx              入口：createRoot 挂 <App/>
+│  ├─ App.tsx               骨架：视图路由 + 全局 hook（取色/光影/快捷键/MediaSession）+ 桌面歌词桥
+│  ├─ components/           UI 组件（NowPlaying/SearchPage/Sidebar/Lyric*/Scrubber/...）
+│  ├─ hooks/
+│  │  ├─ usePlayer.ts         播放核心（状态 + AnalyserNode 频谱），其余播放 hook 在 player/ 子目录
+│  │  ├─ player/              transport.ts（musicJson 底层 transport）/ types.ts / 播放相关 hook
+│  │  ├─ useCoverPalette.ts   封面取色 → 注入 --guaq-* CSS 变量
+│  │  ├─ usePulse.ts          实时频谱能量 → --guaq-pulse
+│  │  └─ useAppearance.ts     歌词主题 + 背景模式偏好
+│  ├─ lib/
+│  │  ├─ musicApi.ts          业务级 API：searchSongs/fetchToplists/fetchSongUrl（非桌面回退 /api/music 直链）
+│  │  ├─ colorEngine.ts       封面取色引擎（离屏 canvas + 聚类 + @property 注册）
+│  │  ├─ lyrics.ts / mediaUrl.ts / playStats.ts / a11y.ts
+│  ├─ styles/               index.css（视觉系统骨架）、components.css
+│  └─ vendor.d.ts / electron-env.d.ts
+├─ scripts/                 构建/开发/诊断脚本（见第 3 节命令）
+├─ public/                  字体（dm-sans/syne woff2）+ 静态资源
+├─ vite.config.ts           dev server + 两个中间件：/api/music（音乐）、/api/audio（音频代理）
+├─ tsconfig.json            **渲染层** TS 配置（strict，noUnusedLocals/Parameters）
+├─ tsconfig.electron.json   **主进程 + server** TS 配置（含 electron/**, server/**）
+├─ eslint.config.js         flat config：src 用 React 规则，electron/server/scripts 用 Node 环境
+├─ .prettierrc.json         格式化（semi:false, singleQuote, printWidth:100）
+├─ package.json             name=liquid-glass-player, type=module, main=dist-electron/main.js
+├─ index.html               渲染层 HTML 入口（base 由 vite 设为相对路径，勿改）
+├─ docs/                    设计/方案/记录（DESIGN.md、PLAN.md、修复方案.md、实施记录.md 等）
+├─ tools/                   诊断工具分发包（GUAQ播放诊断工具.zip）与 诊断播放.bat（双击启动器）
+└─ logs/                    dist-out.log 等构建日志
+```
+
+### 关键架构约定（务必遵守）
+
+1. **音乐 API 单一代码路径**：`server/music.ts` 的 `handleMusicRequest(query)` 是**唯一**取源实现。
+   主进程 `musicHost.ts` 直接 `import` 并包成 IPC；dev 下 vite 中间件 `/api/music` 也调用它。
+   **不要在 vite 中间件里另写一份取源逻辑**，否则会出现「开发能播、打包不能播」。
+
+2. **取源必须「先体检再落地」**：`audioResolve.ts` 取源 → `audioCache.ts` 落地前/后各做一次完整性
+   体检（`isPreviewSize`，字节数/时长/码率比值）。直链约 1 小时失效，**桌面端绝不给 `<audio>` 裸直链**，
+   永远走 `guaq-media://local?path=...` 的本地缓存文件；Web 预览无主进程时才回退 `/api/audio` 同源代理。
+
+3. **窗口/音频隔离**：`createMediaElementSource` 对同一 `<audio>` 只能调一次（用 `WeakSet` 去重）；
+   频谱在 `requestAnimationFrame` 里直接写 DOM，**不进 React 状态**，避免每帧 re-render。
+
+4. **日志约定**：主进程中文日志，前缀标签 `[dbg]`/`[resolve]`/`[stream]`/`[cache]`；渲染层用 `console.debug('[dbg] …')`。
+   Windows 下控制台需 `chcp 65001` 才不乱码（开发启动器已处理）。
+
+---
+
+## 2. 入口文件速查
+
+| 关注点 | 文件 |
+|--------|------|
+| 渲染层入口 | `src/main.tsx` |
+| 应用骨架/视图路由 | `src/App.tsx` |
+| 播放核心 hook | `src/hooks/usePlayer.ts` |
+| API transport（底层） | `src/hooks/player/transport.ts` |
+| 业务 API（搜索/取源） | `src/lib/musicApi.ts` |
+| 音乐 API 实现 | `server/music.ts` |
+| 主进程装配 | `electron/main.ts` |
+| 主进程↔渲染桥 | `electron/preload.ts`（`window.guaq`） |
+| 取源落地 | `electron/audioResolve.ts` + `electron/audioCache.ts` |
+| 自定义协议/代理 | `electron/mediaProtocol.ts` |
+| 构建配置 | `vite.config.ts`、`scripts/build-electron.mjs` |
+| 诊断入口 | `scripts/diagnose-playback.mjs`（开发）→ `diagnose-standalone.mjs`（核心） |
+
+---
+
+## 3. 常用命令
+
+```bash
+# 安装依赖（注意：esbuild / electron 的 postinstall 脚本已授权 allowScripts）
+npm install
+
+# 类型检查（两套 tsconfig：渲染层 + 主进程/server，必须都过）
+npm run check            # tsc -b --noEmit && tsc -p tsconfig.electron.json --noEmit
+
+# Lint（ESLint flat config，覆盖 src/electron/server/scripts）
+npm run lint
+
+# 格式化（Prettier，规则见 .prettierrc.json）
+npm run format          # 写盘
+npm run format:check    # 只检查
+
+# 开发：仅渲染层（vite dev，含 /api/music、/api/audio 中间件），不含桌面壳
+npm run dev
+
+# 开发：完整桌面端（构建主进程 + 启动 Electron，自动处理 Windows 代码页/沙箱重试）
+npm run dev:desktop
+# 受限环境若仍秒退：GUAQ_NO_SANDBOX=1 npm run dev:desktop  直接 --no-sandbox
+
+# 构建
+npm run build           # build:renderer && build:electron
+npm run build:renderer  # tsc -b && vite build → dist/
+npm run build:electron  # tsc 类型检查 + esbuild 打包 electron/ + server/ → dist-electron/
+
+# 打包成可分发包（electron-builder，输出 release/）
+npm run dist            # 完整构建 + nsis 安装包
+npm run dist:dir        # 免安装目录版
+
+# 播放链路诊断（排查取源/试听/回退问题，约 1 分钟）
+npm run diagnose                          # 默认 3 轮，测试「屋顶 周杰伦」
+npm run diagnose -- --rounds 5            # 自定义轮数
+npm run diagnose -- --song "晴天|周杰伦|269"   # 自定义测试歌
+```
+
+> 各命令的 npm script 定义在 `package.json`，改动脚本语义前先读对应 `scripts/*.mjs`。
+
+---
+
+## 4. 代码规范与目录约定
+
+- **语言/格式**：TypeScript（strict）。Prettier 规则：`semi:false`、`singleQuote:true`、
+  `printWidth:100`、`trailingComma:all`、`tabWidth:2`、`arrowParens:always`、`endOfLine:auto`。
+  提交前跑 `npm run format`。
+- **Lint 红线**：`noUnusedLocals`/`noUnusedParameters` 为 error；未用变量用 `_` 前缀忽略
+  （ESLint 已配 `argsIgnorePattern:'^_'`）。React 环境 `react-hooks/rules-of-hooks` 必须遵循。
+- **样式**：纯 CSS（**不用 Tailwind**），视觉令牌集中在 `src/styles/index.css`（用 `--guaq-*` CSS 变量驱动光影）。
+  新增颜色/动画走 CSS 变量，不要写死十六进制散落在组件。
+- **目录边界**：
+  - 渲染层只放 `src/`，主进程只放 `electron/`，音乐 API 只放 `server/`，三者通过 `server/music.ts` 复用。
+  - 改动主进程 API 时，渲染层通过 `window.guaq`（见 `electron/preload.ts`）调用，**不要**把 `ipcRenderer` 直接暴露出去。
+  - UI 组件放 `src/components/`，可复用业务 hook 放 `src/hooks/`，纯函数工具放 `src/lib/`。
+- **注释文化**：本项目代码注释极详尽（含「为什么这样写」与历史坑）。新增/修改关键逻辑时，
+  用中文写清动机与边界条件，与既有风格保持一致。
+- **命名**：组件 PascalCase，hook `useXxx`，文件与目录 kebab-case 或小写。
+
+---
+
+## 5. 禁区（不要动的东西）
+
+> 这些改动极易造成「开发能跑、打包崩」或破坏安全模型，除非明确需求，不要碰。
+
+1. **不要改 `electron/preload.ts` 的暴露面**：`contextBridge.exposeInMainWorld('guaq', …)` 是唯一的
+   主进程桥，且**只暴露白名单方法**，绝不能把 `ipcRenderer` 整体交出去（会破坏渲染层隔离）。
+   新增渲染层可调能力，只能在 `api` 对象里加一个被主进程 IPC 处理的方法。
+
+2. **不要改 `server/music.ts` 的安全/令牌约定**：`MUSIC_TOKEN='guaq-player-2026'`、`url`/`lrc`
+   接口须带 token 校验、回退源清单与取源体检逻辑（`isPreviewSize`）——这些是保证「不滥用 + 不误判试听片段」的核心。
+   调取源策略前先读 `server/music.ts` 顶部与 `isPreviewSize` 注释（「宁可漏判，绝不误判」原则）。
+
+3. **不要削弱 `mediaProtocol.ts` / `vite.config.ts` 的 SSRF 防护**：封面代理只放行公网 `http(s)`、
+   封死 `file://` 与内网/云元数据地址（`isPrivateHost`）。改动代理目标校验前先理解 IPv4-mapped IPv6
+   （`::ffff:169.254.169.254`）这类绕过手法。
+
+4. **不要改构建产物路径与 `vite.config.ts` 的 `base:'./'`**：相对 base 是 Electron 用 `loadFile`
+   （file://）加载时资源能解析的前提，改绝对路径会黑屏。主进程产物必须是 `dist-electron/main.js`
+   （包 `main` 字段指向它），且 `preload` 输出为 `.cjs`。
+
+5. **不要动 `tsconfig*.json` 的 strict / noUnused* 开关**：它们是有意设严的，用来拦截「开发能跑、打包崩」的隐患。
+
+6. **不要做迁移类大改**：本项目已稳定运行（v0.6.5）。在没有明确需求时，不要：
+   - 把音乐 API 从 `server/music.ts` 搬到 vite 中间件或外部服务；
+   - 把纯 CSS 换成 Tailwind / UI 框架；
+   - 把 React 状态迁移到外部 store（当前播放状态在 hook 内，频谱刻意绕开 React）；
+   - 改 `@meting/core` 的网易云 eapi 加密适配（`patchNetease` 里的 aes-js 替换是有意规避 Node 版本差异）。
+
+7. **不要生成会覆盖既有手写逻辑的代码**：诊断/构建脚本是定制逻辑（`scripts/diagnose-standalone.mjs`、
+   `build-electron.mjs`、`dev-desktop.mjs`），不要整体重写。需要新脚本时新建文件，并在 `package.json` 注册。
+
+8. **不要改动 `electron/main.ts` 的启动顺序**：`setPath('userData')` 必须在 `requestSingleInstanceLock()`
+   之前、`app.whenReady()` 之前（见文件内注释，否则单实例锁落到错误目录导致启动即退出）。
+
+9. **不要碰生成的产物目录**：`dist/`、`dist-electron/`、`release/`、`node_modules/`、`.electron-data/`、
+   `build/` 都在 `.gitignore` 里，由构建生成，不要手动编辑或提交。
+
+10. **公共 API 边界**：渲染层对主进程的契约是 `window.guaq`（类型见 `electron/preload.ts` 的 `GuaqApi`）。
+    改 `api` 的方法签名会同时破坏渲染层调用方与 preload，属于公共 API 变更，需同步更新双方并说明。
+
+---
+
+## 6. 常见坑与调试方式
+
+### 6.1 取源：很多歌显示「试听片段」/ 只有十几秒
+- 根因：上游在受限曲目上只给试听片段。`server/music.ts` 已用「字节数÷期望字节数（按**实际码率**算）」做体检，
+  并多级回退（eapi → gdstudio → injahow → 网易云同名重搜）。
+- 排查：`npm run diagnose` 看每首歌的 `via`/rejected 分布；或渲染层控制台 `[dbg] resolveAudio 返回 …`。
+- 注意：`isPreviewSize` 故意「宁漏不误」——时长/码率未知时一律放行，避免把低码率完整曲误杀。
+
+### 6.2 桌面端启动即退 / 黑屏
+- 启动秒退且退出码 `0x80000003`（STATUS_BREAKPOINT）：Chromium 沙箱在受限环境起不来。
+  `npm run dev:desktop` 已内置自动 `--no-sandbox` 重试；仍不行就 `GUAQ_NO_SANDBOX=1 npm run dev:desktop`。
+- 黑屏：先确认 `vite.config.ts` 的 `base` 是 `./`（相对路径）；再清 `dist/`+`dist-electron/` 重新 `npm run build`。
+
+### 6.3 缓存目录写到了系统盘而非项目内
+- 现象：dev 期缓存污染正式版。原因：`getAudioCacheDir()` 必须**惰性求值**（函数，非模块常量），
+  因为 `app.setPath('userData')` 写在 `main.ts` 的 import 之后。不要在 `audioCache.ts` 里把目录固化成顶层常量。
+
+### 6.4 封面临摹取色抛 SecurityError / 频谱归零
+- 跨源图片污染 canvas：桌面端封面必须经 `guaq.mediaUrl()`（preload 包成 `guaq-media://proxy`，带 CORS 头）；
+  Web 预览走 `/api/audio` 同源代理。`src/lib/mediaUrl.ts` 的 `coverUrl()` 已按环境分流，不要改成直连。
+
+### 6.5 音频进度条拖不动 / 本地缓存 403
+- `<audio>` 拖拽依赖 Range 支持。`guaq-media://local` 已实现 Range 流式（`mediaProtocol.ts` 的 `parseRange`）。
+- 403 通常是路径穿越被拦或不在缓存目录内；确保桌面端走 `audioResolve` 落地后的本地路径，不要手拼 url。
+
+### 6.6 中文日志乱码
+- Windows 控制台默认 GBK。开发启动器 `scripts/dev-desktop.mjs` 已 `chcp 65001`；分发版 `诊断播放.bat` 也带 `chcp 65001`。
+  自己起进程调试时记得切代码页。
+
+### 6.7 诊断工具分发
+- `tools/诊断播放.bat` 是双击启动器，已指向 `..\scripts\diagnose-playback.mjs`；`tools/GUAQ播放诊断工具.zip`
+  是历史分发包（含独立 bat 副本），仅作归档，**不参与开发**，不要依赖它里面的逻辑。
+- 修改诊断逻辑只改 `scripts/diagnose-standalone.mjs`（开发与 zip 共用同一份源码，避免漂移）。
+
+### 6.8 单实例 / 多窗口竞态
+- `electron/main.ts` 在 `whenReady` 前判定单实例锁，且排在 `setPath('userData')` 之后（锁依赖 userData 目录）。
+  改动启动顺序前先读 `main.ts` 注释。
+
+### 调试入口速查
+- 渲染层：`npm run dev` 后浏览器开 `http://localhost:5180`，DevTools 看 `[dbg]` 日志。
+- 桌面端：`npm run dev:desktop`，主进程日志在启动终端（[dbg]/[resolve]/[stream]）。
+- 播放链路：先 `npm run diagnose`，按 `via`/reason 定位是上游、回退还是体检问题。
+- 类型/Lint 卡点：`npm run check` + `npm run lint` 是 CI 级门槛，提交前必过。

@@ -604,12 +604,10 @@
   align-items: center;
 }
 
-.lyric-menu-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 39;
-  background: transparent;
-}
+/* 菜单关闭不用遮罩层：本组件的祖先 .np-controls 是 .glass（带 backdrop-filter），
+   按规范它会成为 position:fixed 后代的**包含块**，遮罩被压缩到控制条内部
+   （实测 739×160 而非整个视口），点窗口其它地方落不到遮罩上、菜单关不掉。
+   现改为组件内 window 级 mousedown + Esc 监听（见 LyricPrefsMenu / AppearanceMenu）。 */
 
 .lyric-menu {
   position: absolute;
@@ -666,6 +664,26 @@
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+/* 外观设置按钮：与 .np-lyric-btn 同构——都作为 .lyric-menu 的定位祖先。
+   少了 position:relative，.lyric-menu 会向上找到 .np-controls 定位，
+   菜单跑到控制条左上角而不是按钮上方。 */
+.appearance-btn {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+/* 三选一的主题/背景按钮：允许换行，窄窗口下不会把菜单撑宽 */
+.lyric-btnrow.wrap {
+  flex-wrap: wrap;
+}
+
+.lyric-btnrow.wrap .seg {
+  flex: 1 1 auto;
+  justify-content: center;
+  min-width: 62px;
 }
 
 /* 取色快捷色板：带文字标签的大色块 + 一个自定义取色器 */
@@ -952,6 +970,13 @@
 
 .search-row {
   padding: 9px 14px;
+}
+
+/* 虚拟滚动占位：flex:none 是必须的。
+   .search-results 为 flex 列，裸 div 默认 flex-shrink:1 会被压成 0 高，
+   占位失效 → 总滚动高度塌缩 → 列表滚不到后面的条目。 */
+.vs-spacer {
+  flex: none;
 }
 
 .search-actions {
@@ -1391,6 +1416,75 @@
   color: var(--text-dim);
 }
 
+/* 各平台覆盖数：换行显示并弱化一档，避免读成「总数的分项拆解」 */
+.search-count-sub {
+  display: block;
+  margin-top: 2px;
+  color: color-mix(in srgb, var(--text-dim) 78%, transparent);
+}
+
+/* ── 搜索结果平台筛选条 ─────────────────────────────────────────── */
+
+.search-filterbar {
+  flex: none;
+  display: flex;
+  padding: 2px 2px 0;
+}
+
+.sf-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.sf-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: 99px;
+  font-size: 12.5px;
+  font-weight: 450;
+  color: var(--text-low);
+  transition:
+    color 0.2s var(--ease),
+    background-color 0.2s var(--ease);
+}
+
+.sf-tab:hover {
+  color: var(--text-mid);
+}
+
+.sf-tab.on {
+  color: var(--text-hi);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.sf-count {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  padding: 0 5px;
+  border-radius: 99px;
+  color: var(--text-dim);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.sf-tab.on .sf-count {
+  color: var(--text-hi);
+  background: color-mix(in srgb, var(--guaq-primary) 30%, transparent);
+}
+
+/* 多来源徽章：中性灰，悬停显示各平台，避免每行挤多个色块 */
+.src-badge.src-multi {
+  color: var(--text-mid);
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.07);
+  cursor: default;
+}
+
 /* ── 「添加到歌单」行内弹层 ─────────────────────────────────────────── */
 
 .pl-menu {
@@ -1610,6 +1704,17 @@
   color: var(--text-low);
 }
 
+/* 点击统计行无法播放时的提示：与 .np-notice 同色系（中性，表示「已告知」而非报错） */
+.stats-tip {
+  margin: 8px 0 0;
+  padding: 7px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--text-mid);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
 /* 统计卡片 */
 .stats-cards {
   display: grid;
@@ -1771,6 +1876,129 @@
   font-style: normal;
   font-size: 11px;
   color: var(--text-low);
+}
+
+/* ── 收听时间地图（24h × 7d 热力图）──────────────────────────────── */
+.lmap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px 14px;
+}
+
+.lmap-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.lmap-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  color: var(--text-hi);
+}
+
+.lmap-sub {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-low);
+}
+
+.lmap-empty {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--text-low);
+}
+
+/* 极窄窗口横向滚动，避免 24 列被挤成发丝线 */
+.lmap-chart {
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.lmap-grid {
+  display: grid;
+  /* 首列放星期名，其余 24 列等分；minmax 下限保证格子再挤也看得见 */
+  grid-template-columns: 34px repeat(24, minmax(11px, 1fr));
+  gap: 3px;
+  min-width: 560px;
+}
+
+.lmap-hlabel {
+  font-size: 10px;
+  line-height: 14px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-low);
+}
+
+.lmap-wlabel {
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+
+/* 颜色由行内 style 给（跟 --guaq-accent 走），这里只管形状 */
+.lmap-cell {
+  height: 18px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.03);
+  transition: transform 120ms ease;
+}
+
+.lmap-cell:hover {
+  transform: scale(1.12);
+}
+
+.lmap-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+
+.lmap-stats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+
+.lmap-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.lmap-stat b {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-mid);
+}
+
+.lmap-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-low);
+}
+
+.lmap-swatch {
+  display: block;
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
 }
 
 @media (max-width: 720px) {

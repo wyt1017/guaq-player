@@ -53,6 +53,10 @@ async function resolveAudio(
       duration: String(duration || 0),
       token: MUSIC_TOKEN,
     })
+    // 分段计时：取源（走完整回退链）与落地（全量下载）是「取源中…」的两段耗时，
+    // 用户能感知的是二者之和。此前只打了 via 不打耗时，导致「取源要等几秒」这类
+    // 反馈无法定位到底慢在哪一段（回退链 vs 大文件下载），只能靠外部探针复现。
+    const tFetch = Date.now()
     const resp = await handleMusicRequest(q)
     const body = (await resp.json()) as {
       url?: string
@@ -60,14 +64,21 @@ async function resolveAudio(
       via?: string
       rejected?: number
     }
+    const fetchMs = Date.now() - tFetch
     const directUrl = body.url ? String(body.url) : ''
+    // rejected = 第一轮里「取到了直链但体检判定为试听片段」的候选条数。
+    // 它把两种完全不同的慢/失败区分开：rejected=0 说明第一轮连直链都没拿到
+    // （上游异常/超时），rejected>0 说明拿到了但都是片段、被迫走了昂贵的同名重搜。
+    // 此前这个字段只存在于响应体里、日志不打，于是「取源慢」无法归因到具体阶段。
     dlog(
-      '[resolve] id=%s source=%s 取源 HTTP=%s reason=%s via=%s url=%s',
+      '[resolve] id=%s source=%s 取源 %sms HTTP=%s reason=%s via=%s rejected=%s url=%s',
       id,
       source,
+      fetchMs,
       resp.status,
       body.reason ?? 'n/a',
       body.via ?? 'n/a',
+      body.rejected ?? 'n/a',
       directUrl ? directUrl.slice(0, 80) : '(无)',
     )
 
@@ -83,9 +94,20 @@ async function resolveAudio(
       }
     }
 
+    const tDownload = Date.now()
     const result = await downloadTo(directUrl, file, duration)
+    const downloadMs = Date.now() - tDownload
     // 落地成功即视为「即将在播」，上报给缓存清理跳过，避免刚下载就被按最旧删除
     if (result.ok) markInUse(file)
+    dlog(
+      '[resolve] id=%s 落地 %sms bytes=%s → 总耗时 %sms（取源 %sms + 下载 %sms）',
+      id,
+      downloadMs,
+      result.size ?? 0,
+      fetchMs + downloadMs,
+      fetchMs,
+      downloadMs,
+    )
     return { ...result, via: body.via }
   })()
 
@@ -111,6 +133,9 @@ export function registerAudioResolveIpc(): void {
       },
     ) => {
       dlog('[audio:resolve] 收到请求 args=%o', args)
+      // 端到端计时：从收到 IPC 到拿到本地文件路径，即渲染层「取源中…」的完整时长。
+      // 失败路径也打出来 —— 「取源很久最后还是失败」比「很久但成功」更值得定位。
+      const t0 = Date.now()
       try {
         const rawId = args?.id
         const id = String(rawId ?? '').trim()
@@ -123,14 +148,16 @@ export function registerAudioResolveIpc(): void {
           String(args?.source ?? 'netease'),
         )
         dlog(
-          '[audio:resolve] 返回 ok=%s reason=%s path=%s',
+          '[audio:resolve] 返回 ok=%s reason=%s via=%s path=%s 端到端 %sms',
           r.ok,
           r.reason ?? 'n/a',
+          r.via ?? 'n/a',
           r.path ?? '(无)',
+          Date.now() - t0,
         )
         return r
       } catch (e) {
-        dlog('[audio:resolve] 异常 %s', String(e))
+        dlog('[audio:resolve] 异常 %s（%sms）', String(e), Date.now() - t0)
         return { ok: false, reason: 'upstream', error: String(e) }
       }
     },

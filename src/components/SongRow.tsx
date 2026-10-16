@@ -4,6 +4,16 @@ import type { Song } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
 import PlaylistMenu from './PlaylistMenu'
 
+/** 把去重后的多来源收成紧凑徽章：单来源直接显示平台名；多来源显示「N平台」 */
+function sourceBadge(song: Song): { label: string; sources: NonNullable<Song['sources']> } {
+  const list = song.sources ?? [{ id: song.id, source: song.source ?? 'netease' }]
+  if (list.length === 1) {
+    const s = list[0].source ?? 'netease'
+    return { label: SOURCE_LABEL[s], sources: list }
+  }
+  return { label: `${list.length}平台`, sources: list }
+}
+
 interface SongRowProps {
   song: Song
   liked: boolean
@@ -32,9 +42,7 @@ export default function SongRow({
       <span className="row-main">
         <span className="row-title">
           <b className="truncate">{song.name}</b>
-          <em className={`src-badge src-${song.source ?? 'netease'}`}>
-            {song.source ? SOURCE_LABEL[song.source] : SOURCE_LABEL.netease}
-          </em>
+          <SourceBadges song={song} />
         </span>
         <em className="truncate">
           {song.artists}
@@ -73,5 +81,22 @@ export default function SongRow({
         </button>
       </span>
     </div>
+  )
+}
+
+/** 来源徽章：去重后可能跨多平台，单来源显示平台色块，多来源显示「N平台」+ 悬停列出 */
+function SourceBadges({ song }: { song: Song }) {
+  const { label, sources } = sourceBadge(song)
+  if (sources.length <= 1) {
+    const s = sources[0]?.source ?? 'netease'
+    return <em className={`src-badge src-${s}`}>{label}</em>
+  }
+  return (
+    <em
+      className="src-badge src-multi"
+      title={sources.map((x) => SOURCE_LABEL[x.source ?? 'netease']).join(' / ')}
+    >
+      {label}
+    </em>
   )
 }

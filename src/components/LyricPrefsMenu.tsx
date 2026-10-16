@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { Captions, Columns2, Lock, Rows2, Type, Unlock, X } from 'lucide-react'
 
 interface Props {
@@ -11,15 +11,37 @@ interface Props {
  * 桌面歌词设置（重构 P3 步骤 2 从 NowPlaying 迁出，纯搬移）：
  * 触发按钮左键切显隐桌面歌词、右键/菜单键弹出样式面板（锁定、单双行、字号、配色）。
  * 菜单开合是纯 UI 状态，留在组件内部。
+ *
+ * 关闭方式：点击菜单外部、按 Esc、或点标题栏关闭按钮。
+ * **不用 position:fixed 遮罩层**：本组件位于 .np-controls 内，而它是 .glass
+ * （带 backdrop-filter），按规范会成为 fixed 定位后代的**包含块**——遮罩会被
+ * 压缩到控制条内部（实测 739×160 而非整个视口），点窗口其它地方根本落不到它上面，
+ * 菜单关不掉。改用 window 级 mousedown 监听（同 PlaylistMenu / LikesPage）。
  */
 export default function LyricPrefsMenu({ prefs, onApply }: Props) {
   const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    // mousedown 而非 click：click 需在同一元素上完成按下+抬起，
+    // 拖拽/选中文本后松开不会触发，菜单会赖着不走。
+    const onDown = (e: MouseEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [open])
 
   return (
-    <div className="np-lyric-btn">
-      {open && (
-        <div className="lyric-menu-backdrop" aria-hidden="true" onClick={() => setOpen(false)} />
-      )}
+    <div className="np-lyric-btn" ref={rootRef}>
       <button
         type="button"
         className="icon-btn ghost"
@@ -42,7 +64,12 @@ export default function LyricPrefsMenu({ prefs, onApply }: Props) {
       </button>
 
       {open && (
-        <div className="lyric-menu glass-soft" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="lyric-menu glass-soft"
+          role="dialog"
+          aria-label="桌面歌词设置"
+          onClick={(e) => e.stopPropagation()}
+        >
           <div className="lyric-menu-head">
             <span>桌面歌词设置</span>
             <button
@@ -70,7 +97,7 @@ export default function LyricPrefsMenu({ prefs, onApply }: Props) {
             </button>
           </div>
 
-          {/* 单行 / 双行 */}
+          {/* 显示方式：单行/双行（仅桌面歌词浮窗） */}
           <div className="lyric-field">
             <label>显示方式</label>
             <div className="lyric-btnrow">
@@ -91,6 +118,19 @@ export default function LyricPrefsMenu({ prefs, onApply }: Props) {
                 双行
               </button>
             </div>
+          </div>
+
+          {/* 译文：外语歌的主词下方显示翻译（数据来自服务端 tlyric） */}
+          <div className="lyric-field">
+            <label>显示译文</label>
+            <button
+              type="button"
+              className={`seg toggle${prefs.showTrans ? ' on' : ''}`}
+              aria-pressed={prefs.showTrans}
+              onClick={() => onApply({ showTrans: !prefs.showTrans })}
+            >
+              {prefs.showTrans ? '已开启' : '已关闭'}
+            </button>
           </div>
 
           {/* 字号 */}
@@ -184,9 +224,42 @@ export default function LyricPrefsMenu({ prefs, onApply }: Props) {
             </div>
           </div>
 
+          {/* 歌词时间校准：嵌入 offset 仍不准时整体平移高亮时机 */}
+          <LyricOffsetControl offset={prefs.offset} onApply={(v) => onApply({ offset: v })} />
+
           <p className="lyric-menu-tip">解锁后可拖动歌词浮窗到任意位置</p>
         </div>
       )}
+    </div>
+  )
+}
+
+/** 歌词时间校准滑块（偏移 -5s ~ +5s，步进 0.1s）。导出供非桌面端也可复用。 */
+export function LyricOffsetControl({
+  offset,
+  onApply,
+}: {
+  offset: number
+  onApply: (v: number) => void
+}) {
+  return (
+    <div className="lyric-field">
+      <label>
+        歌词校准{' '}
+        {offset > 0
+          ? `提前 ${offset.toFixed(1)}s`
+          : offset < 0
+            ? `延后 ${(-offset).toFixed(1)}s`
+            : '关闭'}
+      </label>
+      <input
+        type="range"
+        min={-5}
+        max={5}
+        step={0.1}
+        value={offset}
+        onChange={(e) => onApply(Number(e.target.value))}
+      />
     </div>
   )
 }

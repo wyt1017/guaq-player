@@ -17,20 +17,13 @@ import type { PlayMode } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
 import { useLyricPrefs } from '../hooks/useLyricPrefs'
 import { useLyricScroll } from '../hooks/useLyricScroll'
+import { activeLyricIndex } from '../lib/lyrics'
 import LyricLines from './LyricLines'
 import LyricPrefsMenu from './LyricPrefsMenu'
+import AppearanceMenu from './AppearanceMenu'
+import type { BgMode, LyricTheme } from '../hooks/useAppearance'
 import Scrubber from './Scrubber'
 import Spectrum from './Spectrum'
-
-/** 歌词当前行：取最后一条 time <= position 的行 */
-function activeLyricIndex(times: number[], t: number): number {
-  let idx = -1
-  for (let i = 0; i < times.length; i++) {
-    if (times[i] <= t) idx = i
-    else break
-  }
-  return idx
-}
 
 const MODE_ICON: Record<PlayMode, typeof ListOrdered> = {
   order: ListOrdered,
@@ -44,8 +37,17 @@ const MODE_TEXT: Record<PlayMode, string> = {
   loop: '单曲循环',
 }
 
+interface Props {
+  /** 歌词主题（glass/focus/flow）——由 App 持有，CSS 按 data 属性消费 */
+  lyricTheme: LyricTheme
+  /** 当前背景模式，仅用于设置面板回显 */
+  bgMode: BgMode
+  onLyricTheme: (v: LyricTheme) => void
+  onBgMode: (v: BgMode) => void
+}
+
 /** 播放页：唱片 + 元信息 + 频谱 + 歌词 + 控制台，全部接usePlayer 真实状态 */
-export default function NowPlaying() {
+export default function NowPlaying({ lyricTheme, bgMode, onLyricTheme, onBgMode }: Props) {
   const {
     currentSong,
     playing,
@@ -73,7 +75,10 @@ export default function NowPlaying() {
   const { lyricPrefs, applyLyricPrefs } = useLyricPrefs()
 
   const times = useMemo(() => lyrics.map((l) => l.time), [lyrics])
-  const active = useMemo(() => activeLyricIndex(times, position), [times, position])
+  // 手动校准偏移：把播放进度平移后再比对此刻该高亮哪一句。
+  // 嵌入 LRC 的 [offset] 已在解析时并入每行 time；此处仅覆盖「仍差一点」的情况。
+  const adjusted = position + lyricPrefs.offset
+  const active = useMemo(() => activeLyricIndex(times, adjusted), [times, adjusted])
   // 歌词滚动（上下留白 + 滚到中线）见 useLyricScroll
   const lyricBox = useLyricScroll(lyrics, active)
 
@@ -121,7 +126,7 @@ export default function NowPlaying() {
         <div className="np-lyrics">
           {lyrics.length > 0 ? (
             <div className="lyric-scroll" ref={lyricBox}>
-              <LyricLines lines={lyrics} active={active} />
+              <LyricLines lines={lyrics} active={active} showTrans={lyricPrefs.showTrans} />
             </div>
           ) : (
             <div className="lyric-scroll">
@@ -151,6 +156,9 @@ export default function NowPlaying() {
               label="播放进度"
               // 屏幕阅读器读「1:23 / 3:45」而非裸数字 37
               valueText={`${formatTime(position)} / ${formatTime(total)}`}
+              // 时长未知（取源中 / 上游没给 duration）时禁用拖拽：此时 total 为 0，
+              // onChange 算出的是 seek(0)，拖动只会把进度条按回开头，是纯粹的坏交互。
+              disabled={total <= 0}
               onChange={(v) => seek(v * total)}
             />
             <span className="np-time dim">{formatTime(total)}</span>
@@ -173,6 +181,13 @@ export default function NowPlaying() {
               {typeof window !== 'undefined' && window.guaq?.isDesktop && (
                 <LyricPrefsMenu prefs={lyricPrefs} onApply={applyLyricPrefs} />
               )}
+              {/* 外观设置：歌词主题 + 背景模式（全平台可用，不依赖桌面桥） */}
+              <AppearanceMenu
+                lyricTheme={lyricTheme}
+                bgMode={bgMode}
+                onLyricTheme={onLyricTheme}
+                onBgMode={onBgMode}
+              />
             </div>
 
             <div className="np-transport">
@@ -245,7 +260,11 @@ export default function NowPlaying() {
           </div>
 
           <p className="np-hint">
-            {loading ? '正在落地音频…' : playing ? '空格播放/暂停 · ←→ 快进退 · N/P 切歌' : 'GUAQ'}
+            {loading
+              ? '正在落地音频…'
+              : playing
+                ? '空格播放/暂停 · ←→ 快进退 10 秒 · Ctrl+←→ 切歌 · ↑↓ 音量'
+                : 'GUAQ'}
           </p>
         </div>
       </div>

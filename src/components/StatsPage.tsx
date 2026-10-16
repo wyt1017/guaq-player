@@ -1,16 +1,16 @@
 import { useEffect, useState } from 'react'
 import { BarChart3, Clock, Flame, RefreshCw } from 'lucide-react'
 import { keyOf, usePlayer } from '../hooks/usePlayer'
-import { getStats } from '../lib/playStats'
-import type { PlayStatsEntry, StatsSummary } from '../lib/playStats'
+import { SOURCE_LIST } from '../hooks/usePlayer'
+import type { MusicSource, Song } from '../hooks/usePlayer'
+import { fmtDuration, getListeningMap, getStats } from '../lib/playStats'
+import type {
+  ListeningMap as ListeningMapData,
+  PlayStatsEntry,
+  StatsSummary,
+} from '../lib/playStats'
 import { coverUrl } from '../lib/mediaUrl'
-
-function fmtDuration(sec: number): string {
-  if (sec < 60) return `${Math.round(sec)} 秒`
-  const m = Math.floor(sec / 60)
-  if (m < 60) return `${m} 分钟`
-  return `${Math.floor(m / 60)} 小时 ${m % 60} 分钟`
-}
+import ListeningMap from './ListeningMap'
 
 /** 一行歌曲统计 */
 function StatsRow({
@@ -55,23 +55,59 @@ function StatsRow({
  * 汇总「今天 / 累计」的播放次数与收听时长，并列出今日榜、总榜。
  */
 export default function StatsPage() {
-  const { queue, loadAndPlay } = usePlayer()
+  const { queue, favorites, playlists, loadAndPlay } = usePlayer()
   // 惰性初值直接读一次统计：避免在 effect 体内同步 setState（会触发级联渲染，
   // 也是 react-hooks/set-state-in-effect 报的那条）。effect 只负责起定时器。
   const [stats, setStats] = useState<StatsSummary>(getStats)
+  // 时段地图与概览一次刷新：两者同源于 localStorage，分开读两次会在同一 tick
+  // 里出现「卡片已更新、地图还是上一版」的错位。
+  const [map, setMap] = useState<ListeningMapData>(getListeningMap)
+  // 无法播放时的可见反馈（否则点击像坏掉一样毫无动静）
+  const [tip, setTip] = useState('')
 
-  const refresh = () => setStats(getStats())
+  const refresh = () => {
+    setStats(getStats())
+    setMap(getListeningMap())
+  }
   useEffect(() => {
     // 播放中每 5 秒刷新一次时长，让「今日已听」随收听实时增长
     const timer = window.setInterval(refresh, 5000)
     return () => window.clearInterval(timer)
   }, [])
 
-  const playEntry = (e: PlayStatsEntry) => {
-    const song = queue.find((s) => keyOf(s) === e.key)
-    if (song) loadAndPlay(song)
+  /**
+   * 按复合主键找歌：先查队列，再查收藏与歌单（它们保存着完整元数据，含封面/时长）。
+   * 统计页是全量历史，被点击的歌绝大多数早已不在队列里，只查队列必然落空。
+   */
+  const lookup = (key: string): Song | undefined =>
+    queue.find((s) => keyOf(s) === key) ??
+    favorites.find((s) => keyOf(s) === key) ??
+    playlists.flatMap((p) => p.songs).find((s) => keyOf(s) === key)
+
+  /**
+   * 用统计项里保存的身份重建 Song。统计项只存了 key（「平台:id」）、歌名、歌手，
+   * 但这三样已足够重新取源播放——不该因为歌已不在队列就点了没反应。
+   */
+  const rebuild = (e: PlayStatsEntry): Song | null => {
+    const sep = e.key.indexOf(':')
+    if (sep <= 0) return null
+    const source = e.key.slice(0, sep) as MusicSource
+    if (!SOURCE_LIST.includes(source)) return null
+    const id = e.key.slice(sep + 1)
+    if (!id) return null
+    return { id, source, name: e.name, artists: e.artist }
   }
-  const coverOf = (e: PlayStatsEntry) => queue.find((s) => keyOf(s) === e.key)?.cover
+
+  const playEntry = (e: PlayStatsEntry) => {
+    const song = lookup(e.key) ?? rebuild(e)
+    if (!song) {
+      setTip(`《${e.name}》的曲目信息已失效，无法播放`)
+      return
+    }
+    setTip('')
+    loadAndPlay(song, undefined, true)
+  }
+  const coverOf = (e: PlayStatsEntry) => lookup(e.key)?.cover
 
   return (
     <section className="page stats-page">
@@ -99,6 +135,12 @@ export default function StatsPage() {
                 （数据实时记录，本页每 5 秒自动刷新，也可点右上角刷新）
               </em>
             </p>
+            {/* 点击统计行无法播放时的反馈：此前是静默 return，点了毫无动静 */}
+            {tip && (
+              <p className="stats-tip" role="status" aria-live="polite">
+                {tip}
+              </p>
+            )}
           </header>
 
           <div className="stats-cards">
@@ -137,6 +179,8 @@ export default function StatsPage() {
               </div>
             </div>
           )}
+
+          <ListeningMap data={map} />
 
           <div className="stats-columns">
             <section className="stats-col">

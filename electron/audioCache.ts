@@ -122,6 +122,8 @@ export async function downloadTo(
     const mime = resp.headers.get('content-type') || ''
 
     // 落地后复检：取源环节的 HEAD 体检可能被 CDN 跳过，这里拿真实字节数再判一次。
+    // br 传 0：下载前无从得知该直链的真实码率，走 isPreviewSize 的「未知码率」分支
+    // （按 128kbps 标称值 + 宽松阈值），不会把低码率完整音频误判为片段。
     if (expectLen > 0 && declared > 0 && isPreviewSize(declared, expectLen)) {
       await resp.body.cancel()
       return { ok: false, reason: 'preview-only', error: '音源为试听片段' }
@@ -147,7 +149,8 @@ export async function downloadTo(
       await removeQuietly(part)
       return { ok: false, reason: 'upstream', error: '音源为空' }
     }
-    // 以落盘的真实字节数为准做片段判定，不依赖上游的 content-length 是否诚实
+    // 以落盘的真实字节数为准做片段判定，不依赖上游的 content-length 是否诚实。
+    // 判定已足够保守（见 isPreviewSize），命中即认为确为片段，回报 preview-only。
     if (expectLen > 0 && isPreviewSize(st.size, expectLen)) {
       await removeQuietly(part)
       return { ok: false, reason: 'preview-only', error: '音源为试听片段' }

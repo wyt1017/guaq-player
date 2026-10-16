@@ -4,7 +4,7 @@ import { keyOf, usePlayer } from '../hooks/usePlayer'
 import type { Song, Toplist } from '../hooks/usePlayer'
 import SongRow from './SongRow'
 
-type ListStatus = 'idle' | 'loading' | 'done' | 'error'
+type ListStatus = 'idle' | 'loading' | 'done' | 'error' | 'empty'
 
 /**
  * 排行榜页：左侧选榜 → 右侧展示该榜歌曲，可播放 / 收藏 / 加入队列。
@@ -26,12 +26,17 @@ export default function RankingPage() {
   const [status, setStatus] = useState<ListStatus>('idle')
   const seq = useRef(0)
 
-  // 载入榜单目录；载入后默认选中第一个。目录加载失败置 error，避免永久「正在加载榜单…」
+  // 载入榜单目录；载入后默认选中第一个。目录为空或加载失败都置终态，
+  // 避免永久停在 idle 的「正在加载榜单…」（空列表此前直接 return，就是这个坑）。
   useEffect(() => {
     let alive = true
     fetchToplists()
       .then((list) => {
-        if (!alive || list.length === 0) return
+        if (!alive) return
+        if (list.length === 0) {
+          setStatus('empty')
+          return
+        }
         setToplists(list)
         setStatus('loading')
         setActiveId((prev) => prev ?? list[0].id)
@@ -115,6 +120,9 @@ export default function RankingPage() {
             </p>
           )}
           {status === 'error' && <p className="search-empty">加载排行榜失败，检查网络后重试</p>}
+          {status === 'empty' && (
+            <p className="search-empty">榜单目录为空，暂时没有可显示的排行榜</p>
+          )}
           {status === 'idle' && <p className="search-empty">正在加载榜单…</p>}
           {status === 'done' && songs.length === 0 && (
             <p className="search-empty">这个榜单暂时没有歌曲</p>
@@ -128,7 +136,7 @@ export default function RankingPage() {
               liked={favorites.some((f) => keyOf(f) === keyOf(s))}
               onToggleLike={(song) => toggleFavorite(song)}
               onEnqueue={addToQueue}
-              onPlay={(song) => loadAndPlay(song)}
+              onPlay={(song) => loadAndPlay(song, undefined, true)}
             />
           ))}
         </div>

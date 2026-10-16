@@ -1,0 +1,31 @@
+# CLAUDE.md — GUAQ 桌面音乐播放器（Claude 专用）
+
+> **权威完整说明见 [`AGENTS.md`](./AGENTS.md)**，本文件只给 Claude 增补「执行偏好与硬性禁忌」，
+> 不重复架构细节。改动前务必先读 AGENTS.md 第 1/5 节。
+
+GUAQ 是 Electron + React + Vite 的液态玻璃桌面播放器，包名 `liquid-glass-player`（v0.6.5）。
+
+## 执行偏好
+
+- **先读再改**：改动任何模块前，先读 AGENTS.md 第 1 节（模块职责）+ 目标文件顶部注释。本项目注释含大量
+  「为什么这样写」与历史坑，是最高优先级上下文。
+- **保持双 tsconfig 一致通过**：提交前跑 `npm run check` 和 `npm run lint`，两者都是 error 级门槛。
+- **注释风格**：新增/修改关键逻辑时，用中文写清动机与边界条件，与既有详尽注释风格一致。
+- **样式**：纯 CSS，视觉令牌走 `src/styles/index.css` 的 `--guaq-*` 变量；不要引入 Tailwind 或组件库。
+
+## 硬性禁忌（违反会破坏构建/安全模型）
+
+1. 不要改 `electron/preload.ts` 的白名单暴露面——永远不能把 `ipcRenderer` 整体交出去。
+2. 不要削弱 `server/music.ts` 的 token 校验与取源体检（`isPreviewSize`，「宁漏不误」），也不要在 vite 中间件另写取源逻辑（必须复用 `handleMusicRequest` 单一路径）。
+3. 不要削弱 `mediaProtocol.ts` / `vite.config.ts` 的 SSRF 防护（`isPrivateHost`，封死 file:// 与内网/云元数据）。
+4. 不要改 `vite.config.ts` 的 `base:'./'`（Electron file:// 加载依赖相对路径），不要改产物路径 `dist-electron/main.js` 与 `.cjs` preload。
+5. 不要动 `tsconfig*.json` 的 `strict` / `noUnused*` 开关，不要做无需求的迁移类大改（CSS→Tailwind、状态→外部 store、改 eapi 加密适配等）。
+6. 不要整体重写定制脚本（`scripts/diagnose-standalone.mjs`、`build-electron.mjs`、`dev-desktop.mjs`）；新脚本新建文件并在 `package.json` 注册。
+7. 不要改动 `electron/main.ts` 启动顺序（`setPath('userData')` 必须在单实例锁与 `whenReady` 之前）。
+
+## 调试入口
+
+- 渲染层：`npm run dev` → `http://localhost:5180`，看 `[dbg]` 日志。
+- 桌面端：`npm run dev:desktop`（沙箱问题加 `GUAQ_NO_SANDBOX=1`）。
+- 取源/试听排查：`npm run diagnose`，按 `via`/`reason` 定位。
+- 验证改动：先 `npm run check` + `npm run lint`，桌面相关改动再 `npm run dev:desktop` 实际启动确认能播。

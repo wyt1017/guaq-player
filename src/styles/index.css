@@ -234,7 +234,7 @@ input {
   /* 独立的 scale 属性与 keyframes 里的 transform 叠加而不冲突，
      于是频谱能量可以直接乘进体积里，光影会随鼓点「呼吸」。
      不设 transition：--guaq-pulse 写入本身已做 JS 低通平滑，
-     再叠加 CSS 过渡会每帧触发样式计算与重绘 */
+     再叠加 CSS 过渡会每帧触发样式计算与重绘。 */
   scale: calc(1 + var(--guaq-pulse) * 0.07);
 }
 
@@ -302,6 +302,92 @@ input {
   50% {
     transform: translate3d(-50%, -50%, 0) scale(1.35);
   }
+}
+
+/* =========================================================================
+   背景模式 2：封面模糊铺底
+   =========================================================================
+   封面亮度完全不可控（可能是纯白专辑），直接铺底会让歌词与控件失去对比度。
+   故必须叠一层暗化遮罩（.bg-cover-scrim），并在遮罩上再压一层主色倾向，
+   让不同封面的观感统一，而不是一张图一种味道。
+
+   ⚠ 2026-10-16 重调：此前封面「几乎看不出来」（用户反馈「封面不明显」）。
+   量化后原因是两层衰减相乘：
+     .bg-cover          opacity 0.5
+     .bg-cover-scrim    实测合成不透明度 0.82（顶部中心）~ 0.95（四角）
+   于是封面最终只贡献 0.5 × (1 - 0.82…0.95) = **2.5% ~ 9%** 的像素，
+   等于整块背景就是「遮罩本身」的平色 —— 换什么封面都一样。
+   现在把封面提到 0.82、遮罩降到 0.60/0.74（合成 0.60~0.80），
+   封面贡献升到 **16% ~ 33%**：色块清晰可辨，而主歌词仍是浅字压深底。
+   对比度已按最坏情况（纯白封面）实测：正文白字约 7.6:1，高于 WCAG AA 的 4.5:1。
+   模糊半径同时从 58px 收到 40px：58px 已把封面糊成纯色，收小后能看出构图。
+   ========================================================================= */
+.bg-cover {
+  position: absolute;
+  inset: -12%;
+  width: 124%;
+  height: 124%;
+  object-fit: cover;
+  /* 大半径模糊 + 轻微放大，避免模糊边缘出现透明羽化 */
+  filter: blur(40px) saturate(145%);
+  opacity: 0.82;
+  /* 换歌时淡入，避免封面突变（key 变化会重挂元素，动画随之重放） */
+  animation: bg-cover-in 0.9s var(--ease) both;
+}
+
+@keyframes bg-cover-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 0.82;
+  }
+}
+
+/* 无封面时的占位：用主色做一团静态柔光，避免整块死黑 */
+.bg-cover-empty {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    circle at 50% 42%,
+    color-mix(in srgb, var(--guaq-primary) 22%, transparent) 0%,
+    transparent 62%
+  );
+}
+
+/* 暗化遮罩：压暗封面保证前景对比度，并统一色偏 */
+.bg-cover-scrim {
+  position: absolute;
+  inset: 0;
+  /* 双层：上层径向暗角（中心稍亮、四周更暗），下层整体压暗 + 主色倾向。
+     数值与 .bg-cover 的 opacity 是一对平衡量，单独改一边会让封面重新「消失」
+     或让正文对比度掉到不可读 —— 两者必须一起调（详见上方 ⚠ 说明）。 */
+  background:
+    radial-gradient(circle at 50% 40%, transparent 0%, rgba(5, 5, 10, 0.5) 88%),
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--guaq-base) 60%, transparent) 0%,
+      color-mix(in srgb, var(--ink-0) 74%, transparent) 100%
+    );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bg-cover {
+    animation: none;
+    opacity: 0.82;
+  }
+}
+
+/* =========================================================================
+   背景模式 3：频谱波形（canvas）
+   ========================================================================= */
+.bg-wave {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  /* 波形本身就是氛围层，压暗一档避免与歌词抢注意力 */
+  opacity: 0.6;
 }
 
 /* =========================================================================
@@ -576,7 +662,11 @@ input {
 }
 
 .lyric-line .txt {
-  display: block;
+  /* inline-block：让元素宽度收缩到文字本身。
+     若为 block，渐变会横跨整个容器宽度，居中短句的点亮分界就会明显偏早/偏晚。
+     居中由 .lyric-line 的 text-align:center 负责。 */
+  display: inline-block;
+  max-width: 100%;
 }
 
 .lyric-line:hover {
@@ -584,20 +674,195 @@ input {
   opacity: 1;
 }
 
-/* 当前行：大号、半透明白、带主色辉光 */
+/* 当前行：大号、半透明白。
+   辉光（text-shadow）统一由下方「节拍辉光」段落定义，此处不重复声明，
+   避免同一属性两处定义、后一处把前一处整体覆盖成死代码。 */
 .lyric-line.on {
   color: var(--text-hi);
   opacity: 1;
   font-size: 21px;
   font-weight: 500;
   letter-spacing: 0.01em;
-  text-shadow: 0 0 34px color-mix(in srgb, var(--guaq-primary) 55%, transparent);
 }
 
 /* 已唱过的行提亮到中间调，与未唱行拉开层次 */
 .lyric-line.past {
   color: var(--text-mid);
   opacity: 0.88;
+}
+
+/* =========================================================================
+   当前行高亮：整行一次性变亮
+   此处原为 Apple Music 式的「行内渐进填充」——用 --fill 把文字本身当渐变
+   蒙版、已唱/未唱硬分界。该逐字点亮效果已按需求移除：当前行统一取
+   .lyric-line.on 的纯色 var(--text-hi)，不再有行内分界。
+   ========================================================================= */
+
+/* =========================================================================
+   译文：主词下方的次要行，弱化处理
+   ========================================================================= */
+.lyric-line .trans {
+  display: block;
+  margin-top: 3px;
+  font-size: 0.62em;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--text-dim);
+  /* text-shadow 是可继承属性：不清掉的话译文会继承当前行的节拍辉光，
+     与「译文弱化」的定位冲突（小字号叠加大范围辉光会糊成一团） */
+  text-shadow: none;
+}
+
+/* 当前行的译文提亮一档，与主词呼应 */
+.lyric-line.on .trans {
+  color: var(--text-mid);
+}
+
+/* =========================================================================
+   节拍辉光：当前行辉光强度跟随真实频谱能量
+   --guaq-pulse 由 usePulse 以 15Hz 写入（0~1），这里纯 CSS 消费，零新增 rAF。
+   幅度刻意克制：只让辉光扩散范围轻微呼吸，不做位移/缩放，长时间观看不疲劳。
+   ========================================================================= */
+.lyric-line.on {
+  /* 回退层：不支持「calc() 参与 color-mix 百分比」时用这条静态辉光。
+     故意写成两条 text-shadow —— 后一条解析失败时浏览器整条丢弃，
+     前一条仍然生效，辉光不会消失。 */
+  text-shadow: 0 0 34px color-mix(in srgb, var(--guaq-primary) 55%, transparent);
+  /* 节拍层：只动模糊半径，颜色保持静态。
+     不在 color-mix 的百分比里用 calc()，那个组合在部分 Chromium 版本上不被支持。 */
+  text-shadow: 0 0 calc(26px + var(--guaq-pulse, 0) * 22px)
+    color-mix(in srgb, var(--guaq-primary) 55%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* 辉光随节拍变化也是持续动效，减少动效时固定为静态值 */
+  .lyric-line.on {
+    text-shadow: 0 0 34px color-mix(in srgb, var(--guaq-primary) 55%, transparent);
+  }
+}
+
+/* =========================================================================
+   歌词主题（3 套）
+   =========================================================================
+   由 <html data-lyric-theme="glass|focus|flow"> 切换，**不是三个组件**：
+   主题只改 CSS，新增一套只需在这里加一段规则，不碰任何 TSX。
+
+   · glass（默认）：通透列表，即上面已定义的基础样式，此处无需额外规则
+   · focus：当前行放大居中，上下行做景深虚化，像镜头聚焦
+   · flow ：当前行带渐变扫光，扫动速度跟随节拍
+
+   当前行一律整行变亮（行内逐字点亮效果已移除）；三套主题只改「高亮之外的观感」。
+   ========================================================================= */
+
+/* ── 聚焦：非当前行虚化，当前行放大并加字距 ─────────────────────────── */
+[data-lyric-theme='focus'] .lyric-line {
+  /* 景深：非当前行轻微模糊，越远越虚 */
+  filter: blur(1.1px);
+  opacity: 0.42;
+  transform: scale(0.965);
+}
+
+[data-lyric-theme='focus'] .lyric-line.past {
+  filter: blur(0.7px);
+  opacity: 0.55;
+}
+
+[data-lyric-theme='focus'] .lyric-line.on {
+  filter: none;
+  opacity: 1;
+  /* 放大是这套主题的核心识别点；幅度克制在 1.06，再大滚动时会晃 */
+  transform: scale(1.06);
+  font-size: 23px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* 聚焦模式下译文也随之更清晰一点（父级 filter 已清空） */
+[data-lyric-theme='focus'] .lyric-line.on .trans {
+  color: var(--text-mid);
+}
+
+/* 减少动态效果：景深缩放属于持续形变，改为仅用透明度区分层次 */
+@media (prefers-reduced-motion: reduce) {
+  [data-lyric-theme='focus'] .lyric-line {
+    filter: none;
+    transform: none;
+  }
+  [data-lyric-theme='focus'] .lyric-line.on {
+    transform: none;
+  }
+}
+
+/* ── 流光：当前行叠一层随节拍扫动的渐变高光 ─────────────────────────────── */
+/* 行内逐字点亮效果已移除后，本套主题自行接管 background-clip:text。
+   底层必须是**不透明纯色**：若只留高光带这一层，文字除被扫过的窄带外全为
+   透明，整行会看不见。 */
+[data-lyric-theme='flow'] .lyric-line.on .txt {
+  /* 两层叠加：底层是当前行的纯色（整行全亮），上层是流动的彩色高光带。
+     高光带必须用**封面派生的彩色**：白色高光叠在近白文字上、再经 screen 混合
+     （1-(1-a)(1-b)）差异不到 4%，肉眼等于没有——这正是「流光像消失了一样」的原因。
+     故去掉 background-blend-mode，让彩带以 normal 直接覆盖出可见色偏。 */
+  background-image:
+    linear-gradient(
+      100deg,
+      transparent 0%,
+      color-mix(in srgb, var(--guaq-primary) 62%, transparent) 30%,
+      color-mix(in srgb, var(--guaq-accent) 72%, transparent) 48%,
+      transparent 68%
+    ),
+    linear-gradient(var(--text-hi), var(--text-hi));
+  background-size:
+    220% 100%,
+    100% 100%;
+  background-position:
+    -60% 0,
+    0 0;
+  background-repeat: no-repeat;
+  /* 文字本身透明，露出下面的渐变；否则渐变被字形遮住看不到 */
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  animation: lyric-sweep 4.6s linear infinite;
+}
+
+/* 扫光速度跟随节拍：用 --guaq-pulse 反向缩短时长。
+   pulse 越大（鼓点）→ 时长越短 → 扫得越快。
+   限制在 3.4s~4.6s，避免强拍时快到晃眼。 */
+[data-lyric-theme='flow'] .lyric-line.on .txt {
+  animation-duration: calc(4.6s - var(--guaq-pulse, 0) * 1.2s);
+}
+
+@keyframes lyric-sweep {
+  from {
+    background-position:
+      -60% 0,
+      0 0;
+  }
+  to {
+    background-position:
+      160% 0,
+      0 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* 扫光是持续动效，停掉动画并把当前行还原成纯色文本。
+     减少动效下不再保留任何 background-clip 渐变：当前行本就是整行全亮的
+     纯色（行内逐字点亮效果已移除），留着渐变只是多画一层被不透明文字盖住
+     的背景，还会把为「两层背景」准备的 background-size:220% /
+     position:-60% 一并留下——一旦日后有人把文字改回透明，分界会立刻算到
+     元素外，是个陷阱。 */
+  [data-lyric-theme='flow'] .lyric-line.on .txt {
+    animation: none;
+    background-image: none;
+    background-size: auto;
+    background-position: 0 0;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    -webkit-text-fill-color: currentColor;
+    color: var(--text-hi);
+  }
 }
 
 /* =========================================================================
@@ -729,6 +994,21 @@ input {
 
 .track:hover .track-knob {
   transform: translateX(-50%) scale(1.28);
+}
+
+/* 禁用态（时长未知时）：不显示可点击手势，滑块也不做 hover 放大——
+   否则视觉上像是能拖，拖了却没反应（或被按回开头）。 */
+.track[aria-disabled='true'] {
+  cursor: default;
+}
+
+.track[aria-disabled='true'] .track-knob {
+  transform: translateX(-50%);
+  opacity: 0.55;
+}
+
+.track[aria-disabled='true']:hover .track-knob {
+  transform: translateX(-50%);
 }
 
 /* 音量条：更细，且默认不显示数值标签 */

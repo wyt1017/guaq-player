@@ -176,13 +176,13 @@ export default function Sidebar() {
                     toggleSelect(keyOf(s))
                     return
                   }
-                  loadAndPlay(s)
+                  loadAndPlay(s, undefined, true)
                 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault()
                     if (multi) toggleSelect(keyOf(s))
-                    else loadAndPlay(s)
+                    else loadAndPlay(s, undefined, true)
                   }
                 }}
               >

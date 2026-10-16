@@ -16,6 +16,12 @@ interface ScrubberProps {
    * 仅靠 aria-valuenow=73 屏幕阅读器只会念「73」，用户无法判断这是时长还是百分比。
    */
   valueText?: string
+  /**
+   * 不可交互（如时长未知时的进度条）。为 true 时忽略拖拽与键盘，
+   * 并从 tab 序中移出、对屏幕阅读器标记为 disabled——否则它仍是一个
+   * 可聚焦的 slider，用户拖动/按键却毫无反应。
+   */
+  disabled?: boolean
 }
 
 /** 进度/音量条。传入 onChange 时可拖拽与键盘微调，否则仅作展示。 */
@@ -27,6 +33,7 @@ export default function Scrubber({
   label,
   step = 0.05,
   valueText,
+  disabled = false,
 }: ScrubberProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const dragging = useRef(false)
@@ -34,7 +41,7 @@ export default function Scrubber({
   const emit = useCallback(
     (clientX: number, clientY: number) => {
       const el = rootRef.current
-      if (!el || !onChange) return
+      if (!el || !onChange || disabled) return
       const r = el.getBoundingClientRect()
       if (vertical) {
         if (r.height <= 0) return
@@ -44,13 +51,13 @@ export default function Scrubber({
         onChange(Math.min(1, Math.max(0, (clientX - r.left) / r.width)))
       }
     },
-    [onChange, vertical],
+    [onChange, vertical, disabled],
   )
 
   const pct = `${(value * 100).toFixed(2)}%`
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (!onChange) return
+    if (!onChange || disabled) return
     let d: number
     if (e.key === 'ArrowRight' || e.key === 'ArrowUp') d = step
     else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') d = -step
@@ -75,15 +82,17 @@ export default function Scrubber({
       ref={rootRef}
       className={vertical ? 'vol-track volv' : variant === 'vol' ? 'vol-track' : 'track'}
       role="slider"
-      tabIndex={0}
+      tabIndex={disabled ? -1 : 0}
       aria-label={label}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(value * 100)}
       aria-valuetext={valueText}
+      aria-disabled={disabled || undefined}
       aria-orientation={vertical ? 'vertical' : 'horizontal'}
       onKeyDown={onKeyDown}
       onPointerDown={(e: PointerEvent<HTMLDivElement>) => {
+        if (disabled) return
         dragging.current = true
         e.currentTarget.setPointerCapture(e.pointerId)
         emit(e.clientX, e.clientY)

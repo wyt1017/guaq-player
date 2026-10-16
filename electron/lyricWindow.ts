@@ -17,6 +17,10 @@ interface LyricPrefs {
   dim: string
   /** true=锁定鼠标穿透（不挡操作）；false=解锁可拖动移动 */
   locked: boolean
+  /** 手动校准偏移（秒） */
+  offset: number
+  /** 是否显示译文（浮窗样式无关，仅为与渲染层偏好结构保持一致） */
+  showTrans: boolean
 }
 const LYRIC_DEFAULT_PREFS: LyricPrefs = {
   mode: 'double',
@@ -24,8 +28,21 @@ const LYRIC_DEFAULT_PREFS: LyricPrefs = {
   cur: '#ffffff',
   dim: '#aab2bd',
   locked: true,
+  offset: 0,
+  showTrans: true,
 }
 let lyricPrefs: LyricPrefs = { ...LYRIC_DEFAULT_PREFS }
+
+// 浮窗尺寸下限：与 createLyricWindow 的初始尺寸一致，保证短句外观完全不变，
+// 只有「装不下当前这句」时才往外长。
+const LYRIC_MIN_W = 560
+const LYRIC_MIN_H = 120
+
+function clampInt(v: unknown, lo: number, hi: number): number {
+  const n = Math.round(Number(v))
+  if (!Number.isFinite(n)) return lo
+  return Math.min(Math.max(n, lo), hi)
+}
 
 /**
  * 歌词浮窗 HTML。由于浮窗内容是内联 data URL，初始偏好通过注入到页面脚本里
@@ -51,7 +68,12 @@ body.draggable{ -webkit-app-region: drag; }
   align-items:center; gap:5px; padding:6px 16px; text-align:center;
   background:rgba(6,6,12,.32); backdrop-filter:blur(6px);
   border:1px solid rgba(255,255,255,.08); border-radius:14px; }
-.row{ transition:all .28s ease; white-space:nowrap; max-width:100%; overflow:hidden;
+.row{ /* 只过渡颜色/透明度：换句时的淡变靠它。
+   不能写 transition:all —— 那样 font-size 也会进入 280ms 过渡，
+   而 fit() 改完字号要立刻量 scrollWidth，量到的会是过渡中的旧值，
+   导致「缩字号」永远收敛不到能装下的档位（实测会被这一步坑到仍截断）；
+   顺带也避免了歌词在换行时字号自己动起来的怪异观感。 */
+  transition:color .28s ease, opacity .28s ease; white-space:nowrap; max-width:100%; overflow:hidden;
   text-overflow:ellipsis; line-height:1.4; }
 .row.dim{ color:var(--lk-dim,#ffffff73); font-size:calc(var(--lk-fs,22px) * .72); }
 .row.cur{ color:var(--lk-cur,#ffffff); font-size:var(--lk-fs,22px); font-weight:700;
@@ -69,24 +91,97 @@ body.double #prev { display: none; }
 <script>
   ${initScript}
   var root = document.documentElement;
+  var PADX = 34;     // .wrap 左右 padding 16×2 + 边框 1×2，与 CSS 对应
+  var MIN_W = 560;   // 与原固定宽度一致：短句的外观完全不变
+  var MIN_H = 120;
+  var MIN_FS = 12;   // 字号下限：再长的句子也不缩到看不清
+  var baseFs = 22;   // 用户设定的字号（fit 可能在此基础上临时缩小）
+  var lastKey = '';
+
+  function setFs(px){ root.style.setProperty('--lk-fs', px + 'px'); }
+  function $(id){ return document.getElementById(id); }
+
+  /** 当前实际可见且有内容的行（body.single / body.double 会隐藏部分行） */
+  function visibleRows(){
+    return ['prev','cur','next'].map($).filter(function(el){
+      return el && el.offsetParent !== null && (el.textContent || '').length > 0;
+    });
+  }
+
+  function send(w, h){
+    if (window.guaq && window.guaq.lyricResize) window.guaq.lyricResize({ width: w, height: h });
+  }
+
+  /**
+   * 量出「刚好放下当前歌词」所需的窗口尺寸并上报主进程。
+   *
+   * 为什么必须这么做：窗口此前固定 560×120，而 .row 是
+   * nowrap + overflow:hidden + text-overflow:ellipsis —— 超过约 24 个汉字的
+   * 句子直接被省略号吃掉，这正是「歌词过长时桌面歌词显示不全」。
+   * 窗口尺寸是 OS 级属性，页面内改 CSS 改不动，只能量好上报。
+   *
+   * 取宽用 scrollWidth 而不是 clientWidth：.wrap 是 align-items:center 的
+   * flex 列，.row 因此是 fit-content —— 短句时 clientWidth 就等于文字宽
+   * （不会退回容器宽），长句时 clientWidth 被 max-width:100% 截住而
+   * scrollWidth 仍报真实文字宽。两种情形 scrollWidth 都是「文字真实宽度」。
+   * （已实测：短句 clientWidth 249 / scrollWidth 249；长句 clientWidth 528
+   * 而 scrollWidth 748。）
+   */
+  function fit(){
+    var rows = visibleRows();
+    if (!rows.length) { send(MIN_W, MIN_H); return; }
+    var avail = ((window.screen && screen.availWidth) || 1280) - 60;
+    var maxW = Math.max(MIN_W, avail);
+    var fs = baseFs;
+    var need = 0;
+    // 字宽与字号近似线性：先按比例一步外推，再迭代收敛（最多 6 轮兜底）
+    for (var i = 0; i < 6; i++) {
+      setFs(fs);
+      need = 0;
+      for (var j = 0; j < rows.length; j++) {
+        if (rows[j].scrollWidth > need) need = rows[j].scrollWidth;
+      }
+      if (need + PADX <= maxW || fs <= MIN_FS) break;
+      fs = Math.max(MIN_FS, fs * (maxW - PADX) / need);
+    }
+    // 高度：临时把 .wrap 的高度交还给内容再量，避免 flex 把行高压扁导致量不准
+    var wrap = document.querySelector('.wrap');
+    var kept = wrap.style.height;
+    wrap.style.height = 'auto';
+    var h = wrap.offsetHeight;
+    wrap.style.height = kept;
+    send(Math.max(MIN_W, Math.min(maxW, Math.ceil(need) + PADX)), Math.max(MIN_H, h));
+  }
+
+  /** 文本或字号没变就不重量：render 每次换行都会调，避免无谓的强制重排 */
+  function fitIfChanged(){
+    var key = visibleRows().map(function(el){ return el.textContent; }).join('\u0000') + '|' + baseFs;
+    if (key === lastKey) return;
+    lastKey = key;
+    fit();
+  }
+
   // 应用样式偏好：字号/颜色/单行/锁定拖动
   function applyPref(prefs){
     if(!prefs) return;
-    var fs = prefs.fontSize || 22;
-    root.style.setProperty('--lk-fs', fs + 'px');
+    baseFs = prefs.fontSize || 22;
+    setFs(baseFs);
     root.style.setProperty('--lk-cur', prefs.cur || '#ffffff');
     root.style.setProperty('--lk-dim', prefs.dim || 'rgba(255,255,255,.72)');
     root.style.setProperty('--lk-glow', (prefs.cur || '#ffffff') + '80');
     document.body.classList.toggle('single', prefs.mode === 'single');
     document.body.classList.toggle('double', prefs.mode !== 'single');
     document.body.classList.toggle('draggable', !!prefs.locked === false);
+    // 单/双行切换与字号变化都会改变所需宽高，必须重新量一次
+    lastKey = '';
+    fitIfChanged();
   }
-  function $(id){ return document.getElementById(id); }
   function render(d){
     d = d || {};
     fill('prev', d.prev || '');
     fill('cur', d.line || '', 'cur', d.playing ? '…' : '桌面歌词');
     fill('next', d.next || '');
+    fitIfChanged();
   }
   function fill(id, txt, cls, fallback){
     var el = $(id); if(!el) return;
@@ -102,7 +197,9 @@ body.double #prev { display: none; }
 
 // 把当前偏好推给浮窗（颜色/字号/单行/锁定）
 function sendLyricPrefs(): void {
-  if (!lyricWindow || !lyricWindow.webContents || lyricWindow.webContents.isDestroyed()) return
+  // isDestroyed() 必须先于 .webContents 访问：对已销毁的 BrowserWindow 取
+  // webContents 会直接抛错，原来的顺序在窗口已关时反而会崩。
+  if (!lyricWindow || lyricWindow.isDestroyed() || !lyricWindow.webContents) return
   lyricWindow.webContents.send('lyric:prefs', { ...lyricPrefs })
 }
 
@@ -179,7 +276,8 @@ ipcMain.on('lyric:toggle', () => toggleLyric())
 
 // 主窗按行（上一/当前/下一）下发当前歌词快照给浮窗
 ipcMain.on('lyric:set', (_e, payload: Partial<LyricPayload>) => {
-  if (!lyricWindow || !lyricWindow.webContents || lyricWindow.isDestroyed()) return
+  // 同 sendLyricPrefs：先判 isDestroyed() 再碰 webContents
+  if (!lyricWindow || lyricWindow.isDestroyed() || !lyricWindow.webContents) return
   if (!lyricWindow.isVisible()) return
   lyricWindow.webContents.send('lyric:data', {
     prev: payload.prev,
@@ -197,4 +295,31 @@ ipcMain.on('lyric:prefs', (_e, prefs: Partial<LyricPrefs>) => {
     lyricWindow.setIgnoreMouseEvents(lyricPrefs.locked, { forward: true })
   }
   sendLyricPrefs()
+})
+
+// 浮窗自适应尺寸：浮窗页面量好「放下当前歌词所需的宽高」后上报。
+//
+// 为什么由页面来量、主进程只负责夹范围：只有渲染层知道当前这句有多宽
+// （字号、字重、标点、中英混排都影响），主进程无从预知；而窗口尺寸是 OS 级
+// 属性，页面内改不动。分工就是「页面量、主进程落地」。
+ipcMain.on('lyric:resize', (_e, size: { width?: number; height?: number }) => {
+  if (!lyricWindow || lyricWindow.isDestroyed()) return
+  const { width: areaW, height: areaH } = screen.getPrimaryDisplay().workAreaSize
+  const w = clampInt(size?.width, LYRIC_MIN_W, Math.max(LYRIC_MIN_W, areaW - 40))
+  const h = clampInt(size?.height, LYRIC_MIN_H, Math.max(LYRIC_MIN_H, areaH - 40))
+  const b = lyricWindow.getBounds()
+  // 变化不足 2px 直接忽略：换句时宽度会频繁小幅抖动，每次都 setBounds
+  // 会让窗口边缘持续抖，且白白触发一轮 OS 层重排。
+  if (Math.abs(b.width - w) < 2 && Math.abs(b.height - h) < 2) return
+  // 保持「中心横坐标 + 下边缘」不变：横条在底部居中，于是向两侧对称伸缩、
+  // 向上长高，视觉上不会左右乱跳。用户若拖动过位置，末尾再夹一次到工作区内，
+  // 避免变宽后被挤出屏幕。
+  const x = Math.round(b.x + b.width / 2 - w / 2)
+  const y = Math.round(b.y + b.height - h)
+  lyricWindow.setBounds({
+    x: Math.min(Math.max(0, x), Math.max(0, areaW - w)),
+    y: Math.min(Math.max(0, y), Math.max(0, areaH - h)),
+    width: w,
+    height: h,
+  })
 })

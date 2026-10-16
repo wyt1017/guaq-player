@@ -6,8 +6,8 @@ interface GuaqMediaPayload {
   ok: boolean
   status: number
   mime: string
-  /** 逐字节数组：结构化克隆可安全跨进程传递 */
-  body: number[]
+  /** 字节数组：结构化克隆可直接传递 Uint8Array */
+  body: Uint8Array
   error?: string
 }
 
@@ -44,6 +44,10 @@ interface GuaqLyricPrefs {
   cur: string
   dim: string
   locked: boolean
+  /** 手动校准偏移（秒）：嵌入 offset 仍不准时，用户整体提前(正)/延后(负)歌词 */
+  offset: number
+  /** 是否在歌词下方显示译文（服务端 tlyric，外语歌用） */
+  showTrans: boolean
 }
 
 interface GuaqApi {
@@ -81,6 +85,8 @@ interface GuaqApi {
   lyricSetPrefs: (prefs: GuaqLyricPrefs) => void
   /** 订阅浮窗样式偏好更新（仅供浮窗页面自身使用，热更 CSS 变量） */
   onLyricPrefs: (cb: (prefs: GuaqLyricPrefs) => void) => void
+  /** 浮窗自适应尺寸：量出所需宽高后上报（窗口尺寸是 OS 级属性，页面内改不了） */
+  lyricResize: (size: { width: number; height: number }) => void
 }
 
 interface Window {

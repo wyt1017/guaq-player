@@ -31,6 +31,23 @@ if (isDev) {
   app.setPath('sessionData', join(__dirname, '../.electron-data/session'))
 }
 
+// ── 单实例：再次启动时聚焦已有窗口 ──
+// 必须在 app ready（whenReady 回调注册）之前完成判定：若放到文件末尾，第二个
+// 实例在锁检查前就已注册好 ready 回调，启动期存在「重复实例/双窗」竞态。
+// 但**必须排在 setPath('userData') 之后**：单实例锁是 userData 目录下的 lockfile，
+// 若在 setPath 之前判定，锁会落在默认的 %APPDATA%\<productName>，在受限环境
+// （沙箱 / 无写权限）里创建锁文件被拒（Error code: 5）会让主进程启动即退出。
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    const w = getMainWindow()
+    if (!w) return
+    if (w.isMinimized()) w.restore()
+    w.focus()
+  })
+}
+
 app.whenReady().then(() => {
   void cleanupPartFiles()
   void enforceCacheLimit()
@@ -61,15 +78,3 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
-
-// ── 单实例：再次启动时聚焦已有窗口 ──
-if (!app.requestSingleInstanceLock()) {
-  app.quit()
-} else {
-  app.on('second-instance', () => {
-    const w = getMainWindow()
-    if (!w) return
-    if (w.isMinimized()) w.restore()
-    w.focus()
-  })
-}

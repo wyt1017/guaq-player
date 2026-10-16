@@ -31,7 +31,10 @@ export function audioContextState(): string {
  * 要防住的故障。做法：先 await resume 到 running，再一次性完整建图，出错兜底为
  * 不接入（元素保持天然播放，声音正常，只是没有频谱）。
  */
-export async function attachAnalyser(a: HTMLAudioElement): Promise<void> {
+export async function attachAnalyser(
+  a: HTMLAudioElement,
+  stillCurrent?: () => boolean,
+): Promise<void> {
   if (analysed.has(a)) return
   try {
     const Ctor =
@@ -46,6 +49,10 @@ export async function attachAnalyser(a: HTMLAudioElement): Promise<void> {
         /* 个别环境 resume 失败，下面的状态检查兜底 */
       }
     }
+    // await 期间用户可能已切歌（引擎的 audio 已指向新元素或为空）：此时旧元素
+    // 若仍建图，会留下一个永久连着 destination 且无人 disconnect 的 source 节点。
+    // 由调用方传入的校验回调判断元素是否仍是当前音源。
+    if (stillCurrent && !stillCurrent()) return
     console.debug(`[dbg] audioCtx state=${audioCtx.state}`)
     if (audioCtx.state !== 'running') {
       // 实在无权 resume：不接入，元素保持原生输出，保证有声音

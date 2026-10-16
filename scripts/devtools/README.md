@@ -25,6 +25,11 @@ node scripts/devtools/cdp-shot.mjs
 | `cdp-probe2.mjs` | 探针增强版：批量查询多元素布局/对比度 |
 | `cdp-lyricmenu.mjs` | 桌面歌词设置菜单的交互检查 |
 | `verify-resolve.mjs` | 取源链路校验（不依赖界面，直接跑 resolve 逻辑） |
+| `verify-e2e-lyric.mjs` | 歌词端到端校验：真实搜索→播放→检查译文配对、制作人信息过滤、当前行高亮 |
+| `verify-appearance.mjs` | 外观校验：歌词主题（glass/focus/flow）与背景模式（blob/cover/wave）的计算样式与 DOM 结构切换 |
+| `verify-search-dedupe.mjs` | 搜索去重与平台计数校验：用真实三平台数据复现 `dedupeSongs`，断言「tab 角标 == 该平台实际列表条数」（曾出现角标 50 而只显示 21） |
+| `verify-virtual-scroll.mjs` | 虚拟滚动校验：反复滚到底，断言 `scrollHeight` 与「条数 × 真实步进」吻合、能滚到最后一条（曾因占位被 flex 压成 0 高而滚不到末尾） |
+| `verify-smoke.mjs` | 冒烟测试：应用能否挂载、六个视图能否切换、有无运行时报错 |
 
 ## 注意
 

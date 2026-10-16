@@ -1,7 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useSyncExternalStore } from 'react'
 
-// 桌面歌词样式偏好（重构 P3 步骤 1 从 NowPlaying 迁出，纯搬移）。
-// 落 localStorage 持久化，并在首次挂载与每次修改后同步给主进程浮窗。
+// 歌词偏好（重构 P3 步骤 1 从 NowPlaying 迁出；本版改为模块级 store）。
+//
+// 为什么不能用 useState 实现：本 hook 有**两个消费点**——NowPlaying（设置入口）
+// 与 DesktopLyricBridge（推送桌面浮窗）。useState 每次调用都持有一份独立状态，
+// 于是用户在设置里改「歌词校准」后，只有 NowPlaying 那份更新：
+// 应用内歌词立刻跟随，而浮窗的 offset 永远停在启动时读到的值，且只有重启才同步。
+// 改为模块级 store + useSyncExternalStore 后，两个消费点共享同一份状态，改一处两处都变。
 const LYRIC_PREFS_KEY = 'guaq.lyricPrefs'
 
 function defaultLyricPrefs(): GuaqLyricPrefs {
@@ -11,6 +16,8 @@ function defaultLyricPrefs(): GuaqLyricPrefs {
     cur: '#ffffff',
     dim: '#aab2bd',
     locked: true,
+    offset: 0,
+    showTrans: true,
   }
 }
 
@@ -24,27 +31,45 @@ function loadLyricPrefs(): GuaqLyricPrefs {
   return defaultLyricPrefs()
 }
 
-/** 桌面歌词偏好：读取本地持久化初值，apply 时同步写 localStorage 与主进程浮窗。 */
-export function useLyricPrefs() {
-  const [lyricPrefs, setLyricPrefs] = useState<GuaqLyricPrefs>(loadLyricPrefs)
+// ── 模块级状态 ──
+let prefs: GuaqLyricPrefs = loadLyricPrefs()
+const listeners = new Set<() => void>()
 
-  // 首渲染时把当前（含本地持久化）偏好同步给主进程，保证首次/重启拖进浮窗
-  useEffect(() => {
-    window.guaq?.lyricSetPrefs(lyricPrefs)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+function emit(): void {
+  listeners.forEach((l) => l())
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+/** 首次挂载时把当前偏好同步给主进程浮窗，保证重启后拖进浮窗即生效 */
+let syncedToHost = false
+function syncToHostOnce(): void {
+  if (syncedToHost) return
+  syncedToHost = true
+  window.guaq?.lyricSetPrefs(prefs)
+}
+
+/** 歌词偏好（模块级共享）：任何消费点的修改都会广播给其余消费点。 */
+export function useLyricPrefs() {
+  const lyricPrefs = useSyncExternalStore(subscribe, () => prefs)
+
+  // 首个消费点挂载时同步一次给主进程。放在渲染期之外（store 层已保证幂等）
+  if (!syncedToHost) syncToHostOnce()
 
   const applyLyricPrefs = (patch: Partial<GuaqLyricPrefs>) => {
-    setLyricPrefs((prev) => {
-      const next = { ...prev, ...patch }
-      window.guaq?.lyricSetPrefs(next)
-      try {
-        window.localStorage.setItem(LYRIC_PREFS_KEY, JSON.stringify(next))
-      } catch {
-        /* 忽略写入失败 */
-      }
-      return next
-    })
+    prefs = { ...prefs, ...patch }
+    window.guaq?.lyricSetPrefs(prefs)
+    try {
+      window.localStorage.setItem(LYRIC_PREFS_KEY, JSON.stringify(prefs))
+    } catch {
+      /* 忽略写入失败 */
+    }
+    emit()
   }
 
   return { lyricPrefs, applyLyricPrefs }

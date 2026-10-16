@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { isIP } from 'node:net'
 import { Readable } from 'node:stream'
 import type { Plugin } from 'vite'
 import type { IncomingMessage, ServerResponse } from 'http'
@@ -36,19 +37,44 @@ function musicApiPlugin(): Plugin {
 // 音频代理：把跨域 CDN 直链经同源 /api/audio 流式转发。浏览器侧变成同源媒体，
 // Web Audio 的 createMediaElementSource 不再因 CORS 把输出归零（Web 端频谱可用）。
 // Range 透传保证进度条拖拽；token 校验防止被当公开代理滥用。
-/** 私网 / 本机地址判定（SSRF 防护） */
+/**
+ * 把 IPv4-mapped IPv6（`::ffff:` 前缀）还原成点分十进制 IPv4。
+ * WHATWG URL 会把 `::ffff:127.0.0.1` 规范化成 `[::ffff:7f00:1]`，剥前缀后
+ * `isIP()` 返回 6 而非 4，故需显式还原两段十六进制，否则内网地址被误判为公网。
+ */
+function mappedV4(ip: string): string | null {
+  if (!ip.startsWith('::ffff:')) return null
+  const rest = ip.slice(7)
+  if (isIP(rest) === 4) return rest
+  const m = rest.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i)
+  if (!m) return null
+  const hi = parseInt(m[1], 16)
+  const lo = parseInt(m[2], 16)
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
+}
+
+/**
+ * 私网 / 本机地址判定（SSRF 防护）。
+ * 先用 node:net 的 isIP 规范化再判段：仅做字符串前缀匹配会被 IPv4-mapped IPv6
+ * 形态（`::ffff:127.0.0.1` / `::ffff:169.254.169.254`）绕过，误判为公网。
+ */
 function isPrivateHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '')
-  if (h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '0.0.0.0') return true
-  if (/^f[cd][0-9a-f]{2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h)) return true
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h)
-  if (!m) return false
-  const [a, b] = [Number(m[1]), Number(m[2])]
-  if (a === 127 || a === 0 || a === 10) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  if (a === 192 && b === 168) return true
-  if (a === 169 && b === 254) return true
-  if (a === 100 && b >= 64 && b <= 127) return true
+  const ip = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  const mapped = mappedV4(ip)
+  if (mapped) return isPrivateHost(mapped)
+  if (ip === 'localhost' || ip.endsWith('.localhost') || ip === '::1' || ip === '0.0.0.0')
+    return true
+  const v = isIP(ip)
+  if (v === 4) {
+    const [a, b] = ip.split('.').map(Number)
+    if (a === 127 || a === 0 || a === 10) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 168) return true
+    if (a === 169 && b === 254) return true
+    if (a === 100 && b >= 64 && b <= 127) return true
+    return false
+  }
+  if (v === 6) return /^f[cd]/i.test(ip) || /^fe[89ab]/i.test(ip) || ip === '::'
   return false
 }
 

@@ -55,7 +55,12 @@ export function loadPlaylists(): Playlist[] {
 
 export function loadVolume(): number {
   try {
-    const v = Number(localStorage.getItem(LS_VOLUME))
+    const raw = localStorage.getItem(LS_VOLUME)
+    // 无存档时 getItem 返回 null，Number(null) === 0 会通过下方的范围守卫，
+    // 导致首启（或清空存储后）音量被读成 0 —— 界面显示「正在播放」却静音。
+    // 故 null / 空串一律回退默认音量，只对真正的数字串做范围校验。
+    if (raw === null || raw.trim() === '') return DEFAULT_VOLUME
+    const v = Number(raw)
     return Number.isFinite(v) && v >= 0 && v <= 1 ? v : DEFAULT_VOLUME
   } catch {
     return DEFAULT_VOLUME

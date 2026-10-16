@@ -11,7 +11,7 @@ if errorlevel 1 (
 )
 echo 正在运行播放链路诊断，请稍候（约 1 分钟）...
 echo.
-node scripts\diagnose-playback.mjs %*
+node ..\scripts\diagnose-playback.mjs %*
 echo.
 echo 诊断结束。请将上方完整输出截图或复制，发回开发者协助定位。
 pause

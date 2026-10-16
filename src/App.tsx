@@ -4,6 +4,7 @@ import { useCoverPalette } from './hooks/useCoverPalette'
 import { useGlobalShortcuts } from './hooks/useGlobalShortcuts'
 import { useMediaSession } from './hooks/useMediaSession'
 import { usePulse } from './hooks/usePulse'
+import { useAppearance } from './hooks/useAppearance'
 import DesktopLyricBridge from './components/DesktopLyricBridge'
 import GuaqBackground from './components/GuaqBackground'
 import TitleBar from './components/TitleBar'
@@ -72,6 +73,10 @@ export default function App() {
   // ── 光影呼吸：--guaq-pulse 由真实频谱能量驱动（实现见 usePulse） ──
   usePulse()
 
+  // ── 外观偏好：歌词主题 + 背景模式（实现见 useAppearance）。
+  // 状态放在 App：背景是整页层级，且设置入口在播放页，需要跨组件共享。 ──
+  const { appearance, setLyricTheme, setBgMode } = useAppearance()
+
   const total = duration || currentSong?.duration || 0
 
   // ── 快捷键：输入框聚焦时全部让位，避免打字触发切歌（实现见 useGlobalShortcuts） ──
@@ -94,11 +99,18 @@ export default function App() {
   // App 主体不跟随进度重渲染。 ──
   return (
     <div className="app">
-      <GuaqBackground />
+      <GuaqBackground mode={appearance.bgMode} />
       <TitleBar view={view} onView={setView} />
       <DesktopLyricBridge />
       <main className="app-main">
-        {view === 'now' && <NowPlaying />}
+        {view === 'now' && (
+          <NowPlaying
+            lyricTheme={appearance.lyricTheme}
+            bgMode={appearance.bgMode}
+            onLyricTheme={setLyricTheme}
+            onBgMode={setBgMode}
+          />
+        )}
         {view === 'search' && <SearchPage />}
         {view === 'rank' && <RankingPage />}
         {view === 'queue' && <Sidebar />}

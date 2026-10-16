@@ -68,12 +68,25 @@ export function createWindow(): void {
     }
   }, 1500)
 
-  // 调试「没声音」：把渲染层 console 转发到主进程终端，方便一起排障
+  // 调试「没声音」：把渲染层 console 转发到主进程终端，方便一起排障。
+  //
+  // **必须限长**：Chromium 自己的警告会把超大字符串内嵌在消息里，最典型的是
+  //   `MediaImage src exceeds maximum URL length: data:image/jpg;base64,<整张封面>`
+  // ——实测单条 7,749,374 字符，28 条把 dev-desktop.log 撑到 91MB，终端等于刷屏。
+  // 这类消息对排障毫无价值（有效信息全在冒号之前），故截断。
+  // 注意这是**第二道防线**：根因（不该产生超长 data URL）已在
+  // `src/hooks/useMediaSession.ts` 修掉；这里保证今后任何来源的超长消息都伤不到终端。
+  const MAX_RENDERER_LOG_CHARS = 500
   mainWindow.webContents.on(
     'console-message',
     (_event: unknown, level: number, message?: string, line?: number) => {
       const loc = line ? `[${line}] ` : ''
-      console.log(`[renderer]${loc}${message ?? ''} (level=${level})`)
+      const text = message ?? ''
+      const shown =
+        text.length > MAX_RENDERER_LOG_CHARS
+          ? `${text.slice(0, MAX_RENDERER_LOG_CHARS)}…(已截断，原长 ${text.length} 字符)`
+          : text
+      console.log(`[renderer]${loc}${shown} (level=${level})`)
     },
   )
 

@@ -8,6 +8,7 @@
 import { net, protocol } from 'electron'
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
+import { isIP } from 'node:net'
 import { extname, resolve as resolvePath, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web'
@@ -47,26 +48,100 @@ function localAudioAllowed(path: string): boolean {
 }
 
 /** 封面代理允许的最大响应体积（封面几 MB 足够，防代理被当成大文件下载器） */
-const MAX_PROXY_BYTES = 8 * 1024 * 1024
+export const MAX_PROXY_BYTES = 8 * 1024 * 1024
+
+/**
+ * 把 IPv4-mapped IPv6（`::ffff:` 前缀）还原成点分十进制 IPv4。
+ *
+ * 为什么要单独处理十六进制压缩形式：WHATWG URL 会先把 `::ffff:127.0.0.1`
+ * 规范化成 `[::ffff:7f00:1]`，此时 `ip.slice(7)` 得到 `7f00:1`，
+ * `isIP()` 返回 6 而非 4，仅靠「剥前缀后按 IPv4 判段」的分支永远不会命中，
+ * 内网/云元数据地址仍会被当成公网放行。故这里对两段十六进制做显式还原。
+ */
+function mappedV4(ip: string): string | null {
+  if (!ip.startsWith('::ffff:')) return null
+  const rest = ip.slice(7)
+  if (isIP(rest) === 4) return rest
+  const m = rest.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i)
+  if (!m) return null
+  const hi = parseInt(m[1], 16)
+  const lo = parseInt(m[2], 16)
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
+}
 
 /**
  * 判断是否为私网 / 本机地址。SSRF 防护的核心：代理绝不能被用来探测内网服务
  * 或云元数据端点（169.254.169.254）。
+ *
+ * 必须先用 node:net 的 isIP 规范化，再判段：仅做字符串前缀匹配会被
+ * IPv4-mapped IPv6 形态绕过 —— `::ffff:127.0.0.1` / `::ffff:169.254.169.254`
+ * 这类地址既非 IPv4 字面量、也不命中 fc00/fe80 前缀，会被误判为公网。
  */
-function isPrivateHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '')
-  if (h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '0.0.0.0') return true
-  // IPv6 唯一本地地址(fc00::/7) 与 链路本地(fe80::/10)
-  if (/^f[cd][0-9a-f]{2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h)) return true
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h)
-  if (!m) return false
-  const [a, b] = [Number(m[1]), Number(m[2])]
-  if (a === 127 || a === 0 || a === 10) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  if (a === 192 && b === 168) return true
-  if (a === 169 && b === 254) return true // 含云元数据 169.254.169.254
-  if (a === 100 && b >= 64 && b <= 127) return true // CGNAT 100.64/10
+export function isPrivateHost(hostname: string): boolean {
+  const ip = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  const mapped = mappedV4(ip)
+  if (mapped) return isPrivateHost(mapped)
+  if (ip === 'localhost' || ip.endsWith('.localhost') || ip === '::1' || ip === '0.0.0.0')
+    return true
+  const v = isIP(ip)
+  if (v === 4) {
+    const [a, b] = ip.split('.').map(Number)
+    if (a === 127 || a === 0 || a === 10) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 168) return true
+    if (a === 169 && b === 254) return true // 含云元数据 169.254.169.254
+    if (a === 100 && b >= 64 && b <= 127) return true // CGNAT 100.64/10
+    return false
+  }
+  if (v === 6) {
+    // 唯一本地地址(fc00::/7) 与 链路本地(fe80::/10) 及未指定地址 ::
+    return /^f[cd]/i.test(ip) || /^fe[89ab]/i.test(ip) || ip === '::'
+  }
   return false
+}
+
+/**
+ * 流式读取响应体并施加体积上限。
+ * 先 await resp.arrayBuffer() 再比对上限的写法会放过 chunked（无 content-length）
+ * 的响应：整个响应已被读进主进程内存才判超限。改为逐块累计，一旦超阈值立即
+ * cancel 上游流并放弃，避免代理成为把任意大响应读进内存的入口。
+ * @returns 未超限时返回完整字节；超限返回 null。
+ */
+export async function readBodyCapped(resp: Response, max: number): Promise<Uint8Array | null> {
+  const declared = Number(resp.headers.get('content-length') || 0)
+  if (declared > max) {
+    await resp.body?.cancel().catch(() => {})
+    return null
+  }
+  const reader = resp.body?.getReader()
+  if (!reader) {
+    const buf = new Uint8Array(await resp.arrayBuffer())
+    return buf.byteLength > max ? null : buf
+  }
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > max) {
+        await reader.cancel().catch(() => {})
+        return null
+      }
+      chunks.push(value)
+    }
+  } catch {
+    await reader.cancel().catch(() => {})
+    return null
+  }
+  const out = new Uint8Array(total)
+  let off = 0
+  for (const c of chunks) {
+    out.set(c, off)
+    off += c.byteLength
+  }
+  return out
 }
 
 /**
@@ -76,7 +151,7 @@ function isPrivateHost(hostname: string): boolean {
  * 酷狗(imge.kugou.com) 等多个 CDN 且可能变化，白名单过窄会静默弄坏封面。
  * 这里封住真正的风险面：非 http(s) 协议（尤其 file:// 可读本地文件）与内网地址。
  */
-function isAllowedMediaTarget(raw: string): boolean {
+export function isAllowedMediaTarget(raw: string): boolean {
   if (!raw) return false
   let u: URL
   try {
@@ -138,7 +213,15 @@ export function registerMediaProtocol(): void {
           dlog('[stream] local 拒绝(非法路径) path=%s', path)
           return new Response('', { status: 403 })
         }
-        const st = await stat(path)
+        // stat 抛错（ENOENT 等）必须在此就地转成 404，否则会被最外层 catch
+        // 统一吞成 502 —— 那个 404 分支将永远不可达，缓存文件缺失被误报成网关错误。
+        let st
+        try {
+          st = await stat(path)
+        } catch {
+          dlog('[stream] local 文件不存在 path=%s', path)
+          return new Response('', { status: 404 })
+        }
         if (!st.isFile()) {
           dlog('[stream] local 文件不存在 path=%s', path)
           return new Response('', { status: 404 })
@@ -189,16 +272,11 @@ export function registerMediaProtocol(): void {
         return new Response('', { status: 403 })
       }
       const resp = await net.fetch(target)
-      // 封面体积上限：代理不应成为把任意大响应读进主进程内存的入口
-      const declared = Number(resp.headers.get('content-length') || 0)
-      if (declared > MAX_PROXY_BYTES) {
-        await resp.body?.cancel().catch(() => {})
-        dlog('[stream] proxy 拒绝(响应过大) bytes=%s', declared)
-        return new Response('', { status: 413 })
-      }
-      const body = await resp.arrayBuffer()
-      if (body.byteLength > MAX_PROXY_BYTES) {
-        dlog('[stream] proxy 拒绝(实际体积过大) bytes=%s', body.byteLength)
+      // 封面体积上限：代理不应成为把任意大响应读进主进程内存的入口。
+      // 走流式累计（见 readBodyCapped），chunked 响应也不会被全量读入后才判超限。
+      const body = await readBodyCapped(resp, MAX_PROXY_BYTES)
+      if (body === null) {
+        dlog('[stream] proxy 拒绝(响应过大) url=%s', target.slice(0, 120))
         return new Response('', { status: 413 })
       }
       return new Response(body, {

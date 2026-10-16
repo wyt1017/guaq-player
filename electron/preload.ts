@@ -5,8 +5,8 @@ export interface MediaPayload {
   ok: boolean
   status: number
   mime: string
-  /** 逐字节数组：结构化克隆可安全跨进程传递 Uint8Array */
-  body: number[]
+  /** 字节数组：结构化克隆可直接传递 Uint8Array，免去逐字节 number[] 的 ≈8× 内存膨胀 */
+  body: Uint8Array
   error?: string
 }
 
@@ -107,6 +107,13 @@ const api = {
     }) => void,
   ): void => {
     ipcRenderer.on('lyric:prefs', (_e, p) => cb(p))
+  },
+  /**
+   * 浮窗自适应尺寸：浮窗页面量出「刚好放下当前歌词」的宽高后上报。
+   * 必须走 IPC —— 窗口尺寸是 OS 级属性，页面内无论怎么改 CSS 都改不动它。
+   */
+  lyricResize: (size: { width: number; height: number }): void => {
+    ipcRenderer.send('lyric:resize', size)
   },
 }
 

@@ -11,11 +11,21 @@
 //     Electron 以 STATUS_BREAKPOINT(0x80000003) 静默崩掉。先按默认（带沙箱）启动，
 //     若秒退且是崩溃码，则自动加 --no-sandbox 重试一次。
 //
+//  4. 日志去向：`stdio: 'inherit'` 在本机实测**拿不到主进程日志**——electron.exe 是
+//     GUI 子系统程序，经 npm 的 cmd 外壳再继承控制台句柄时，主进程 stdout 不会出现在
+//     调用方终端里（终端只剩本脚本自己打的两行）。改为 `pipe` 后既原样转发到终端，
+//     又同步写一份到 logs/dev-desktop.log；再加上主进程自己的 userData/logs/main.log，
+//     终端看不到时至少有两条事后取证的路。
+//
 // 用法：npm run dev:desktop
 //   GUAQ_NO_SANDBOX=1  npm run dev:desktop   # 直接跳过第一次尝试，始终 --no-sandbox
+//   GUAQ_LOG=0         npm run dev:desktop   # 静音主进程 [dbg] 日志
 import { spawn } from 'node:child_process'
 import { execFileSync } from 'node:child_process'
+import { appendFileSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const require = createRequire(import.meta.url)
 /** electron 包导出的是可执行文件绝对路径 */
@@ -23,6 +33,45 @@ const electronBin = require('electron')
 
 const isWindows = process.platform === 'win32'
 const extraArgs = process.argv.slice(2)
+
+// ── 0) 日志文件：与终端输出双写 ──
+const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
+const LOG_DIR = join(projectRoot, 'logs')
+const LOG_FILE = join(LOG_DIR, 'dev-desktop.log')
+/**
+ * 日志体积上限。**这里必须有上限**：`tee` 转发的是子进程原始 stdout，
+ * 而 Chromium 的某些警告会内嵌超大字符串（实测一条 `MediaImage src exceeds
+ * maximum URL length` 带 7.7MB 的 base64 封面，28 条就把本文件撑到 91MB）。
+ * 根因已在 `electron/window.ts` 限长修掉，但日志文件本身不能再无上限增长——
+ * 它是排障用的短期产物，保留最近一段远比无限追加有用。
+ */
+const MAX_LOG_BYTES = 8 * 1024 * 1024
+let logDirReady = false
+let logBytes = 0
+
+/** 同步追加写日志：进程被 exit 掐断也不会丢缓冲（流式写会） */
+function logLine(text) {
+  try {
+    if (!logDirReady) {
+      mkdirSync(LOG_DIR, { recursive: true })
+      logDirReady = true
+      // 承接上次运行留下的体积：超限就清空，避免「一打开就是几十 MB」
+      try {
+        logBytes = statSync(LOG_FILE).size
+      } catch {
+        logBytes = 0
+      }
+    }
+    if (logBytes + text.length > MAX_LOG_BYTES) {
+      writeFileSync(LOG_FILE, '')
+      logBytes = 0
+    }
+    appendFileSync(LOG_FILE, text)
+    logBytes += text.length
+  } catch {
+    /* 日志写不进去不影响启动 */
+  }
+}
 
 // ── 1) 控制台代码页切到 UTF-8，让中文日志正常显示 ──
 if (isWindows) {
@@ -48,14 +97,33 @@ const CRASH_CODES = new Set([-2147483645, 0x80000003, 3221225477])
 function launch(useNoSandbox) {
   return new Promise((resolve) => {
     const args = [...(useNoSandbox ? ['--no-sandbox'] : []), '.', ...extraArgs]
-    const child = spawn(electronBin, args, { stdio: 'inherit', env })
+    // stdout/stderr 用 pipe 而不是 inherit：见文件头「日志去向」。
+    // stdin 仍走 inherit，避免 Electron 侧读不到 TTY 时行为变化。
+    const child = spawn(electronBin, args, { stdio: ['inherit', 'pipe', 'pipe'], env })
     const startedAt = Date.now()
     let settled = false
+
+    const banner = `\n[dev-desktop] ── 启动 Electron${useNoSandbox ? '（--no-sandbox）' : ''} pid=${child.pid ?? '?'} ${new Date().toISOString()} ──\n`
+    logLine(banner)
+    process.stdout.write(banner)
+
+    /** 把子进程某一路输出同时转发到终端与日志文件 */
+    const tee = (stream, sink) => {
+      stream.setEncoding('utf8')
+      stream.on('data', (chunk) => {
+        sink.write(chunk)
+        logLine(chunk)
+      })
+    }
+    if (child.stdout) tee(child.stdout, process.stdout)
+    if (child.stderr) tee(child.stderr, process.stderr)
 
     child.on('error', (e) => {
       if (settled) return
       settled = true
-      console.error('[dev-desktop] 启动 Electron 失败:', e.message)
+      const msg = `[dev-desktop] 启动 Electron 失败: ${e.message}\n`
+      console.error(msg.trimEnd())
+      logLine(msg)
       resolve({ code: -1, signal: null, exitedFast: true, spawnError: true })
     })
 
@@ -63,6 +131,7 @@ function launch(useNoSandbox) {
       if (settled) return
       settled = true
       const elapsed = Date.now() - startedAt
+      logLine(`[dev-desktop] Electron 退出 code=${code} signal=${signal} 存活=${elapsed}ms\n`)
       resolve({ code, signal, exitedFast: elapsed < 3000 })
     })
   })
@@ -71,6 +140,10 @@ function launch(useNoSandbox) {
 if (forceNoSandbox) {
   console.log('[dev-desktop] GUAQ_NO_SANDBOX=1 → 直接使用 --no-sandbox')
 }
+console.log(`[dev-desktop] 日志双写：${LOG_FILE}`)
+logLine(
+  `\n[dev-desktop] 会话开始 ${new Date().toISOString()} argv=${extraArgs.join(' ') || '(无)'}\n`,
+)
 
 const first = await launch(forceNoSandbox)
 

@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>桌面歌词 · 长句显示对比</title>
+    <style>
+      :root {
+        --lk-fs: 22px;
+        --lk-cur: #ffffff;
+        --lk-dim: #aab2bd;
+        --lk-glow: #8ab4ffd9;
+      }
+      body {
+        margin: 0;
+        padding: 22px;
+        background: #17171d;
+        color: #e8e8f0;
+        font-family: 'Microsoft YaHei', system-ui, sans-serif;
+      }
+      h1 {
+        font-size: 15px;
+        font-weight: 500;
+        margin: 0 0 4px;
+      }
+      p.note {
+        font-size: 13px;
+        color: #9a9aa8;
+        margin: 0 0 18px;
+        line-height: 1.7;
+      }
+      .case {
+        margin-bottom: 22px;
+      }
+      .case h2 {
+        font-size: 13px;
+        font-weight: 500;
+        color: #8ab4ff;
+        margin: 0 0 8px;
+      }
+      .lbl {
+        font-size: 12px;
+        color: #9a9aa8;
+        margin: 0 0 4px;
+      }
+      /* 与 electron/lyricWindow.ts 完全一致的浮窗样式 */
+      .win {
+        position: relative;
+        overflow: hidden;
+        border-radius: 4px;
+      }
+      .wrap {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+        gap: 5px;
+        padding: 6px 16px;
+        text-align: center;
+        background: rgba(6, 6, 12, 0.32);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 14px;
+      }
+      .row {
+        transition:
+          color 0.28s ease,
+          opacity 0.28s ease;
+        white-space: nowrap;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        line-height: 1.4;
+      }
+      .row.dim {
+        color: var(--lk-dim);
+        font-size: calc(var(--lk-fs) * 0.72);
+      }
+      .row.cur {
+        color: var(--lk-cur);
+        font-size: var(--lk-fs);
+        font-weight: 700;
+        text-shadow: 0 0 10px var(--lk-glow);
+      }
+      .win.double #prev {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>桌面歌词 · 长句显示对比</h1>
+    <p class="note">
+      浮窗此前固定 560×120，而歌词行是 <code>nowrap + overflow:hidden + ellipsis</code>， 超过约 24
+      个汉字就被省略号吃掉。<br />
+      下面「修复后」的宽度由页面按当前字号量出真实文字宽度后自动撑开（超出屏幕时再等比缩字号）。
+    </p>
+    <div id="stage"></div>
+    <script>
+      const PADX = 34,
+        MIN_W = 560,
+        MIN_H = 120,
+        MIN_FS = 12,
+        MAXW = 1860
+
+      function build(text, next, mode, fontSize) {
+        const win = document.createElement('div')
+        win.className = 'win ' + mode
+        win.style.width = MIN_W + 'px'
+        win.style.height = MIN_H + 'px'
+        win.style.setProperty('--lk-fs', fontSize + 'px')
+        win.innerHTML =
+          '<div class="wrap"><div id="prev" class="row dim"></div>' +
+          '<div id="cur" class="row cur"></div><div id="next" class="row dim"></div></div>'
+        win.querySelector('#cur').textContent = text
+        if (next) win.querySelector('#next').textContent = next
+        return win
+      }
+      function fit(win, baseFs) {
+        const wrap = win.querySelector('.wrap')
+        const rows = [...win.querySelectorAll('.row')].filter(
+          (el) => el.offsetParent !== null && el.textContent,
+        )
+        let fs = baseFs,
+          need = 0
+        for (let i = 0; i < 6; i++) {
+          win.style.setProperty('--lk-fs', fs + 'px')
+          need = 0
+          for (const el of rows) if (el.scrollWidth > need) need = el.scrollWidth
+          if (need + PADX <= MAXW || fs <= MIN_FS) break
+          fs = Math.max(MIN_FS, (fs * (MAXW - PADX)) / need)
+        }
+        const kept = wrap.style.height
+        wrap.style.height = 'auto'
+        const h = wrap.offsetHeight
+        wrap.style.height = kept
+        return { w: Math.max(MIN_W, Math.min(MAXW, Math.ceil(need) + PADX)), h: Math.max(MIN_H, h) }
+      }
+
+      const cases = [
+        ['短句（13 字）· 外观完全不变', '不再见你 你才会把我记起', '时间累积 这盛夏的果实'],
+        [
+          '中文长句（30 字）· 原来被截断',
+          '如果有一天我们都忘了最初的约定和那些说好要一起走完的路',
+          '那么请你一定要记得曾经有个人这样认真地爱过你',
+        ],
+        [
+          '中文超长（60 字）· 原来只看到前 24 字',
+          '如果有一天我们都忘了最初的约定和那些说好要一起走完的路那么请你一定要记得曾经有个人这样认真地爱过你',
+          '时间累积 这盛夏的果实',
+        ],
+        [
+          '韩英混排（真实曲名）',
+          '아무래도 (Feat. ZENE THE ZILLA) (feat. ZENE THE ZILLA (제네 더 제라))',
+          'TOIL, Gist',
+        ],
+      ]
+
+      const stage = document.getElementById('stage')
+      for (const [label, text, next] of cases) {
+        const box = document.createElement('div')
+        box.className = 'case'
+        box.innerHTML = '<h2>' + label + '</h2>'
+        // 必须先入文档：fit() 用 offsetParent !== null 判定「该行是否可见」，
+        // 元素还在游离态时 offsetParent 恒为 null，会被当成「没有可见行」而退回最小尺寸。
+        stage.appendChild(box)
+
+        const l1 = document.createElement('div')
+        l1.className = 'lbl'
+        l1.textContent = '现状 · 固定 560px'
+        box.appendChild(l1)
+        box.appendChild(build(text, next, 'double', 22))
+
+        const l2 = document.createElement('div')
+        l2.className = 'lbl'
+        l2.style.marginTop = '10px'
+        box.appendChild(l2)
+        const fixed = build(text, next, 'double', 22)
+        box.appendChild(fixed)
+        const r = fit(fixed, 22)
+        fixed.style.width = r.w + 'px'
+        fixed.style.height = r.h + 'px'
+        l2.textContent = '修复后 · 自动撑到 ' + r.w + '×' + r.h
+      }
+    </script>
+  </body>
+</html>

@@ -31,13 +31,15 @@ import * as library from './player/library'
 import { fetchToplistSongs, fetchToplists, searchSongs } from '../lib/musicApi'
 
 // ── 对外符号重导出：全部组件的 import 路径与符号名保持不变 ──
-export { keyOf, sameSong, SOURCE_LABEL, SOURCE_LIST } from './player/types'
+export { keyOf, sameSong, normalizeTitle, SOURCE_LABEL, SOURCE_LIST } from './player/types'
 export type { LyricLine, MusicSource, PlayMode, Playlist, Song, Toplist } from './player/types'
 export { readEnergy, readSpectrumBars }
 
-/** 秒 → m:ss。非法/缺失值回退 0:00 */
+/** 秒 → m:ss。非法/缺失/非有限值（如流媒体 metadata 未就绪时的 Infinity）回退 0:00 */
 export function formatTime(sec: number | undefined): string {
-  if (!sec || isNaN(sec)) return '0:00'
+  // Number.isFinite 同时挡住 NaN / ±Infinity：仅 isNaN(Infinity) 为 false，
+  // 会让 `Math.floor(Infinity % 60)` 输出 "Infinity:NaN"。
+  if (sec === undefined || !Number.isFinite(sec)) return '0:00'
   const m = Math.floor(sec / 60)
   const s = Math.floor(sec % 60)
   return `${m}:${s.toString().padStart(2, '0')}`

@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>封面背景 · 强度预览</title>
+    <style>
+      :root {
+        --ink-0: #05050a;
+        --guaq-base: #07070c;
+        --guaq-primary: #7c7dff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 24px;
+        background: #16161c;
+        color: #e8e8f0;
+        font-family:
+          'Microsoft YaHei',
+          system-ui,
+          -apple-system,
+          sans-serif;
+      }
+      h1 {
+        font-size: 15px;
+        font-weight: 500;
+        margin: 0 0 4px;
+      }
+      p.note {
+        font-size: 13px;
+        color: #9a9aa8;
+        margin: 0 0 20px;
+        line-height: 1.7;
+      }
+      .row {
+        display: flex;
+        gap: 20px;
+      }
+      .panel {
+        position: relative;
+        width: 400px;
+        height: 400px;
+        overflow: hidden;
+        border-radius: 12px;
+      }
+      .cap {
+        position: absolute;
+        z-index: 5;
+        top: 8px;
+        left: 8px;
+        font-size: 13px;
+        padding: 4px 10px;
+        border-radius: 6px;
+        background: rgba(0, 0, 0, 0.62);
+        color: #fff;
+      }
+      .bg-cover {
+        position: absolute;
+        inset: -12%;
+        width: 124%;
+        height: 124%;
+        object-fit: cover;
+      }
+      .bg-cover-scrim {
+        position: absolute;
+        inset: 0;
+      }
+
+      .p-now .bg-cover {
+        filter: blur(58px) saturate(150%);
+        opacity: 0.5;
+      }
+      .p-now .bg-cover-scrim {
+        background:
+          radial-gradient(circle at 50% 40%, transparent 0%, rgba(5, 5, 10, 0.62) 78%),
+          linear-gradient(
+            180deg,
+            color-mix(in srgb, var(--guaq-base) 82%, transparent) 0%,
+            color-mix(in srgb, var(--ink-0) 88%, transparent) 100%
+          );
+      }
+
+      .p-mid .bg-cover {
+        filter: blur(40px) saturate(145%);
+        opacity: 0.82;
+      }
+      .p-mid .bg-cover-scrim {
+        background:
+          radial-gradient(circle at 50% 40%, transparent 0%, rgba(5, 5, 10, 0.5) 88%),
+          linear-gradient(
+            180deg,
+            color-mix(in srgb, var(--guaq-base) 60%, transparent) 0%,
+            color-mix(in srgb, var(--ink-0) 74%, transparent) 100%
+          );
+      }
+
+      .p-max .bg-cover {
+        filter: blur(30px) saturate(140%);
+        opacity: 0.92;
+      }
+      .p-max .bg-cover-scrim {
+        background:
+          radial-gradient(circle at 50% 40%, transparent 0%, rgba(5, 5, 10, 0.42) 92%),
+          linear-gradient(
+            180deg,
+            color-mix(in srgb, var(--guaq-base) 48%, transparent) 0%,
+            color-mix(in srgb, var(--ink-0) 62%, transparent) 100%
+          );
+      }
+
+      .fg {
+        position: absolute;
+        inset: 0;
+        z-index: 3;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        padding: 0 34px;
+      }
+      .lyric {
+        font-size: 19px;
+        line-height: 1.9;
+        color: rgba(255, 255, 255, 0.92);
+      }
+      .lyric.dim {
+        font-size: 15px;
+        color: rgba(255, 255, 255, 0.45);
+      }
+      .meta {
+        margin-top: 22px;
+        font-size: 13px;
+        color: rgba(255, 255, 255, 0.7);
+      }
+      .bar {
+        margin-top: 12px;
+        height: 3px;
+        border-radius: 2px;
+        background: rgba(255, 255, 255, 0.22);
+      }
+      .bar i {
+        display: block;
+        width: 42%;
+        height: 100%;
+        border-radius: 2px;
+        background: var(--guaq-primary);
+      }
+      code {
+        font-family: Consolas, monospace;
+        color: #c9c9d6;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>封面背景强度预览（外观设置 → 背景模式「封面」）</h1>
+    <p class="note">
+      数值取自 <code>src/styles/index.css</code> 的 <code>.bg-cover</code> 与
+      <code>.bg-cover-scrim</code>。 中间那格是已经改好的效果；觉得还不够或过了头，说一声我再调。
+    </p>
+    <div class="row">
+      <div class="panel p-now">
+        <div class="cap">现状 · 封面贡献 2.5%~9%</div>
+        <img
+          class="bg-cover"
+          src="https://p2.music.126.net/q7NjJBFlm9OfpCwmwzcI8A==/109951173687642165.jpg?param=500y500"
+          alt=""
+        />
+        <div class="bg-cover-scrim"></div>
+        <div class="fg">
+          <div class="lyric dim">也许放弃 才能靠近你</div>
+          <div class="lyric">不再见你 你才会把我记起</div>
+          <div class="lyric dim">时间累积 这盛夏的果实</div>
+          <div class="meta">盛夏的果实 — 莫文蔚</div>
+          <div class="bar"><i></i></div>
+        </div>
+      </div>
+
+      <div class="panel p-mid">
+        <div class="cap">推荐 · 封面贡献 16%~33%</div>
+        <img
+          class="bg-cover"
+          src="https://p2.music.126.net/q7NjJBFlm9OfpCwmwzcI8A==/109951173687642165.jpg?param=500y500"
+          alt=""
+        />
+        <div class="bg-cover-scrim"></div>
+        <div class="fg">
+          <div class="lyric dim">也许放弃 才能靠近你</div>
+          <div class="lyric">不再见你 你才会把我记起</div>
+          <div class="lyric dim">时间累积 这盛夏的果实</div>
+          <div class="meta">盛夏的果实 — 莫文蔚</div>
+          <div class="bar"><i></i></div>
+        </div>
+      </div>
+
+      <div class="panel p-max">
+        <div class="cap">更强 · 封面贡献 27%~48%</div>
+        <img
+          class="bg-cover"
+          src="https://p2.music.126.net/q7NjJBFlm9OfpCwmwzcI8A==/109951173687642165.jpg?param=500y500"
+          alt=""
+        />
+        <div class="bg-cover-scrim"></div>
+        <div class="fg">
+          <div class="lyric dim">也许放弃 才能靠近你</div>
+          <div class="lyric">不再见你 你才会把我记起</div>
+          <div class="lyric dim">时间累积 这盛夏的果实</div>
+          <div class="meta">盛夏的果实 — 莫文蔚</div>
+          <div class="bar"><i></i></div>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>

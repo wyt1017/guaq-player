@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { usePlayer, usePosition } from '../hooks/usePlayer'
+import { useLyricPrefs } from '../hooks/useLyricPrefs'
 
 /**
  * 桌面歌词桥（重构 P3 步骤 7 从 App 迁出，纯搬移）：
@@ -10,6 +11,7 @@ import { usePlayer, usePosition } from '../hooks/usePlayer'
 export default function DesktopLyricBridge() {
   const position = usePosition()
   const { currentSong, playing, lyrics } = usePlayer()
+  const { lyricPrefs } = useLyricPrefs()
   const lyricSent = useRef('')
 
   useEffect(() => {
@@ -17,9 +19,10 @@ export default function DesktopLyricBridge() {
     // 只在当前句文本真正变化时发送，避免节流循环刷 IPC
     let cur: string
     if (currentSong && lyrics.length > 0) {
+      const adjusted = position + lyricPrefs.offset
       let idx = -1
       for (let i = 0; i < lyrics.length; i++) {
-        if (lyrics[i].time <= position) idx = i
+        if (lyrics[i].time <= adjusted) idx = i
         else break
       }
       cur = idx >= 0 ? lyrics[idx].text : ''
@@ -46,7 +49,7 @@ export default function DesktopLyricBridge() {
         window.guaq!.lyricSet({ line: '', prev: '', next: '', playing: false })
       }
     }
-  }, [lyrics, position, currentSong, playing])
+  }, [lyrics, position, currentSong, playing, lyricPrefs.offset])
 
   return null
 }

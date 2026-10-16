@@ -224,11 +224,11 @@ export default function LikesPage() {
                 className={`row${active ? ' on' : ''}`}
                 role="button"
                 tabIndex={0}
-                onClick={() => loadAndPlay(s)}
+                onClick={() => loadAndPlay(s, undefined, true)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault()
-                    loadAndPlay(s)
+                    loadAndPlay(s, undefined, true)
                   }
                 }}
               >
