@@ -76,13 +76,16 @@ export function removeFromQueue(key: string): RemoveOutcome {
   saveQueue(playerState.queue)
   markDirty()
   revalidatePendingNext(prevQueue, new Set([key]))
-  if (!removingCurrent) return { removingCurrent: false, emptied: false }
+  // emptied 必须独立于 removingCurrent 判定：删掉的是非当前曲、却恰好把队列清空时，
+  // 若在此处按 removingCurrent 提前 return，emptied 会恒为 false，壳层的停播分支永不触发，
+  // 于是「队列已空但仍在播」——所以先判空，再按是否移除当前曲分流。
   if (playerState.queue.length === 0) {
     // 移空了：续播目标一并清空（停播与状态复位由壳层完成）
     playerState.pendingNext = null
     playerState.pendingRandom = false
-    return { removingCurrent: true, emptied: true }
+    return { removingCurrent, emptied: true }
   }
+  if (!removingCurrent) return { removingCurrent: false, emptied: false }
   // 按当前播放器模式决定续播目标；顺序/循环指向删除前的下一首
   if (mode === 'shuffle') {
     playerState.pendingRandom = true
@@ -113,13 +116,14 @@ export function removeManyFromQueue(keys: string[]): RemoveOutcome {
   saveQueue(playerState.queue)
   markDirty()
   revalidatePendingNext(prevQueue, set)
-  if (!removingCurrent) return { removingCurrent: false, emptied: false }
+  // 同 removeFromQueue：先判空再分流，保证「删非当前曲却清空队列」时 emptied 仍为 true
   if (playerState.queue.length === 0) {
     // 移空了：续播目标一并清空（停播与状态复位由壳层完成）
     playerState.pendingNext = null
     playerState.pendingRandom = false
-    return { removingCurrent: true, emptied: true }
+    return { removingCurrent, emptied: true }
   }
+  if (!removingCurrent) return { removingCurrent: false, emptied: false }
   // 按当前播放模式决定播完后的续播目标
   if (mode === 'shuffle') {
     playerState.pendingRandom = true

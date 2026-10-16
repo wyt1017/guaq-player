@@ -4,7 +4,7 @@ import { isIP } from 'node:net'
 import { Readable } from 'node:stream'
 import type { Plugin } from 'vite'
 import type { IncomingMessage, ServerResponse } from 'http'
-import { handleMusicRequest, MUSIC_TOKEN } from './server/music'
+import { handleMusicRequest, MUSIC_TOKEN, assertPublicTarget } from './server/music'
 
 // 把音乐 API 挂到 Vite dev server 的中间件上，前端统一走同源 /api/music。
 // 独立项目没有 Worker 运行环境，因此音源短缓存用进程内 Map + TTL 实现。
@@ -59,7 +59,10 @@ function mappedV4(ip: string): string | null {
  * 形态（`::ffff:127.0.0.1` / `::ffff:169.254.169.254`）绕过，误判为公网。
  */
 function isPrivateHost(hostname: string): boolean {
-  const ip = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  // 与 electron/mediaProtocol.ts 保持一致：先剥方括号（IPv6 字面量）再剥末尾点。
+  // WHATWG URL 会保留 `localhost.` 这类 FQDN 绝对形式，不剥尾点会让 `ip === 'localhost'`
+  // 与 `endsWith('.localhost')` 都被绕过，内网地址被当成公网放行（SSRF）。
+  const ip = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
   const mapped = mappedV4(ip)
   if (mapped) return isPrivateHost(mapped)
   if (ip === 'localhost' || ip.endsWith('.localhost') || ip === '::1' || ip === '0.0.0.0')
@@ -77,6 +80,9 @@ function isPrivateHost(hostname: string): boolean {
   if (v === 6) return /^f[cd]/i.test(ip) || /^fe[89ab]/i.test(ip) || ip === '::'
   return false
 }
+
+/** 音频代理允许的最大响应体积（与 electron/mediaProtocol.ts 的 MAX_PROXY_BYTES 对齐） */
+const MAX_PROXY_BYTES = 8 * 1024 * 1024
 
 /** 只放行公网 http/https 目标 */
 function isAllowedProxyTarget(raw: string): boolean {
@@ -110,10 +116,23 @@ function audioProxyPlugin(): Plugin {
           return
         }
         try {
+          // 与封面代理一致：入口字面量校验挡不住 `127.0.0.1.nip.io` 这类通配 DNS
+          // 解析到内网（DNS rebinding），发起请求前先对解析后的地址复检。
+          if (!(await assertPublicTarget(target))) {
+            res.statusCode = 403
+            res.end()
+            return
+          }
           const headers: Record<string, string> = { 'User-Agent': 'Mozilla/5.0' }
           const range = req.headers.range
           if (typeof range === 'string') headers.Range = range
-          const upstream = await fetch(target, { headers })
+          // 显式 manual：默认 follow 会跟随 302 跳到未复检的内网目标，绕过上面所有校验。
+          const upstream = await fetch(target, { headers, redirect: 'manual' })
+          if (upstream.status >= 300 && upstream.status < 400) {
+            res.statusCode = 403
+            res.end()
+            return
+          }
           res.statusCode = upstream.status
           for (const h of ['Content-Type', 'Content-Length', 'Content-Range']) {
             const v = upstream.headers.get(h)
@@ -121,9 +140,20 @@ function audioProxyPlugin(): Plugin {
           }
           res.setHeader('Accept-Ranges', 'bytes')
           if (upstream.body) {
-            Readable.fromWeb(
+            // 体积上限：dev 中间件此前直接把上游流 pipe 给响应，超大/无限流会把
+            // 内存与连接吃满。这里与主进程 readBodyCapped 对齐，逐块累计、超限即断。
+            let total = 0
+            const src = Readable.fromWeb(
               upstream.body as unknown as import('node:stream/web').ReadableStream,
-            ).pipe(res)
+            )
+            src.on('data', (chunk: Buffer) => {
+              total += chunk.length
+              if (total > MAX_PROXY_BYTES) {
+                res.destroy()
+                src.destroy()
+              }
+            })
+            src.pipe(res)
           } else {
             res.end()
           }

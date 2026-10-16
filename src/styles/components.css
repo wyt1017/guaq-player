@@ -25,6 +25,62 @@
   padding: 0 22px 22px;
 }
 
+/* ── 渲染异常降级界面（ErrorBoundary） ──────────────────────────────── */
+
+.crash-fallback {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  text-align: center;
+  color: var(--guaq-text, #e8ecf4);
+  padding: 40px;
+}
+
+.crash-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.crash-desc {
+  margin: 0;
+  max-width: 460px;
+  opacity: 0.75;
+  line-height: 1.6;
+}
+
+.crash-detail {
+  margin: 0;
+  max-width: 620px;
+  max-height: 160px;
+  overflow: auto;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.28);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  opacity: 0.85;
+}
+
+.crash-reload {
+  margin-top: 6px;
+  padding: 9px 20px;
+  border: none;
+  border-radius: 999px;
+  cursor: pointer;
+  font-size: 14px;
+  color: #fff;
+  background: var(--guaq-primary, #4c7dff);
+}
+
+.crash-reload:hover {
+  filter: brightness(1.08);
+}
+
 /* ── 标题栏 ─────────────────────────────────────────────────────────── */
 
 .titlebar {
@@ -1754,6 +1810,76 @@
   font-style: normal;
   font-size: 12px;
   color: var(--text-low);
+}
+
+/* 本地缓存卡片：左侧占用信息 + 右侧释放操作（窄屏纵向堆叠） */
+.cache-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 20px;
+  padding: 16px 20px;
+}
+
+.cache-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cache-size {
+  font-size: 22px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-hi);
+}
+
+.cache-card-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.cache-release-btn {
+  flex: none;
+  width: auto;
+  gap: 6px;
+  padding: 8px 14px;
+}
+
+.cache-release-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 破坏性操作：确认释放用暖色警示，与普通 .seg 区分 */
+.seg.danger {
+  color: #fff;
+  background: color-mix(in srgb, #e5484d 78%, transparent);
+  border-color: transparent;
+}
+
+.cache-confirm-text {
+  font-size: 12.5px;
+  color: var(--text-mid);
+  text-align: right;
+  max-width: 320px;
+}
+
+.cache-confirm-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.cache-tip {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-low);
+  text-align: right;
 }
 
 /* 「今日单曲循环」横幅 */

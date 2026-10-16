@@ -6,6 +6,7 @@ import { useMediaSession } from './hooks/useMediaSession'
 import { usePulse } from './hooks/usePulse'
 import { useAppearance } from './hooks/useAppearance'
 import DesktopLyricBridge from './components/DesktopLyricBridge'
+import ErrorBoundary from './components/ErrorBoundary'
 import GuaqBackground from './components/GuaqBackground'
 import TitleBar from './components/TitleBar'
 import type { View } from './components/TitleBar'
@@ -103,19 +104,24 @@ export default function App() {
       <TitleBar view={view} onView={setView} />
       <DesktopLyricBridge />
       <main className="app-main">
-        {view === 'now' && (
-          <NowPlaying
-            lyricTheme={appearance.lyricTheme}
-            bgMode={appearance.bgMode}
-            onLyricTheme={setLyricTheme}
-            onBgMode={setBgMode}
-          />
-        )}
-        {view === 'search' && <SearchPage />}
-        {view === 'rank' && <RankingPage />}
-        {view === 'queue' && <Sidebar />}
-        {view === 'likes' && <LikesPage />}
-        {view === 'stats' && <StatsPage />}
+        {/* 视图内容包在 ErrorBoundary 内：单个页面渲染异常只降级该区域，
+            不再让整棵树卸载成白屏。TitleBar / 背景 / 歌词桥留在外层，
+            保证出错时导航仍可用（用户能切走或重载）。 */}
+        <ErrorBoundary>
+          {view === 'now' && (
+            <NowPlaying
+              lyricTheme={appearance.lyricTheme}
+              bgMode={appearance.bgMode}
+              onLyricTheme={setLyricTheme}
+              onBgMode={setBgMode}
+            />
+          )}
+          {view === 'search' && <SearchPage />}
+          {view === 'rank' && <RankingPage />}
+          {view === 'queue' && <Sidebar />}
+          {view === 'likes' && <LikesPage />}
+          {view === 'stats' && <StatsPage />}
+        </ErrorBoundary>
       </main>
     </div>
   )

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { readSpectrumBars } from '../hooks/usePlayer'
+import { playerState } from '../hooks/player/state'
 import { onReducedMotionChange, prefersReducedMotion } from '../lib/a11y'
 
 const BARS = 28
@@ -38,6 +39,16 @@ export default function Spectrum() {
       flatten()
     }
 
+    /**
+     * 是否还有必要继续逐帧重绘：播放中要（即便本帧无能量，也可能是间奏）；
+     * 未播放时等包络回落干净就收帧，不再空转。
+     *
+     * 为什么不看 readSpectrumBars 的结果：analyser 的 getByteFrequencyData 在
+     * 暂停时仍返回上一帧残留值（不自动清零），只能靠 levels 这个逐柱包络自行衰减。
+     * 与 SpectrumWave 的 stillAnimating 同一套收帧思路（见其 :144-145 注释）。
+     */
+    const stillAnimating = () => playerState.playing || levels.some((v) => v > 0.001)
+
     const tick = () => {
       if (reduced) return // 已停：不再自调度
       const box = ref.current
@@ -62,20 +73,36 @@ export default function Spectrum() {
           }
         }
       }
+      // 收帧：未播放且包络已落净时停掉 rAF，避免空闲时 60fps 空写 28 个 DOM。
+      // 播放恢复由下方对 playerState.playing 的轮询重新起循环（见 resumeIfPlaying）。
+      if (!stillAnimating()) {
+        raf = 0
+        return
+      }
       raf = requestAnimationFrame(tick)
+    }
+
+    /** 播放开始时若循环已收帧，则重新起循环 */
+    const resumeIfPlaying = () => {
+      if (!reduced && raf === 0 && stillAnimating()) raf = requestAnimationFrame(tick)
     }
 
     if (reduced) flatten()
     else raf = requestAnimationFrame(tick)
 
+    // 收帧后没有 rAF 在跑，也就没人「发现」播放已恢复。用一个低频轮询（250ms）
+    // 在空闲期兜底重启循环；一旦循环在跑就跳过，不产生额外开销。
+    const idle = window.setInterval(resumeIfPlaying, 250)
+
     const off = onReducedMotionChange((v) => {
       reduced = v
       if (v) stop()
-      else raf = requestAnimationFrame(tick)
+      else resumeIfPlaying()
     })
 
     return () => {
       off()
+      window.clearInterval(idle)
       cancelAnimationFrame(raf)
     }
   }, [])

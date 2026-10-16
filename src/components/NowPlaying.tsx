@@ -86,6 +86,10 @@ export default function NowPlaying({ lyricTheme, bgMode, onLyricTheme, onBgMode 
   const total = duration || currentSong?.duration || 0
   const progress = total > 0 ? Math.min(1, position / total) : 0
   const loading = loadingUrlId !== null
+  // 进度条禁用条件：无当前曲、取源中、或确有错误时禁用；仅「时长未知」不禁用。
+  // 时长未知只说明按比例 seek 算不出目标位置，但进度条本身仍可用（见 onChange 分支），
+  // 原先按 total<=0 禁用会让「上游没给 duration」的曲目进度条彻底不可拖。
+  const scrubDisabled = !currentSong || loading || !!error
   const ModeIcon = MODE_ICON[mode]
   const VolumeIcon = volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2
   const liked = currentSong ? favorites.some((f) => keyOf(f) === keyOf(currentSong)) : false
@@ -156,10 +160,11 @@ export default function NowPlaying({ lyricTheme, bgMode, onLyricTheme, onBgMode 
               label="播放进度"
               // 屏幕阅读器读「1:23 / 3:45」而非裸数字 37
               valueText={`${formatTime(position)} / ${formatTime(total)}`}
-              // 时长未知（取源中 / 上游没给 duration）时禁用拖拽：此时 total 为 0，
-              // onChange 算出的是 seek(0)，拖动只会把进度条按回开头，是纯粹的坏交互。
-              disabled={total <= 0}
-              onChange={(v) => seek(v * total)}
+              // 时长已知时按比例换算成秒；未知（total=0）时进度条本身无法表达「拖到哪」，
+              // 直接按比例算会恒等于 seek(0)，故此时不给 onChange（降级为纯展示），
+              // 而不是让用户拖了却毫无反馈。
+              disabled={scrubDisabled}
+              onChange={total > 0 ? (v) => seek(v * total) : undefined}
             />
             <span className="np-time dim">{formatTime(total)}</span>
           </div>

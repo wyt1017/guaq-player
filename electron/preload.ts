@@ -65,6 +65,21 @@ const api = {
   /** 把本地缓存音频路径包成可走 Range 的协议地址，供 <audio> 拖拽播放 */
   audioUrl: (path: string): string => `${MEDIA_SCHEME}://local?path=${encodeURIComponent(path)}`,
 
+  /**
+   * 查询音频缓存占用（字节 / 文件数）。Web 预览无主进程，调用方需自行降级。
+   */
+  cacheUsage: (): Promise<{ bytes: number; count: number }> => ipcRenderer.invoke('cache:usage'),
+
+  /**
+   * 释放音频缓存：清空 audio-cache，但跳过当前在播曲（避免播放中断）。
+   * 返回本次释放的字节数/文件数，以及释放后的最新占用。
+   */
+  cacheRelease: (): Promise<{
+    released: number
+    removed: number
+    usage: { bytes: number; count: number }
+  }> => ipcRenderer.invoke('cache:release'),
+
   minimize: (): Promise<void> => ipcRenderer.invoke('win:minimize'),
   toggleMaximize: (): Promise<boolean> => ipcRenderer.invoke('win:toggle-maximize'),
   close: (): Promise<void> => ipcRenderer.invoke('win:close'),

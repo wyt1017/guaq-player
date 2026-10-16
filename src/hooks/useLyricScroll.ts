@@ -34,8 +34,14 @@ export function useLyricScroll(lyrics: LyricLine[], active: number) {
     const lines = box.firstElementChild
     const line = lines?.children[active] as HTMLElement | undefined
     if (!line) return
+    // 用「行相对滚动容器的纵向偏移」而非 line.offsetTop：offsetTop 相对 offsetParent，
+    // 一旦滚动容器的定位上下文变化（祖先有无 position、外层 padding）就会整体偏移，
+    // 高亮行会恒定偏离中线。getBoundingClientRect 之差再叠加当前 scrollTop，
+    // 得到的就是与滚动量同基准的偏移，不依赖任何祖先定位。
+    const lineTop =
+      line.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop
     box.scrollTo({
-      top: Math.max(0, line.offsetTop - box.clientHeight / 2 + line.clientHeight / 2),
+      top: Math.max(0, lineTop - box.clientHeight / 2 + line.clientHeight / 2),
       // 减少动态效果时用 auto 直接跳到位：smooth 是编程式滚动，
       // CSS 的 prefers-reduced-motion 管不到它（逐句平滑滚动对前庭敏感用户不友好）
       behavior: prefersReducedMotion() ? 'auto' : 'smooth',

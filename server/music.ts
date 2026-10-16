@@ -7,8 +7,75 @@
 import Meting from '@meting/core'
 import aesjs from 'aes-js'
 import { createHash } from 'node:crypto'
+import { lookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
 
 type Json = Record<string, unknown>
+
+/**
+ * 判断 IP 字面量是否属于私网 / 本机（SSRF 防护，DNS 解析后的复检用）。
+ * 与 electron/mediaProtocol.ts、vite.config.ts 的 isPrivateHost 同源：
+ * 先还原 IPv4-mapped IPv6，再按网段判定。
+ */
+export function isPrivateAddress(host: string): boolean {
+  const ip = host.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  // IPv4-mapped IPv6（::ffff:7f00:1 / ::ffff:127.0.0.1）先还原成点分十进制
+  if (ip.startsWith('::ffff:')) {
+    const rest = ip.slice(7)
+    if (isIP(rest) === 4) return isPrivateAddress(rest)
+    const m = rest.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i)
+    if (m) {
+      const hi = parseInt(m[1], 16)
+      const lo = parseInt(m[2], 16)
+      return isPrivateAddress(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`)
+    }
+  }
+  if (ip === 'localhost' || ip.endsWith('.localhost') || ip === '::1' || ip === '0.0.0.0') return true
+  const v = isIP(ip)
+  if (v === 4) {
+    const [a, b] = ip.split('.').map(Number)
+    if (a === 127 || a === 0 || a === 10) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 168) return true
+    if (a === 169 && b === 254) return true // 含云元数据 169.254.169.254
+    if (a === 100 && b >= 64 && b <= 127) return true // CGNAT 100.64/10
+    return false
+  }
+  if (v === 6) return /^f[cd]/i.test(ip) || /^fe[89ab]/i.test(ip) || ip === '::'
+  return false
+}
+
+/**
+ * 目标 URL 的「解析后」地址复检，专治 DNS rebinding（P0-2）。
+ *
+ * 为什么必须做：入口处的字面量校验（isPrivateHost）只能看域名字符串，
+ * 而 `127.0.0.1.nip.io` / `sslip.io` 这类通配 DNS 会把任意公网域名解析到内网 IP，
+ * 字面量看着是公网、实际连的是 127.0.0.1。这里在真正发起请求前先把域名解析成 IP，
+ * 任一解析结果落在私网即拒绝，堵住「校验时机 vs 连接时机」的断层。
+ *
+ * 注意：纯 DNS 复检仍无法完全消除 TOCTOU（解析与连接之间理论上可被再次改写），
+ * 但已把攻击成本从「改一行 URL」提高到「控制权威 DNS 并抢在毫秒级窗口内 rebind」。
+ * IP 字面量无需解析，直接判段。
+ */
+export async function assertPublicTarget(raw: string): Promise<boolean> {
+  let u: URL
+  try {
+    u = new URL(raw)
+  } catch {
+    return false
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
+  const host = u.hostname.replace(/^\[|\]$/g, '')
+  if (isIP(host)) return !isPrivateAddress(host)
+  let addrs: Array<{ address: string }>
+  try {
+    addrs = await lookup(host, { all: true })
+  } catch {
+    return false // 解析不了的目标直接拒绝，不做「解析失败即放行」的宽松处理
+  }
+  if (addrs.length === 0) return false
+  return addrs.every((a) => !isPrivateAddress(a.address))
+}
 
 interface EapiRequest {
   url: string
@@ -527,8 +594,20 @@ async function kuwoUrl(
     )
     if (!res.ok) return EMPTY
     const text = await res.text()
-    // 伪 JSON：按 'MUSICRID' 切段，每段即一条记录
-    const chunks = text.split(/(?='MUSICRID':)/).slice(1)
+    // 伪 JSON：切成「每条记录一段」。
+    //
+    // 为什么锚点是 'AARTIST' 而不是更直观的 'MUSICRID'：酷我字段顺序实测为
+    //   NAME …(约 90 个字段)… AARTIST ALBUM ALBUMID ARTIST ARTISTID … DURATION … MUSICRID …
+    // 即 MUSICRID 落在记录的**末尾**，而 ARTIST/DURATION 在它之前。按 'MUSICRID' 切时，
+    // 每段从「下一条记录的 MUSICRID」开始，段内只含下一条的 MUSICRID 却带着**上一条**的
+    // NAME/ARTIST/DURATION —— kuwoField 取首个匹配，于是每条记录的歌手与时长都读成了
+    // 上一条的值（整条记录错位一格）。实测「晴天」那条真实 DURATION=269，旧切法读成 787。
+    // 后果：③④ 两重把关被污染。实测最危险的一例是「晴天（周杰伦）」（真实歌手=青崖、
+    // 时长=329 的翻唱），旧切法偷到上一条的 ARTIST=周杰伦、DURATION=261 → 三重把关全过
+    // → 翻唱被当成原曲返回，这正是「播错歌」。
+    // 'AARTIST' 在每条记录里都出现、且紧邻 ARTIST 之前，以它为锚点即可让
+    // NAME/ARTIST/DURATION/MUSICRID 全部落在**同一条**记录内。
+    const chunks = text.split(/(?='AARTIST':)/).slice(1)
     const wantTitle = kuwoNormTitle(name)
     const wantArtists = kuwoArtists(artist)
     // 时长容差：酷我 DURATION 是整秒，与网易云 dt 相差 1~3s 属正常
@@ -551,8 +630,12 @@ async function kuwoUrl(
         for (const a of got) if (wantArtists.has(a)) { inter = true; break }
         if (!inter) continue
       }
-      // ④ 时长：必须接近。时长未知时跳过（此时已由 ①③ 双重把关）
+      // ④ 时长：必须接近。时长未知时跳过
       if (durationSec > 0 && Math.abs(dur - durationSec) > tol) continue
+      // ⑤ 兜底把关：③④ 都是「信息齐备才生效」的条件校验，若上游既没给歌手、
+      // 我们也没拿到时长，则只剩 ①② 生效——此时归一化标题相等极易误配（同名不同曲、
+      // 翻唱、DJ 版等）。这种「双失守」状态下直接弃用该候选，宁可漏判不可误判。
+      if (wantArtists.size === 0 && durationSec <= 0) continue
       matched.push({ rid, dur })
     }
     if (!matched.length) return EMPTY
@@ -569,6 +652,8 @@ async function kuwoUrl(
       }
       if (!url) continue
       // 体积自检：占位文件精确命中，或按「码率未知」比例判为片段 → 换下一条
+      // 先做解析后地址复检：酷我直链来自上游，防内网地址被塞进来当 HEAD 目标。
+      if (!(await assertPublicTarget(url))) continue
       let size = 0
       try {
         const head = await fetch(url, { method: 'HEAD', signal: ctrl.signal })
@@ -673,6 +758,10 @@ export function isPreviewSize(len: number, durationSec: number, brKbps = 0): boo
 async function isPreviewClip(url: string, durationSec: number, brKbps = 0): Promise<boolean> {
   // 时长未知时无从判定，直接放行（与 isPreviewSize 的保守策略一致）。
   if (!durationSec || durationSec <= 0) return false
+  // 直链由上游返回，但仍要防「上游被投毒 / 中继被劫持」把内网地址塞进来：
+  // 发起 HEAD 前对解析后的地址复检，内网目标一律视为不可用（返回 true = 弃用）。
+  // 放在时长判定之后，避免为「本就无需体检」的候选多付一次 DNS 解析。
+  if (!(await assertPublicTarget(url))) return true
   let len: number
   try {
     const ctrl = new AbortController()

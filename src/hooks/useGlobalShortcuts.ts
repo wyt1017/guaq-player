@@ -57,11 +57,14 @@ export function useGlobalShortcuts({
       const t = e.target
       const el = t instanceof HTMLElement ? t : null
       // 输入框和进度/音量滑杆（role=slider，自身用方向键微调）聚焦时全局快捷键让位，
-      // 否则在音量滑杆上按 ←/→ 会同时误触发进度条 seek
+      // 否则在音量滑杆上按 ←/→ 会同时误触发进度条 seek。
+      // BUTTON 一并让位：按钮聚焦后按空格/回车会「激活」它，若全局快捷键同时抢空格，
+      // 会出现「点过一次播放键后，再按空格既切歌又触发按钮」的双触发。
       if (
         el &&
         (el.tagName === 'INPUT' ||
           el.tagName === 'TEXTAREA' ||
+          el.tagName === 'BUTTON' ||
           el.isContentEditable ||
           el.getAttribute('role') === 'slider')
       )

@@ -72,6 +72,14 @@ interface GuaqApi {
   }) => Promise<GuaqAudioResolvePayload>
   /** 把本地缓存音频路径包成可走 Range 的协议地址 */
   audioUrl: (path: string) => string
+  /** 查询音频缓存占用（字节 / 文件数） */
+  cacheUsage: () => Promise<{ bytes: number; count: number }>
+  /** 释放音频缓存（保留在播曲），返回本次释放量与释放后占用 */
+  cacheRelease: () => Promise<{
+    released: number
+    removed: number
+    usage: { bytes: number; count: number }
+  }>
   minimize: () => Promise<void>
   toggleMaximize: () => Promise<boolean>
   close: () => Promise<void>

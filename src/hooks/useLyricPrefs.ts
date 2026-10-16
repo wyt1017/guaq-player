@@ -22,13 +22,30 @@ function defaultLyricPrefs(): GuaqLyricPrefs {
 }
 
 function loadLyricPrefs(): GuaqLyricPrefs {
+  const d = defaultLyricPrefs()
   try {
     const raw = localStorage.getItem(LYRIC_PREFS_KEY)
-    if (raw) return { ...defaultLyricPrefs(), ...JSON.parse(raw) }
+    if (!raw) return d
+    const parsed: unknown = JSON.parse(raw)
+    // 元素级校验：localStorage 可能被手改、旧版本写入异构结构，或存档来自未来版本。
+    // 若整体 spread 合并，一个 `fontSize: "big"` 之类的脏值会一路透传到浮窗 CSS 变量
+    // 与主进程窗口尺寸计算，产生 NaN 尺寸或非法样式。故逐字段「类型不符则退回默认」。
+    if (!parsed || typeof parsed !== 'object') return d
+    const o = parsed as Record<string, unknown>
+    return {
+      mode: o.mode === 'single' || o.mode === 'double' ? o.mode : d.mode,
+      fontSize:
+        typeof o.fontSize === 'number' && Number.isFinite(o.fontSize) ? o.fontSize : d.fontSize,
+      cur: typeof o.cur === 'string' ? o.cur : d.cur,
+      dim: typeof o.dim === 'string' ? o.dim : d.dim,
+      locked: typeof o.locked === 'boolean' ? o.locked : d.locked,
+      offset: typeof o.offset === 'number' && Number.isFinite(o.offset) ? o.offset : d.offset,
+      showTrans: typeof o.showTrans === 'boolean' ? o.showTrans : d.showTrans,
+    }
   } catch {
     /* 解析失败用默认 */
   }
-  return defaultLyricPrefs()
+  return d
 }
 
 // ── 模块级状态 ──

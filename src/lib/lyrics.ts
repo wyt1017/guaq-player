@@ -6,6 +6,10 @@
 
 /** 歌词当前行：取最后一条 time <= t 的行；-1 表示尚未开始 */
 export function activeLyricIndex(times: readonly number[], t: number): number {
+  // 非有限值一律视为「尚未开始」：t 可能来自 position + offset，而 offset 若被脏存档
+  // 写坏成 NaN/Infinity，逐项比较会全部为 false 并静默返回 -1，看起来像「歌词不动」。
+  // 显式挡在入口，语义比「碰巧返回 -1」更明确。
+  if (!Number.isFinite(t)) return -1
   let idx = -1
   for (let i = 0; i < times.length; i++) {
     if (times[i] <= t) idx = i

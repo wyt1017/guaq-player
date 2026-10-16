@@ -16,6 +16,17 @@ export interface PlayStatsEntry {
   artist: string
   plays: number
   seconds: number
+  /** 曲目时长（毫秒）。旧存档无此字段，故可选——用于统计页重建 Song 时恢复进度条总长。 */
+  duration?: number
+  /**
+   * 封面地址（远端原始 URL，非 guaq-media 包装）。旧存档无此字段，故可选。
+   *
+   * 为什么必须存进统计项：统计页是全量历史，绝大多数歌早已不在队列/收藏/歌单里，
+   * 仅靠「按 key 去这三个集合里找」拿 cover 必然落空，整页几乎没有封面。
+   * 存原始 URL 而非 coverUrl() 包装结果：guaq-media:// 只在桌面端有效，
+   * 存档跨环境（Web 预览 / 桌面）读取时会被写死成不可用地址，故在渲染时才包装。
+   */
+  cover?: string
 }
 
 type SongMap = Record<string, PlayStatsEntry>
@@ -101,7 +112,7 @@ function save(store: StatsStore): void {
 function bump(
   store: StatsStore,
   dayKey: string,
-  song: { key: string; name: string; artist: string },
+  song: { key: string; name: string; artist: string; duration?: number; cover?: string },
 ): void {
   const mk = (prev?: PlayStatsEntry): PlayStatsEntry => ({
     key: song.key,
@@ -109,6 +120,10 @@ function bump(
     artist: song.artist,
     plays: (prev?.plays ?? 0) + 1,
     seconds: prev?.seconds ?? 0,
+    // 保留已有时长；本次有新值时覆盖（首次播放时拿到的最准）
+    duration: song.duration ?? prev?.duration,
+    // 同 duration：本次拿到封面就更新，拿不到则沿用存档里的（避免被空值抹掉）
+    cover: song.cover ?? prev?.cover,
   })
   const days = store.days[dayKey] ?? {}
   days[song.key] = mk(days[song.key])
@@ -133,7 +148,7 @@ function addSeconds(store: StatsStore, dayKey: string, key: string, seconds: num
  * 的活跃段也再一次计数并重置计时起点。
  */
 export function trackPlay(
-  song: { key: string; name: string; artist: string },
+  song: { key: string; name: string; artist: string; duration?: number; cover?: string },
   force = false,
 ): void {
   if (!song) return

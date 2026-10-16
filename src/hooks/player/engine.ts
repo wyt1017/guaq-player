@@ -105,7 +105,14 @@ function scheduleAutoPlay(song: Song) {
     autoDelayTimer = null
     // 延迟期内用户可能已把这歌从队列删掉：此时不能再 loadAndPlay —— 它会把
     // 已删的歌重新追加进队列并持久化（幽灵复活）。仅在目标仍在队列时才继续。
-    if (!playerState.queue.some((q) => sameSong(q, song))) return
+    if (!playerState.queue.some((q) => sameSong(q, song))) {
+      // 之前这里静默 return，续播在「目标已被删」时会无声失效，用户只看到
+      // 播放停了却不知为何。补一条可见提示，让「为什么不自动续播」有迹可循。
+      playerState.notice = `《${song.name}》已不在队列，自动续播已取消`
+      markDirty()
+      clearNoticeLater()
+      return
+    }
     loadAndPlay(song)
   }, AUTO_FALLBACK_DELAY_MS)
 }
@@ -396,8 +403,14 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
     // 音频出错：自动跳到下一首（不从头重播当前曲）
     const target =
       postponed && playerState.queue.some((q) => sameSong(q, postponed)) ? postponed : pickNext()
-    if (target && !sameSong(target, song)) scheduleAutoPlay(target)
+    // 判重必须用**当前实际身份** currentSong，而非回退前的闭包 `song`：
+    // 取源回退命中时 currentSong/队列已被替换成 resolved.hit，若仍拿旧 `song` 比，
+    // 「target 其实就是当前这首」会被误判为不同曲而重复调度续播（跳曲/重播）。
+    const cur = playerState.currentSong
+    if (target && !sameSong(target, cur)) scheduleAutoPlay(target)
     else {
+      // 出错停在这里：结算活跃聆听段，避免墙钟时长被灌进下一首
+      stopTrack()
       playerState.error = '音频加载失败，重试或换个歌'
       playerState.playing = false
       markDirty()
@@ -421,18 +434,33 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
 
   a.play()
     .then(() => {
+      // play() 是异步的：结算前用户可能已切歌（audio 已换/已空）。此时若继续写
+      // 状态，会把「新歌」标成 playing 并把统计记到旧歌上。与 error/timeupdate
+      // 等处理器保持一致，先做身份守卫。
+      if (audio !== a) return
       playerState.playing = true
       playerState.error = ''
       // 真正出声后再清跳歌提示，让用户有机会看清「刚才跳过了什么」。
       // 延迟清除：立刻清会让提示在同一帧内出现又消失。
       clearNoticeLater()
-      trackPlay({ key: keyOf(song), name: song.name, artist: song.artists ?? '' })
+      // 统计身份用**当前实际曲目**：回退命中时 currentSong 已是 resolved.hit，
+      // 用闭包 `song`（回退前身份）会把播放记到错误的 key 上。
+      const cur = playerState.currentSong ?? song
+      trackPlay({
+        key: keyOf(cur),
+        name: cur.name,
+        artist: cur.artists ?? '',
+        duration: cur.duration,
+        cover: cur.cover,
+      })
       console.debug(
         `[dbg] play() 成功 currentTime=${a.currentTime} paused=${a.paused} state=${audioContextState()}`,
       )
       markDirty()
     })
     .catch((err) => {
+      // 同 then：已被替换的旧元素不应再改状态（否则会把新歌误标为暂停）
+      if (audio !== a) return
       // 自动播放被浏览器拦截等场景：保持暂停态，用户可再次点击播放重试
       playerState.playing = false
       console.warn('[dbg] play() 被拒/失败:', err?.name, err?.message)
@@ -463,12 +491,16 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
       // 单曲循环重播：本次从头重新播放算又一次播放，计入统计（force 重计次）
       audio.currentTime = 0
       audio.play().catch(() => {})
+      // 进度回到 0 必须同步进度通道，否则进度条会停在末尾直到下一次 timeupdate
+      markPosition()
       if (playerState.currentSong)
         trackPlay(
           {
             key: keyOf(playerState.currentSong),
             name: playerState.currentSong.name,
             artist: playerState.currentSong.artists ?? '',
+            duration: playerState.currentSong.duration,
+            cover: playerState.currentSong.cover,
           },
           true,
         )
@@ -486,6 +518,8 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
     if (!target && !randomize) target = pickNext()
     if (target) scheduleAutoPlay(target)
     else {
+      // 队列播完停下：结算活跃聆听段，否则墙钟时长会被算进下一次播放
+      stopTrack()
       playerState.playing = false
       playerState.currentTime = 0
       markDirty()
@@ -509,16 +543,33 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
 }
 
 export function play() {
-  if (!audio) return
-  audio
-    .play()
+  // 无 audio 说明还没取到源（取源中/失败）。此时按键若静默无反应，用户会以为
+  // 播放器卡死。给出可见提示：有当前曲则提示「仍在加载」，否则提示「请先选歌」。
+  if (!audio) {
+    if (playerState.loadingUrlId !== null) {
+      playerState.notice = '音源仍在加载，请稍候'
+    } else if (playerState.error) {
+      playerState.notice = playerState.error
+    } else {
+      playerState.notice = '请先从列表中选择一首歌'
+    }
+    markDirty()
+    clearNoticeLater()
+    return
+  }
+  const a = audio
+  a.play()
     .then(() => {
+      // 与 loadAndPlay 的 play() 一致：结算前可能已切歌，先做身份守卫
+      if (audio !== a) return
       playerState.playing = true
       if (playerState.currentSong)
         trackPlay({
           key: keyOf(playerState.currentSong),
           name: playerState.currentSong.name,
           artist: playerState.currentSong.artists ?? '',
+          duration: playerState.currentSong.duration,
+          cover: playerState.currentSong.cover,
         })
       markDirty()
     })
@@ -575,7 +626,12 @@ export function prev() {
         if (pos === -1) {
           target = q[shufflePickIndex()]
         } else {
-          target = q[(pos - 1 + playerState.shuffleOrder.length) % playerState.shuffleOrder.length]
+          // shuffleOrder 是「队列下标」的排列，pos 只是它在序列里的位置，
+          // 必须再经 shuffleOrder 映射回队列下标。直接用 (pos-1) 当下标会取到
+          // 错误曲目（乱序后 pos 与 q 下标几乎必然不同）。
+          const prevPos =
+            (pos - 1 + playerState.shuffleOrder.length) % playerState.shuffleOrder.length
+          target = q[playerState.shuffleOrder[prevPos]]
         }
       }
     }
@@ -598,10 +654,20 @@ export function seek(t: number) {
   // 非有限值必须挡在赋值之前：duration 为 Infinity 时按比例算出的位置可能是
   // Infinity/NaN，赋给 audio.currentTime 会按规范抛 TypeError。
   if (!Number.isFinite(t)) return
-  if (audio) audio.currentTime = t
+  // 无音频时不能只改 playerState.currentTime：那会让进度条「看起来跳了」但实际没动，
+  // 属于静默丢弃式的坏交互。改为给出可见提示，让用户知道此刻拖动无效。
+  if (!audio) {
+    playerState.notice = '音频尚未就绪，暂时无法调整进度'
+    markDirty()
+    clearNoticeLater()
+    return
+  }
+  audio.currentTime = t
   playerState.currentTime = t
-  markDirty()
-  // 拖动进度条后必须立刻推一次进度，否则进度条会回弹到拖动前的位置
+  // 只推高频进度通道，不走 markDirty 全量快照：拖动时每个 pointermove 都会调用
+  // seek，而 Snapshot 并不含 currentTime——markDirty 广播的内容与 seek 无关，
+  // 却会让所有全量快照订阅方（列表、标题栏等）每次 move 都重渲染。currentTime
+  // 本身由 markPosition 通道送达进度条，语义与开销都更合适。
   markPosition()
 }
 
@@ -642,9 +708,15 @@ function stopAudio() {
 /** 清空队列并停止播放 */
 export function clearQueue() {
   clearAutoDelay()
+  // 作废在途取源：loadAndPlay 在 await 取源/歌词后会用 `seq !== loadSeq` 判定本轮
+  // 是否已被取代。清空队列必须自增 loadSeq，否则「取源中 → 清空队列」这条竞态下
+  // 在途结果会通过校验并重新创建 Audio、把已清空的队列重新填上，出现幽灵复活。
+  ++playerState.loadSeq
   // 队列清空后「已试无源」记录随之失效（其键对应的歌已不在列），一并清掉，
   // 避免残留键在下一轮用新队列播放时污染「是否还有未试过的歌」判定。
   resetTriedNoSource()
+  // 清空队列：结算活跃聆听段，否则墙钟时长会挂起到下一次播放被一起计入
+  stopTrack()
   stopAudio()
   // 先复位标量状态，再由数据层清空队列并标脏（markDirty → 壳层 emit，仅一次渲染）
   playerState.currentSong = null
@@ -664,14 +736,28 @@ export function addToQueue(song: Song) {
   if (!playerState.currentSong) loadAndPlay(song, undefined, true)
 }
 
-/** 从队列移除；若移除的是当前歌曲且队列移空，则停播并复位 */
+/** 从队列移除；队列被清空（无论是否删的当前曲）即停播并复位 */
 export function removeFromQueue(key: string) {
   const { removingCurrent, emptied } = queueStore.removeFromQueue(key)
   // 队列发生增删后，不再维护「已试无源」记录：被删歌曲的键若留在集合里，
   // 会让后续判定误以为「都试过了」。整体清空，交由队列现存歌曲重新判定。
   resetTriedNoSource()
-  if (!removingCurrent || !emptied) return
-  // 移空了：停下（续播目标已由数据层清空）
+  // emptied 优先：即便删的是非当前曲，只要队列已被清空，也应停播复位（否则「队列空却仍在播」）。
+  if (emptied) {
+    stopPlaybackForEmptyQueue()
+    return
+  }
+  if (!removingCurrent) return
+  stopPlaybackForEmptyQueue()
+}
+
+/** 队列已空时的停播复位：作废在途取源 → 结算聆听段 → 停音频 → 复位标量状态并标脏 */
+function stopPlaybackForEmptyQueue() {
+  // 作废在途取源：若此刻正处于「取源中」，不清 seq 会让在途结果落地后
+  // 把已移空的队列重新填上并开播（幽灵复活）。
+  ++playerState.loadSeq
+  // 结算活跃聆听段，避免墙钟时长灌到下一首
+  stopTrack()
   stopAudio()
   playerState.currentSong = null
   playerState.playing = false
@@ -682,19 +768,16 @@ export function removeFromQueue(key: string) {
   markPosition()
 }
 
-/** 批量移除队列；keys 为复合主键数组。若包含当前歌曲且队列移空，则停播并复位 */
+/** 批量移除队列；keys 为复合主键数组。队列被清空（无论是否删的当前曲）即停播并复位 */
 export function removeManyFromQueue(keys: string[]) {
   const { removingCurrent, emptied } = queueStore.removeManyFromQueue(keys)
   // 同 removeFromQueue：队列增删后清空「已试无源」记录，避免残留键污染判定。
   resetTriedNoSource()
-  if (!removingCurrent || !emptied) return
-  // 移空了：停下（续播目标已由数据层清空）
-  stopAudio()
-  playerState.currentSong = null
-  playerState.playing = false
-  playerState.currentTime = 0
-  playerState.duration = 0
-  playerState.lyrics = []
-  markDirty()
-  markPosition()
+  // 同 removeFromQueue：emptied 优先，队列清空即停播复位
+  if (emptied) {
+    stopPlaybackForEmptyQueue()
+    return
+  }
+  if (!removingCurrent) return
+  stopPlaybackForEmptyQueue()
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { readEnergy } from './usePlayer'
+import { playerState } from './player/state'
 import { onReducedMotionChange, prefersReducedMotion } from '../lib/a11y'
 
 /**
@@ -37,24 +38,41 @@ export function usePulse() {
         pulse.current += (readEnergy() - pulse.current) * 0.18
         document.documentElement.style.setProperty('--guaq-pulse', pulse.current.toFixed(3))
       }
+      // 收帧：未播放且已回落干净时停掉 rAF，避免空闲时反复写同一个 0（约 15Hz 空转）。
+      // 播放恢复由下方低频轮询重新起循环（见 resumeIfPlaying）。
+      if (!playerState.playing && pulse.current <= 0.001) {
+        pulse.current = 0
+        document.documentElement.style.setProperty('--guaq-pulse', '0')
+        raf = 0
+        return
+      }
       raf = requestAnimationFrame(tick)
+    }
+
+    /** 播放开始时若循环已收帧，则重新起循环 */
+    const resumeIfPlaying = () => {
+      if (!reduced && raf === 0 && playerState.playing) {
+        last = 0
+        raf = requestAnimationFrame(tick)
+      }
     }
 
     if (reduced) stop()
     else raf = requestAnimationFrame(tick)
 
+    // 收帧后没有 rAF 在跑，也就没人「发现」播放已恢复。用低频轮询兜底重启循环。
+    const idle = window.setInterval(resumeIfPlaying, 250)
+
     // 用户在系统设置里切换时即时生效，无需重启应用
     const off = onReducedMotionChange((v) => {
       reduced = v
       if (v) stop()
-      else {
-        last = 0
-        raf = requestAnimationFrame(tick)
-      }
+      else resumeIfPlaying()
     })
 
     return () => {
       off()
+      window.clearInterval(idle)
       cancelAnimationFrame(raf)
     }
   }, [])

@@ -13,6 +13,26 @@ const LS_PLAYLISTS = 'guaq.playlists'
 /** 音量缺省值（无存档或存档非法时使用） */
 const DEFAULT_VOLUME = 0.8
 
+/**
+ * 校验一个持久化元素是否是结构完整的 Song。
+ *
+ * 为什么必须做元素级校验：`loadList` 此前只保证「是 JSON、是数组」，元素本身
+ * 可能是 null / 字符串 / 缺字段的对象（旧版本存档、外部篡改、写入被截断）。
+ * 这类脏元素一旦进入队列/收藏，渲染层 `keyOf(song)` 会在 `song.id` 处抛
+ * TypeError；由于 App 无 ErrorBoundary，整个界面直接白屏且无法自救。
+ * 这里按「必须能被 keyOf/sameSong 安全消费」的最小契约校验，脏元素一律丢弃。
+ */
+function isSong(item: unknown): item is Song {
+  const s = item as Partial<Song> | null
+  return (
+    !!s &&
+    typeof s === 'object' &&
+    (typeof s.id === 'number' || typeof s.id === 'string') &&
+    typeof s.name === 'string' &&
+    typeof s.artists === 'string'
+  )
+}
+
 /** 读取一个数组存档；非 JSON / 非数组 / 隐私模式一律回退空数组 */
 function loadList<T>(key: string, isValid?: (item: unknown) => boolean): T[] {
   try {
@@ -37,18 +57,24 @@ function save(key: string, value: unknown): void {
 }
 
 export function loadQueue(): Song[] {
-  return loadList<Song>(LS_QUEUE)
+  return loadList<Song>(LS_QUEUE, isSong)
 }
 
 export function loadFavorites(): Song[] {
-  return loadList<Song>(LS_FAVORITES)
+  return loadList<Song>(LS_FAVORITES, isSong)
 }
 
 export function loadPlaylists(): Playlist[] {
   return loadList<Playlist>(LS_PLAYLISTS, (p) => {
     const it = p as Partial<Playlist> | null
     return (
-      !!it && typeof it.id === 'string' && typeof it.name === 'string' && Array.isArray(it.songs)
+      !!it &&
+      typeof it.id === 'string' &&
+      typeof it.name === 'string' &&
+      Array.isArray(it.songs) &&
+      // songs 元素同样要过 Song 校验：此前只校验到 Array.isArray，
+      // 歌单里的 null/缺字段元素照样会让渲染层抛错白屏。
+      it.songs.every(isSong)
     )
   })
 }

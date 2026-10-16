@@ -5,7 +5,15 @@
 // 本模块只负责「取源（handleMusicRequest）→ 落地（downloadTo）」的编排与并发去重。
 import { ipcMain } from 'electron'
 import { handleMusicRequest, MUSIC_TOKEN } from '../server/music'
-import { audioCachePath, clearStalePart, downloadTo, markInUse, validCached } from './audioCache'
+import {
+  audioCachePath,
+  clearStalePart,
+  downloadTo,
+  getCacheUsage,
+  markInUse,
+  releaseAudioCache,
+  validCached,
+} from './audioCache'
 import type { AudioResolveResult } from './audioCache'
 import { dlog } from './log'
 
@@ -162,4 +170,20 @@ export function registerAudioResolveIpc(): void {
       }
     },
   )
+
+  // ── 缓存占用查询 / 手动释放 ──
+  // 供「听歌统计」页的存储卡片使用。查询与释放都只碰 audio-cache 目录，
+  // 不涉及听歌统计（那是渲染层 localStorage，见 src/lib/playStats）。
+  ipcMain.handle('cache:usage', async () => {
+    const u = await getCacheUsage()
+    dlog('[cache] 查询占用 %s 个文件 / %s 字节', u.count, u.bytes)
+    return u
+  })
+
+  ipcMain.handle('cache:release', async () => {
+    const r = await releaseAudioCache()
+    // 释放后回带最新占用，省去渲染层再发一次查询
+    const usage = await getCacheUsage()
+    return { released: r.bytes, removed: r.count, usage }
+  })
 }

@@ -45,6 +45,29 @@ function clampInt(v: unknown, lo: number, hi: number): number {
 }
 
 /**
+ * 合并渲染层推来的歌词偏好补丁：逐字段校验类型，不符则保留旧值。
+ * 与渲染层 useLyricPrefs 的 loadLyricPrefs 是同一套「宁缺毋滥」策略——
+ * 偏好最终要落进 CSS 变量与窗口尺寸计算，脏值会直接表现为 NaN 布局或样式失效。
+ */
+function mergeLyricPrefs(
+  prev: LyricPrefs,
+  patch: Partial<LyricPrefs> | null | undefined,
+): LyricPrefs {
+  if (!patch || typeof patch !== 'object') return prev
+  const p = patch as Record<string, unknown>
+  return {
+    mode: p.mode === 'single' || p.mode === 'double' ? p.mode : prev.mode,
+    fontSize:
+      typeof p.fontSize === 'number' && Number.isFinite(p.fontSize) ? p.fontSize : prev.fontSize,
+    cur: typeof p.cur === 'string' ? p.cur : prev.cur,
+    dim: typeof p.dim === 'string' ? p.dim : prev.dim,
+    locked: typeof p.locked === 'boolean' ? p.locked : prev.locked,
+    offset: typeof p.offset === 'number' && Number.isFinite(p.offset) ? p.offset : prev.offset,
+    showTrans: typeof p.showTrans === 'boolean' ? p.showTrans : prev.showTrans,
+  }
+}
+
+/**
  * 歌词浮窗 HTML。由于浮窗内容是内联 data URL，初始偏好通过注入到页面脚本里
  * 的 LYRIC_INIT 常量传递；运行时再由主进程 did-finish-load / lyric:prefs 推送最新值。
  */
@@ -82,6 +105,9 @@ body.draggable{ -webkit-app-region: drag; }
 /* 行数控制：单行=只显示当前句；双行=当前句+下一句（上一句隐藏） */
 body.single #prev, body.single #next { display: none; }
 body.double #prev { display: none; }
+/* 暂停态：整窗淡出，与「正在播放」形成对比；只过渡 opacity，不参与 fit() 的尺寸量算 */
+.wrap{ transition:opacity .28s ease; }
+body.paused .wrap{ opacity:.55; }
 </style>
 <div class="wrap">
   <div id="prev" class="row dim"></div>
@@ -181,6 +207,9 @@ body.double #prev { display: none; }
     fill('prev', d.prev || '');
     fill('cur', d.line || '', 'cur', d.playing ? '…' : '桌面歌词');
     fill('next', d.next || '');
+    // 播放态落到 body class：暂停时降低整窗亮度（见 CSS body.paused），
+    // 让「已暂停」在视觉上可辨，而不只是占位文案从「…」变回「桌面歌词」。
+    document.body.classList.toggle('paused', !d.playing);
     fitIfChanged();
   }
   function fill(id, txt, cls, fallback){
@@ -290,7 +319,10 @@ ipcMain.on('lyric:set', (_e, payload: Partial<LyricPayload>) => {
 // 主窗渲染层（右键按钮弹出的设置）推来歌词偏好：改颜色/字号/单双行/锁定。
 // 锁定状态直接影响鼠标穿透（解锁后可拖动移动），并同步推给浮窗热更样式。
 ipcMain.on('lyric:prefs', (_e, prefs: Partial<LyricPrefs>) => {
-  lyricPrefs = { ...lyricPrefs, ...(prefs ?? {}) }
+  // 逐字段校验后再合并：IPC 入参来自渲染层，可能带脏值（旧版本、被篡改、字段缺失）。
+  // 无脑 spread 会让 `fontSize: "22"` 之类的值一路进到浮窗 CSS 变量与尺寸计算，
+  // 产生 NaN 布局；且 locked 若变成非布尔真值会误改鼠标穿透。故类型不符一律保留旧值。
+  lyricPrefs = mergeLyricPrefs(lyricPrefs, prefs)
   if (lyricWindow && !lyricWindow.isDestroyed()) {
     lyricWindow.setIgnoreMouseEvents(lyricPrefs.locked, { forward: true })
   }

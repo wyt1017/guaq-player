@@ -1,7 +1,9 @@
 node_modules/
 dist/
 dist-electron/
-release/
+# electron-builder 输出目录。用通配 release*/ 覆盖 release/ 与本机额外的 release2/ 等，
+# 避免第二个输出目录（含上百 MB 的 exe）被 git add -A 误提交。
+release*/
 # electron-builder 自动生成的资源目录（icon 等），图标源在 electron/assets/
 build/
 .electron-data/
@@ -15,3 +17,7 @@ tsconfig.tsbuildinfo
 # agent 私有工作区（含记忆/日志/诊断缓存，勿上传）
 .workbuddy-ai/
 .cursor/
+
+# 临时诊断探针产物（.probe-*/ 目录与 _*.mjs 一次性脚本），不参与构建与提交
+.probe-*/
+_*.mjs

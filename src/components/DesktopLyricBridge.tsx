@@ -16,7 +16,9 @@ export default function DesktopLyricBridge() {
 
   useEffect(() => {
     if (!window.guaq?.isDesktop) return
-    // 只在当前句文本真正变化时发送，避免节流循环刷 IPC
+    // 只在「当前句文本 + 播放态」真正变化时发送，避免节流循环刷 IPC。
+    // 去重键必须纳入 playing：暂停/继续时当前句文本没变，若只比 cur，浮窗会收不到
+    // playing 翻转，进度动画（暂停定格 / 继续滚动）就永远不更新。
     let cur: string
     if (currentSong && lyrics.length > 0) {
       const adjusted = position + lyricPrefs.offset
@@ -26,26 +28,28 @@ export default function DesktopLyricBridge() {
         else break
       }
       cur = idx >= 0 ? lyrics[idx].text : ''
-      const payload: GuaqLyricPayload = {
-        prev: idx > 0 ? lyrics[idx - 1].text : '',
-        line: cur,
-        next: idx >= 0 && idx < lyrics.length - 1 ? lyrics[idx + 1].text : '',
-        playing,
-      }
-      if (cur !== lyricSent.current) {
-        lyricSent.current = cur
-        window.guaq!.lyricSet(payload)
+      const key = `${playing ? '1' : '0'}|${cur}`
+      if (key !== lyricSent.current) {
+        lyricSent.current = key
+        window.guaq!.lyricSet({
+          prev: idx > 0 ? lyrics[idx - 1].text : '',
+          line: cur,
+          next: idx >= 0 && idx < lyrics.length - 1 ? lyrics[idx + 1].text : '',
+          playing,
+        })
       }
     } else if (currentSong) {
-      // 有歌在放但暂时没有歌词，清空浮窗当前句
-      if (lyricSent.current !== '') {
-        lyricSent.current = ''
+      // 有歌在放但暂时没有歌词，清空浮窗当前句（同样纳入播放态去重）
+      const key = `${playing ? '1' : '0'}|`
+      if (key !== lyricSent.current) {
+        lyricSent.current = key
         window.guaq!.lyricSet({ line: '', prev: '', next: '', playing })
       }
     } else {
       // 无歌：复位浮窗为占位提示
-      if (lyricSent.current !== '') {
-        lyricSent.current = ''
+      const key = '0|'
+      if (key !== lyricSent.current) {
+        lyricSent.current = key
         window.guaq!.lyricSet({ line: '', prev: '', next: '', playing: false })
       }
     }

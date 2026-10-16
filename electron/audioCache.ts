@@ -58,7 +58,7 @@ export function audioCachePath(id: string | number, source: string = 'netease'):
   const safe =
     String(id)
       .toLowerCase()
-      .replace(/[^a-z0-9%]/g, '') || '0'
+      .replace(/[^a-z0-9]/g, '') || '0'
   const src = source.replace(/[^a-z0-9]/gi, '').toLowerCase() || 'netease'
   return join(getAudioCacheDir(), `${src}-${safe}.mp3`)
 }
@@ -230,4 +230,71 @@ export async function enforceCacheLimit(): Promise<void> {
 export async function clearStalePart(file: string): Promise<void> {
   const stale = `${file}.part`
   if (existsSync(stale)) await removeQuietly(stale)
+}
+
+/**
+ * 统计缓存占用（字节）与文件数，供「释放缓存」界面展示。
+ * 只算 .mp3，与 enforceCacheLimit 的统计口径保持一致（.part 是临时文件，不算数）。
+ */
+export async function getCacheUsage(): Promise<{ bytes: number; count: number }> {
+  try {
+    const dir = getAudioCacheDir()
+    const entries = await readdir(dir)
+    let bytes = 0
+    let count = 0
+    for (const f of entries) {
+      if (!f.endsWith('.mp3')) continue
+      try {
+        const st = await stat(join(dir, f))
+        if (st.isFile()) {
+          bytes += st.size
+          count++
+        }
+      } catch {
+        /* 单个文件 stat 失败不影响整体统计 */
+      }
+    }
+    return { bytes, count }
+  } catch {
+    // 目录尚不存在（从未缓存过）也走这里：视作 0，而非报错
+    return { bytes: 0, count: 0 }
+  }
+}
+
+/**
+ * 释放缓存：清空 audio-cache 下的音频文件与残留 .part。
+ *
+ * 保留正在播放的文件：删掉它会让 <audio> 读流失败、当前曲当场中断——
+ * 这与 enforceCacheLimit 跳过 inUseFile 是同一个理由。
+ * 只清音频缓存，不动听歌统计（那是另一个 key，见 src/lib/playStats）。
+ *
+ * 返回释放的字节数与文件数，供界面显示「已释放 X MB」。
+ */
+export async function releaseAudioCache(): Promise<{ bytes: number; count: number }> {
+  const dir = getAudioCacheDir()
+  let bytes = 0
+  let count = 0
+  try {
+    const entries = await readdir(dir)
+    for (const f of entries) {
+      // .mp3 与 .part 一并回收；其余非缓存文件不碰，避免误删用户/系统放进来的东西
+      if (!f.endsWith('.mp3') && !f.endsWith('.part')) continue
+      const file = join(dir, f)
+      // 在播曲与其 .part 跳过：中断当前播放的代价远大于回收这点空间
+      if (file === inUseFile || `${file}` === `${inUseFile}.part`) continue
+      try {
+        const st = await stat(file)
+        if (!st.isFile()) continue
+        await removeQuietly(file)
+        bytes += st.size
+        count++
+      } catch {
+        /* 单个文件处理失败不阻塞整体释放 */
+      }
+    }
+    dlog('[cache] 手动释放完成，回收 %s 个文件 / %s 字节（已跳过在播曲）', count, bytes)
+  } catch {
+    /* 目录不可用时视作无事可做 */
+  }
+  return { bytes, count }
 }

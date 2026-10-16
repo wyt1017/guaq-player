@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { BarChart3, Clock, Flame, RefreshCw } from 'lucide-react'
+import { BarChart3, Clock, Flame, HardDrive, RefreshCw, Trash2 } from 'lucide-react'
 import { keyOf, usePlayer } from '../hooks/usePlayer'
 import { SOURCE_LIST } from '../hooks/usePlayer'
 import type { MusicSource, Song } from '../hooks/usePlayer'
@@ -11,6 +11,15 @@ import type {
 } from '../lib/playStats'
 import { coverUrl } from '../lib/mediaUrl'
 import ListeningMap from './ListeningMap'
+
+/** 字节数 → 人类可读（1.0 GB / 234.5 MB / 512 KB） */
+function fmtBytes(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0 MB'
+  const mb = n / (1024 * 1024)
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`
+  if (mb >= 1) return `${mb.toFixed(1)} MB`
+  return `${Math.max(1, Math.round(n / 1024))} KB`
+}
 
 /** 一行歌曲统计 */
 function StatsRow({
@@ -51,6 +60,106 @@ function StatsRow({
 }
 
 /**
+ * 本地音频缓存卡片：显示占用，并提供「释放缓存」。
+ *
+ * 只清音频缓存（userData/audio-cache），**不动听歌统计**——统计是另一套 localStorage，
+ * 用户点「释放」的预期是腾磁盘，而不是清空收听记录。
+ *
+ * Web 预览无主进程（window.guaq 为 undefined），此时整卡隐藏：没有本地缓存可谈。
+ * 释放跳过在播曲（主进程侧处理），故按钮文案强调「保留正在播放的」。
+ */
+function CacheCard() {
+  // null = 尚未查到（含非桌面环境）；用 undefined 表示「不可用」以区分「确实是 0」
+  const [usage, setUsage] = useState<{ bytes: number; count: number } | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [tip, setTip] = useState('')
+
+  useEffect(() => {
+    if (!window.guaq?.isDesktop) return
+    let alive = true
+    void window.guaq
+      .cacheUsage()
+      .then((u) => {
+        if (alive) setUsage(u)
+      })
+      .catch(() => {
+        if (alive) setUsage({ bytes: 0, count: 0 })
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  if (!window.guaq?.isDesktop) return null
+
+  const doRelease = async () => {
+    setConfirming(false)
+    setBusy(true)
+    setTip('')
+    try {
+      const r = await window.guaq!.cacheRelease()
+      setUsage(r.usage)
+      setTip(
+        r.removed > 0
+          ? `已释放 ${fmtBytes(r.released)}（${r.removed} 个文件）`
+          : '暂无可释放的缓存',
+      )
+    } catch (e) {
+      setTip(`释放失败：${String(e)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="cache-card glass-soft">
+      <div className="cache-card-main">
+        <span className="stat-label">
+          <HardDrive size={14} strokeWidth={2} /> 本地缓存
+        </span>
+        <b className="cache-size">{usage ? fmtBytes(usage.bytes) : '—'}</b>
+        <em className="stat-sub">
+          {usage ? `${usage.count} 首已缓存 · 下次播放免下载` : '正在读取…'}
+        </em>
+      </div>
+      <div className="cache-card-side">
+        {confirming ? (
+          <>
+            <span className="cache-confirm-text">
+              将删除全部缓存音频，下次播放需重新下载。确定？
+            </span>
+            <div className="cache-confirm-actions">
+              <button type="button" className="seg" onClick={() => setConfirming(false)}>
+                取消
+              </button>
+              <button type="button" className="seg danger" onClick={() => void doRelease()}>
+                确定释放
+              </button>
+            </div>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="seg cache-release-btn"
+            disabled={busy || (usage?.count ?? 0) === 0}
+            onClick={() => setConfirming(true)}
+          >
+            <Trash2 size={14} strokeWidth={2} />
+            {busy ? '释放中…' : '释放缓存'}
+          </button>
+        )}
+        {tip && (
+          <p className="cache-tip" role="status" aria-live="polite">
+            {tip}
+          </p>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/**
  * 听歌报告：本地记录统计，纯前端无服务器。
  * 汇总「今天 / 累计」的播放次数与收听时长，并列出今日榜、总榜。
  */
@@ -85,8 +194,9 @@ export default function StatsPage() {
     playlists.flatMap((p) => p.songs).find((s) => keyOf(s) === key)
 
   /**
-   * 用统计项里保存的身份重建 Song。统计项只存了 key（「平台:id」）、歌名、歌手，
-   * 但这三样已足够重新取源播放——不该因为歌已不在队列就点了没反应。
+   * 用统计项里保存的身份重建 Song。统计项存了 key（「平台:id」）、歌名、歌手与时长，
+   * 这几样已足够重新取源播放——不该因为歌已不在队列就点了没反应。
+   * duration 用于让进度条总长在取源完成前也有值（否则时长未知会导致进度条被禁用）。
    */
   const rebuild = (e: PlayStatsEntry): Song | null => {
     const sep = e.key.indexOf(':')
@@ -95,7 +205,8 @@ export default function StatsPage() {
     if (!SOURCE_LIST.includes(source)) return null
     const id = e.key.slice(sep + 1)
     if (!id) return null
-    return { id, source, name: e.name, artists: e.artist }
+    // cover 一并带上：重建出的 Song 会直接进播放队列，缺封面会退回占位图
+    return { id, source, name: e.name, artists: e.artist, duration: e.duration, cover: e.cover }
   }
 
   const playEntry = (e: PlayStatsEntry) => {
@@ -107,7 +218,9 @@ export default function StatsPage() {
     setTip('')
     loadAndPlay(song, undefined, true)
   }
-  const coverOf = (e: PlayStatsEntry) => lookup(e.key)?.cover
+  // 封面优先取队列/收藏/歌单里的实时数据（能拿到最新封面），落空则回退统计项自带的历史封面。
+  // 统计页是全量历史，绝大多数歌早已不在那三个集合里，只靠 lookup 会整页无封面。
+  const coverOf = (e: PlayStatsEntry) => lookup(e.key)?.cover ?? e.cover
 
   return (
     <section className="page stats-page">
@@ -159,6 +272,8 @@ export default function StatsPage() {
               <em className="stat-sub">累计 {stats.totalPlayCount} 次播放</em>
             </div>
           </div>
+
+          <CacheCard />
 
           {stats.todaySong && (
             <div className="stats-hero glass-soft">

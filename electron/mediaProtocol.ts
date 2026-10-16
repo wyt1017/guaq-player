@@ -14,6 +14,7 @@ import { Readable } from 'node:stream'
 import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web'
 import { getAudioCacheDir } from './audioCache'
 import { dlog } from './log'
+import { assertPublicTarget } from '../server/music'
 
 export const MEDIA_SCHEME = 'guaq-media'
 
@@ -78,7 +79,11 @@ function mappedV4(ip: string): string | null {
  * 这类地址既非 IPv4 字面量、也不命中 fc00/fe80 前缀，会被误判为公网。
  */
 export function isPrivateHost(hostname: string): boolean {
-  const ip = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  // 先剥方括号（IPv6 字面量）再剥**末尾点**：WHATWG URL 会把 `localhost.` 这类
+  // FQDN 绝对形式原样保留（尾点表示「根域」），若不清掉，下面的 `ip === 'localhost'`
+  // 与 `endsWith('.localhost')` 前缀匹配都会被 `localhost.` 反向绕过，导致本机/内网
+  // 地址被当成公网放行（SSRF）。末尾点对 DNS 解析无实质影响，剥掉不影响可达性。
+  const ip = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
   const mapped = mappedV4(ip)
   if (mapped) return isPrivateHost(mapped)
   if (ip === 'localhost' || ip.endsWith('.localhost') || ip === '::1' || ip === '0.0.0.0')
@@ -271,7 +276,20 @@ export function registerMediaProtocol(): void {
         dlog('[stream] proxy 拒绝(非法或非白名单地址) url=%s', target.slice(0, 120))
         return new Response('', { status: 403 })
       }
-      const resp = await net.fetch(target)
+      // 入口校验只看字面量，这里再做一次「解析后地址」复检：`127.0.0.1.nip.io`
+      // 这类通配 DNS 会把公网域名解析到内网 IP，仅凭字符串判段挡不住（DNS rebinding）。
+      if (!(await assertPublicTarget(target))) {
+        dlog('[stream] proxy 拒绝(解析后指向内网) url=%s', target.slice(0, 120))
+        return new Response('', { status: 403 })
+      }
+      // 显式 manual：默认 follow 会在跳转后落到未复检的目标上，302 → 内网即可绕过
+      // 上面所有校验。这里只接受 3xx 之外的最终响应，重定向一律不跟随。
+      const resp = await net.fetch(target, { redirect: 'manual' })
+      if (resp.status >= 300 && resp.status < 400) {
+        dlog('[stream] proxy 拒绝(上游重定向) url=%s status=%s', target.slice(0, 120), resp.status)
+        await resp.body?.cancel().catch(() => {})
+        return new Response('', { status: 403 })
+      }
       // 封面体积上限：代理不应成为把任意大响应读进主进程内存的入口。
       // 走流式累计（见 readBodyCapped），chunked 响应也不会被全量读入后才判超限。
       const body = await readBodyCapped(resp, MAX_PROXY_BYTES)

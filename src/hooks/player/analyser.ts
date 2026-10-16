@@ -28,8 +28,9 @@ export function audioContextState(): string {
  * 注意 createMediaElementSource 会抢占该元素的默认输出：一旦接入，声音只能经由
  * 音频图送达扬声器。因此必须确保 (1) AudioContext 已处于 running，(2) 分析节点一路
  * 连接到 destination。否则会出现「播放着却没声音、频谱条也不动」——这正是本函数
- * 要防住的故障。做法：先 await resume 到 running，再一次性完整建图，出错兜底为
- * 不接入（元素保持天然播放，声音正常，只是没有频谱）。
+ * 要防住的故障。做法：先 await resume 到 running，再一次性完整建图，且把
+ * createMediaElementSource 放到最后一步（它成功后路由不可撤销），使任何失败都落在
+ * 「尚未接管元素」阶段，出错兜底为不接入（元素保持天然播放，声音正常，只是没有频谱）。
  */
 export async function attachAnalyser(
   a: HTMLAudioElement,
@@ -59,7 +60,11 @@ export async function attachAnalyser(
       console.warn('[dbg] AudioContext 未 running，放弃接入频谱，保持原生输出')
       return
     }
-    const src = audioCtx.createMediaElementSource(a)
+    // 建图顺序：先建好 analyser 并把它连到 destination，**最后**才 createMediaElementSource。
+    // 因为 createMediaElementSource 一旦成功，该元素的输出就被音频图接管，规范上没有
+    // 「撤销路由」的操作；若之后 createAnalyser/connect 再抛错，声音既不在元素原生输出、
+    // 也没接进 destination，会变成「显示在播却完全无声」。把取 source 放最后，
+    // 使所有可能失败的步骤都落在「尚未接管元素」的阶段，失败即保持原生输出。
     const an = audioCtx.createAnalyser()
     an.fftSize = 128
     an.smoothingTimeConstant = 0.82
@@ -67,8 +72,10 @@ export async function attachAnalyser(
     // 抬高到 -12dB 恢复动态空间，节拍起伏才能体现在字节数据上
     an.minDecibels = -85
     an.maxDecibels = -12
-    src.connect(an)
     an.connect(audioCtx.destination)
+    // 取 source 后立刻接入 analyser：这两步之间没有其它可抛错的操作
+    const src = audioCtx.createMediaElementSource(a)
+    src.connect(an)
     srcNode = src
     analyser = an
     freqData = new Uint8Array(an.frequencyBinCount)

@@ -624,6 +624,11 @@ input {
   width: 100%;
   height: 100%;
   overflow-y: auto;
+  /* 定位上下文：useLyricScroll 用 line.offsetTop 算滚动位置，而 offsetTop 相对
+     offsetParent。此前最近定位祖先是 .app-main，导致算出的 top 多出本容器在
+     .app-main 内的纵向偏移（.np-lyrics 的 padding-top），高亮行恒定偏离中线。
+     在此建立定位上下文后，行内 offsetTop 即「相对滚动内容顶部」，与滚动量同基准。 */
+  position: relative;
   scrollbar-width: none;
   -webkit-mask-image: linear-gradient(
     to bottom,
