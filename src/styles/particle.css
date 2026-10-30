@@ -1,0 +1,478 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   粒子空间（Particle Space）视图样式
+   ───────────────────────────────────────────────────────────────────────────
+   全部用 .ps- 前缀，不碰现有令牌与组件类。
+   颜色一律走 var(--guaq-*, fallback)，由 useCoverPalette 注入的变量驱动。
+
+   歌词的 3D 姿态是这里最需要小心的地方，三条必须同时成立（见 docs/粒子空间方案.md §6.12）：
+     ① transform-origin: 50% 50% —— 与 WebGL 里绕封面中心旋转的轴心语义一致
+     ② perspective 用 --ps-persp —— 由 ParticleStage 按 视口高/(2·tan(fov/2)) 算好写入
+     ③ transition: none —— JS 侧弹簧阻尼已经平滑，CSS 再过渡一次会「慢半拍」
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.ps-root {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #000;
+  /* 进入时把焦点放在根容器上（tabIndex=-1），而不是返回按钮 ——
+     否则现有快捷键的「BUTTON 让位」规则会让 P 键失效 */
+  outline: none;
+}
+
+.ps-stage {
+  position: absolute;
+  inset: 0;
+}
+
+/* ── 顶部信息条 ─────────────────────────────────────────────────────────── */
+.ps-top {
+  position: absolute;
+  top: 18px;
+  left: 20px;
+  right: 20px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  pointer-events: none;
+  z-index: 3;
+}
+.ps-top > * {
+  pointer-events: auto;
+}
+
+.ps-back {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--guaq-line, rgba(255, 255, 255, 0.14));
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--guaq-ink, #eef2ff);
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+  transition: background 0.16s ease;
+}
+.ps-back:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.ps-spacer {
+  flex: 1;
+}
+
+.ps-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--guaq-line, rgba(255, 255, 255, 0.14));
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--guaq-ink-dim, #a8b0c8);
+  font-size: 11.5px;
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+  transition:
+    background 0.16s ease,
+    color 0.16s ease;
+}
+.ps-chip:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--guaq-ink, #eef2ff);
+}
+.ps-chip.on {
+  border-color: var(--guaq-primary, #4c7dff);
+  color: var(--guaq-ink, #eef2ff);
+}
+
+/* ── 歌词：DOM 玻璃层「借」点云的姿态 ───────────────────────────────────── */
+.ps-lyrics-anchor {
+  position: absolute;
+  left: 50%;
+  bottom: 104px;
+  transform: translateX(-50%);
+  width: min(720px, 84%);
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* 歌词衬底：封面若是亮色（白底专辑、雪景、亮色插画），白字直接压在点云上会糊成一片。
+   这里垫一层柔和的径向暗色，只在文字周围起作用、边缘完全透明，
+   不会在暗色封面上多出一块可见的方块。 */
+.ps-lyrics-anchor::before {
+  content: '';
+  position: absolute;
+  inset: -30px -76px;
+  /* ⚠️ 不要加 border-radius：它会把渐变的四角裁掉，在亮色背景上留下一个
+     边界清晰的椭圆色块。radial-gradient 自己就是椭圆的，到 84% 已经完全透明。 */
+  background: radial-gradient(
+    ellipse at center,
+    rgba(0, 0, 0, 0.6) 0%,
+    rgba(0, 0, 0, 0.44) 40%,
+    rgba(0, 0, 0, 0.18) 64%,
+    rgba(0, 0, 0, 0) 84%
+  );
+  pointer-events: none;
+  z-index: -1;
+}
+
+.ps-lyrics {
+  text-align: center;
+  transform-origin: 50% 50%;
+  /* 顺序：rotateX 在前、rotateY 在后（CSS 是右乘语义，等价 Rx·Ry），与 WebGL 侧同序。
+     rotateX **直接用 --ps-pitch，不能取负**：实测 rotateX(+15deg) 让顶边远离观察者，
+     而 WebGL 侧 M=Rx(-pitch) 在 pitch=+15 时同样让顶部远离 —— 两边本来就同号，
+     这里再取负会让歌词与点云上下反向倾斜。 */
+  transform: perspective(var(--ps-persp, 900px)) rotateX(var(--ps-pitch, 0deg))
+    rotateY(var(--ps-yaw, 0deg));
+  /* 平滑全部由 JS 弹簧负责，这里绝不能加过渡 */
+  transition: none;
+  will-change: transform;
+}
+
+.ps-line {
+  margin: 0;
+  /* 显式居中，不依赖从 .ps-lyrics 继承 —— 少一层隐式依赖 */
+  text-align: center;
+  pointer-events: auto;
+  cursor: pointer;
+  transition:
+    color 0.3s ease,
+    opacity 0.3s ease;
+}
+.ps-line.adjacent {
+  font-size: 13.5px;
+  color: rgba(206, 214, 238, 0.5);
+  text-shadow:
+    0 0 1px rgba(0, 0, 0, 0.9),
+    0 1px 12px rgba(0, 0, 0, 0.95);
+}
+.ps-line.active {
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: #fff;
+  margin: 7px 0;
+  /* 前两层是「描边」：半径 1~2px 的黑色阴影把字形轮廓压出来，
+     即使背后是亮色点云也能读；后两层才是辉光与投影 */
+  text-shadow:
+    0 0 1px rgba(0, 0, 0, 0.95),
+    0 0 2px rgba(0, 0, 0, 0.9),
+    0 2px 18px rgba(0, 0, 0, 0.95),
+    0 0 30px var(--guaq-primary, rgba(150, 175, 255, 0.6));
+}
+.ps-line-empty {
+  font-size: 13.5px;
+  color: rgba(206, 214, 238, 0.3);
+}
+
+/* 视觉隐藏但保留给读屏。
+   ⚠️ 这个类名是「约定俗成」的，但本项目里**之前并没有定义过** ——
+   直接写 className="sr-only" 等于没写，那句 aria 副本会作为普通 span
+   渲染在歌词块下方（左对齐、默认字号），看起来就是「第二份歌词」。
+   以后在别处也用得上时，应该提到 index.css 的通用工具类区域。 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ── 悬浮胶囊控制条 ─────────────────────────────────────────────────────── */
+/* 68px 高 / 34px 正半径 / 进度条贴顶弧 / 三区 1fr auto 1fr 保证播放键绝对居中。
+   控制条**不参与倾斜** —— 只有歌词借姿态，控件始终正对用户，否则按钮会跟着歪。 */
+.ps-capsule {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  width: min(760px, calc(100% - 48px));
+  height: 68px;
+  border-radius: 34px;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  padding: 0 24px;
+  background: rgba(16, 18, 28, 0.42);
+  border: 1px solid var(--guaq-line, rgba(255, 255, 255, 0.1));
+  box-shadow:
+    0 18px 46px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  transition:
+    opacity 0.34s ease,
+    transform 0.34s ease;
+  z-index: 6;
+}
+/* 淡出时必须同时摘掉 pointer-events：否则这块浮层会挡住鼠标，
+   底部 110px 热区里就采样不到倾斜了 */
+.ps-capsule.is-hidden {
+  opacity: 0;
+  transform: translateX(-50%) translateY(16px);
+  pointer-events: none;
+}
+
+/* 进度条复用 Scrubber（拖拽/键盘/无障碍都是现成的），只把它的 22px 容器
+   压成「贴顶弧的 3px 细条」。track-rail 是 absolute 定位，必须显式给 top，
+   否则会按静态位置落在容器中央而不是顶部。 */
+.ps-progress {
+  position: absolute;
+  top: 1px;
+  left: 36px;
+  right: 36px;
+  z-index: 2;
+}
+.ps-progress .track {
+  height: 16px;
+  align-items: flex-start;
+}
+.ps-progress .track-rail {
+  top: 0;
+  height: 3px;
+  /* 只圆下面两角：上面贴着胶囊外沿 */
+  border-radius: 0 0 2px 2px;
+}
+.ps-progress .track-fill {
+  border-radius: 0 0 2px 2px;
+  background: linear-gradient(90deg, var(--guaq-primary, #8aa0ff), #fff);
+  /* 顶弧上不需要外发光，否则会在胶囊上方糊出一圈雾 */
+  box-shadow: none;
+}
+.ps-progress .track-knob {
+  display: none;
+}
+
+.ps-side {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ps-side.end {
+  justify-content: flex-end;
+}
+.ps-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+}
+/* 音量：平时只有图标，悬停/聚焦时向上弹出竖向滑杆。
+   .vol-pop 的定位与过渡在 components.css 里（通用），这里只补触发规则。 */
+.ps-volume {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.ps-volume:hover .vol-pop,
+.ps-volume:focus-within .vol-pop {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
+}
+
+/* 按钮复用现有 .icon-btn 的视觉规格（尺寸/描边/悬停），这里只补胶囊内的间距 */
+.ps-capsule .icon-btn {
+  width: 32px;
+  height: 32px;
+}
+.ps-capsule .play-btn {
+  width: 44px;
+  height: 44px;
+}
+
+/* ── 设置面板 ───────────────────────────────────────────────────────────── */
+.ps-settings {
+  position: absolute;
+  top: 62px;
+  right: 20px;
+  width: 244px;
+  padding: 14px 16px 16px;
+  border-radius: 16px;
+  background: rgba(14, 16, 26, 0.72);
+  border: 1px solid var(--guaq-line, rgba(255, 255, 255, 0.12));
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  z-index: 7;
+}
+.ps-settings h3 {
+  margin: 0 0 10px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--guaq-ink-dim, #a8b0c8);
+  font-weight: 600;
+}
+.ps-row {
+  display: grid;
+  grid-template-columns: 72px 1fr 40px;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.ps-row > label {
+  font-size: 11.5px;
+  color: var(--guaq-ink-dim, #a8b0c8);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ps-row > output {
+  text-align: right;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--guaq-ink, #eef2ff);
+}
+.ps-row input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.18);
+  outline: none;
+}
+.ps-row input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--guaq-primary, #cfd8ff);
+  box-shadow: 0 0 0 3px rgba(120, 140, 255, 0.22);
+  cursor: pointer;
+}
+
+.ps-seg {
+  display: flex;
+  gap: 5px;
+  margin-bottom: 10px;
+}
+.ps-seg > button {
+  flex: 1;
+  padding: 5px 0;
+  border-radius: 8px;
+  border: 1px solid var(--guaq-line, rgba(255, 255, 255, 0.12));
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--guaq-ink-dim, #a8b0c8);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    background 0.16s ease,
+    color 0.16s ease,
+    border-color 0.16s ease;
+}
+.ps-seg > button.on {
+  background: color-mix(in srgb, var(--guaq-primary, #4c7dff) 26%, transparent);
+  border-color: var(--guaq-primary, #4c7dff);
+  color: #fff;
+}
+
+.ps-toggles {
+  display: flex;
+  gap: 6px;
+}
+.ps-toggles > button {
+  flex: 1;
+  padding: 6px 0;
+  border-radius: 8px;
+  border: 1px solid var(--guaq-line, rgba(255, 255, 255, 0.12));
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--guaq-ink-dim, #a8b0c8);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    background 0.16s ease,
+    color 0.16s ease,
+    border-color 0.16s ease;
+}
+.ps-toggles > button.on {
+  background: color-mix(in srgb, var(--guaq-primary, #4c7dff) 26%, transparent);
+  border-color: var(--guaq-primary, #4c7dff);
+  color: #fff;
+}
+
+/* ── 状态提示（取源中 / 播放错误） ─────────────────────────────────────── */
+.ps-notice {
+  position: absolute;
+  top: 62px;
+  left: 20px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(14, 16, 26, 0.66);
+  border: 1px solid var(--guaq-line, rgba(255, 255, 255, 0.12));
+  color: var(--guaq-ink-dim, #a8b0c8);
+  font-size: 11.5px;
+  backdrop-filter: blur(10px);
+  z-index: 4;
+}
+.ps-notice.error {
+  color: #ffb4b4;
+  border-color: rgba(255, 120, 120, 0.4);
+}
+
+/* ── 减少动效 ───────────────────────────────────────────────────────────── */
+/* 关掉 3D 倾斜，只留透明度过渡。注意仍要写 --ps-yaw/--ps-pitch 一次，
+   否则从「有动效」切过来时会残留上一次的角度（由 JS 侧负责，见 ParticleStage）。 */
+@media (prefers-reduced-motion: reduce) {
+  .ps-lyrics {
+    transform: none;
+  }
+  .ps-capsule {
+    transition: opacity 0.2s linear;
+  }
+}
+
+/* ── 窄窗口 ─────────────────────────────────────────────────────────────── */
+@media (max-width: 900px) {
+  .ps-lyrics-anchor {
+    bottom: 96px;
+    width: min(560px, 90%);
+  }
+  .ps-line.active {
+    font-size: 21px;
+  }
+  .ps-capsule {
+    height: 60px;
+    border-radius: 30px;
+    padding: 0 16px;
+  }
+  .ps-capsule .play-btn {
+    width: 40px;
+    height: 40px;
+  }
+  .ps-settings {
+    width: 220px;
+  }
+}
+
+/* ── 播放页的「粒子空间」入口胶囊 ───────────────────────────────────────── */
+/* 复用现有 .chip 的尺寸与玻璃感，只补可点击态的交互反馈 */
+.chip-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  border: 1px solid var(--guaq-line, rgba(255, 255, 255, 0.14));
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--guaq-ink, #eef2ff);
+  font: inherit;
+  transition:
+    background 0.16s ease,
+    border-color 0.16s ease;
+}
+.chip-action:hover {
+  background: color-mix(in srgb, var(--guaq-primary, #4c7dff) 22%, transparent);
+  border-color: var(--guaq-primary, #4c7dff);
+}
+.chip-action:active {
+  transform: translateY(1px);
+}

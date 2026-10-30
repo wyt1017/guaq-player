@@ -1,15 +1,24 @@
 import { useEffect, useState } from 'react'
-import { BarChart3, Clock, Flame, HardDrive, RefreshCw, Trash2 } from 'lucide-react'
+import type { ReactNode } from 'react'
+import {
+  Activity,
+  BarChart3,
+  CalendarDays,
+  Clock,
+  Flame,
+  HardDrive,
+  Mic2,
+  RefreshCw,
+  Trash2,
+  TrendingUp,
+} from 'lucide-react'
 import { keyOf, usePlayer } from '../hooks/usePlayer'
 import { SOURCE_LIST } from '../hooks/usePlayer'
 import type { MusicSource, Song } from '../hooks/usePlayer'
-import { fmtDuration, getListeningMap, getStats } from '../lib/playStats'
-import type {
-  ListeningMap as ListeningMapData,
-  PlayStatsEntry,
-  StatsSummary,
-} from '../lib/playStats'
-import { coverUrl } from '../lib/mediaUrl'
+import { fmtDuration, getStatsReport } from '../lib/playStats'
+import type { ArtistEntry, DailyPoint, PlayStatsEntry, StatsReport } from '../lib/playStats'
+import { backfillCovers } from '../lib/coverBackfill'
+import CoverThumb from './CoverThumb'
 import ListeningMap from './ListeningMap'
 
 /** 字节数 → 人类可读（1.0 GB / 234.5 MB / 512 KB） */
@@ -21,14 +30,21 @@ function fmtBytes(n: number): string {
   return `${Math.max(1, Math.round(n / 1024))} KB`
 }
 
+/** 小时 → "23 点"；无数据（-1）→ "—" */
+function hourLabel(h: number): string {
+  return h < 0 ? '—' : `${h} 点`
+}
+
 /** 一行歌曲统计 */
 function StatsRow({
   entry,
   cover,
+  rank,
   onPlay,
 }: {
   entry: PlayStatsEntry
   cover?: string
+  rank: number
   onPlay: () => void
 }) {
   return (
@@ -44,9 +60,8 @@ function StatsRow({
         }
       }}
     >
-      <span className="row-thumb">
-        {cover ? <img src={coverUrl(cover)} alt="" /> : <i className="thumb-empty" />}
-      </span>
+      <span className="stats-rank">{rank}</span>
+      <CoverThumb cover={cover} name={entry.name} />
       <span className="row-main">
         <b className="truncate">{entry.name}</b>
         <em className="truncate">{entry.artist || '未知歌手'}</em>
@@ -56,6 +71,246 @@ function StatsRow({
         <em>{fmtDuration(entry.seconds)}</em>
       </span>
     </div>
+  )
+}
+
+/** 一行歌手统计（不可播放：歌手本身没有可播的「一首歌」） */
+function ArtistRow({ entry, rank }: { entry: ArtistEntry; rank: number }) {
+  return (
+    <div className="row stats-arow">
+      <span className="stats-rank">{rank}</span>
+      <CoverThumb cover={entry.cover} name={entry.name} />
+      <span className="row-main">
+        <b className="truncate">{entry.name}</b>
+        <em className="truncate">{entry.plays} 次播放</em>
+      </span>
+      <span className="stat-value">
+        <b>{fmtDuration(entry.seconds)}</b>
+      </span>
+    </div>
+  )
+}
+
+/** 概览数字卡 */
+function KpiCard({
+  icon,
+  label,
+  value,
+  sub,
+}: {
+  icon: ReactNode
+  label: string
+  value: string
+  sub: string
+}) {
+  return (
+    <div className="stat-card glass-soft">
+      <span className="stat-label">
+        {icon} {label}
+      </span>
+      <b className="stat-num">{value}</b>
+      <em className="stat-sub">{sub}</em>
+    </div>
+  )
+}
+
+/**
+ * 14 天收听趋势柱状图。
+ *
+ * 纯 CSS 柱（不引图表库）：只有「一天一根、高度按时长」这一种信息，
+ * 上 canvas/SVG 反而要多维护一套尺寸监听；用 flex 柱 + 像素高度，
+ * 窗口变宽变窄都能自适应。
+ *
+ * 空天保留 3px 的底座（而不是 0）：否则那一列完全消失，x 轴标签会
+ * 和相邻列挤在一起，看起来像「那天不存在」而不是「那天没听」。
+ */
+function TrendChart({ daily }: { daily: DailyPoint[] }) {
+  const max = Math.max(1, ...daily.map((d) => d.seconds))
+  const total = daily.reduce((s, d) => s + d.seconds, 0)
+  const peak = daily.reduce<DailyPoint | null>(
+    (best, d) => (d.seconds > (best?.seconds ?? 0) ? d : best),
+    null,
+  )
+  const hasData = total > 0
+
+  return (
+    <section className="stats-panel glass-soft">
+      <header className="panel-head">
+        <h2 className="panel-title">
+          <TrendingUp size={14} strokeWidth={2} />
+          最近 14 天
+        </h2>
+        <p className="panel-sub">
+          {hasData
+            ? `合计 ${fmtDuration(total)}，平均每天 ${fmtDuration(total / daily.length)}`
+            : '还没有可绘制的收听记录'}
+        </p>
+      </header>
+
+      <div
+        className="trend"
+        role="img"
+        aria-label={
+          hasData && peak
+            ? `最近 14 天收听趋势：合计 ${fmtDuration(total)}，单日最高 ${peak.label} 的 ${fmtDuration(peak.seconds)}`
+            : '最近 14 天没有收听记录'
+        }
+      >
+        {daily.map((d) => (
+          <div
+            key={d.day}
+            className="trend-col"
+            title={`${d.label} · ${d.seconds > 0 ? `听了 ${fmtDuration(d.seconds)}` : '没有收听'}`}
+          >
+            <span
+              className={`trend-bar${d.seconds > 0 ? '' : ' is-empty'}${d.isToday ? ' is-today' : ''}`}
+              /* 高度用 px 而不是 %：柱子外层是 flex 列，百分比高度要依赖
+                 「父容器高度是否可解析」，在 flex 链里各浏览器表现不一；
+                 这里上限固定 112px，写死像素最稳，窗口变宽只是柱子变粗。 */
+              style={{
+                height: `${d.seconds > 0 ? Math.max(5, Math.round((d.seconds / max) * 112)) : 3}px`,
+              }}
+            />
+            <i className={`trend-x${d.isToday ? ' is-today' : ''}`}>{d.label}</i>
+          </div>
+        ))}
+      </div>
+
+      <footer className="panel-foot">
+        <span className="panel-fact">
+          <CalendarDays size={12} strokeWidth={2} />
+          最高单日 <b>{peak && peak.seconds > 0 ? peak.label : '—'}</b>
+          {peak && peak.seconds > 0 ? ` · ${fmtDuration(peak.seconds)}` : ''}
+        </span>
+      </footer>
+    </section>
+  )
+}
+
+/**
+ * 24 小时收听时段分布。
+ *
+ * 只画 0–23 共 24 根柱，x 轴每 3 小时标一次数字：24 个全标在窄窗口里会糊成一片，
+ * 而「几点听得多」本来就看个大致形状，不需要逐点读数（精确值在 hover 的 title 里）。
+ */
+function HourlyChart({ hourly, peakHour }: { hourly: number[]; peakHour: number }) {
+  const max = Math.max(1, ...hourly)
+  const total = hourly.reduce((s, v) => s + v, 0)
+  const nightSeconds = hourly.slice(0, 6).reduce((s, v) => s + v, 0)
+  const nightPct = total > 0 ? Math.round((nightSeconds / total) * 100) : 0
+
+  return (
+    <section className="stats-panel glass-soft">
+      <header className="panel-head">
+        <h2 className="panel-title">
+          <Clock size={14} strokeWidth={2} />
+          一天中的收听时段
+        </h2>
+        <p className="panel-sub">
+          {total > 0
+            ? `最常在 ${hourLabel(peakHour)} 收听 · 深夜占 ${nightPct}%`
+            : '再听几首，这里会长出你的作息曲线'}
+        </p>
+      </header>
+
+      <div
+        className="hourly"
+        role="img"
+        aria-label={
+          total > 0
+            ? `一天中的收听时段：峰值在 ${hourLabel(peakHour)}，深夜 0 到 6 点占 ${nightPct}%`
+            : '还没有小时级收听数据'
+        }
+      >
+        {hourly.map((v, h) => (
+          <div
+            key={h}
+            className="hourly-col"
+            title={`${h}:00 · ${v > 0 ? fmtDuration(v) : '没有收听'}`}
+          >
+            <span
+              className={`hourly-bar${v > 0 ? '' : ' is-empty'}${h === peakHour ? ' is-peak' : ''}`}
+              style={{ height: `${v > 0 ? Math.max(5, Math.round((v / max) * 96)) : 3}px` }}
+            />
+            <i className="hourly-x">{h % 3 === 0 ? h : ''}</i>
+          </div>
+        ))}
+      </div>
+
+      <footer className="panel-foot">
+        <span className="panel-fact">
+          <Activity size={12} strokeWidth={2} />
+          峰值 <b>{hourLabel(peakHour)}</b>
+        </span>
+        <span className="panel-fact">
+          深夜 0–6 点 <b>{nightSeconds > 0 ? fmtDuration(nightSeconds) : '还没有'}</b>
+        </span>
+      </footer>
+    </section>
+  )
+}
+
+/**
+ * 「今日焦点」卡：今天循环最多的一首 + 今日概览数字。
+ *
+ * 没有记录时**不隐藏整张卡**：它和右边的地图同处一行 grid，隐藏会让地图
+ * 挤到左边一栏（宽度直接腰斩）。改为渲染一张占位卡，行结构保持不变。
+ */
+function TodaySpotlight({
+  song,
+  cover,
+  todaySeconds,
+  todayCount,
+  songCount,
+  onPlay,
+}: {
+  song: PlayStatsEntry | null
+  cover?: string
+  todaySeconds: number
+  todayCount: number
+  songCount: number
+  onPlay: (e: PlayStatsEntry) => void
+}) {
+  return (
+    <section className={`stats-spot glass-soft${song ? '' : ' is-empty'}`}>
+      <header className="panel-head">
+        <h2 className="panel-title">
+          <Flame size={14} strokeWidth={2} />
+          今日焦点
+        </h2>
+      </header>
+
+      {song ? (
+        <button type="button" className="spot-main" onClick={() => onPlay(song)} title="点击播放">
+          <CoverThumb cover={cover} name={song.name} className="spot-cover" />
+          <span className="spot-body">
+            <span className="spot-tag">单曲循环</span>
+            <b className="truncate">{song.name}</b>
+            <em className="truncate">{song.artist || '未知歌手'}</em>
+            <i className="spot-meta">
+              {song.plays} 次 · 约 {fmtDuration(song.seconds)}
+            </i>
+          </span>
+        </button>
+      ) : (
+        <p className="spot-empty">今天还没开始听。放一首歌，这里会显示今天循环最多的那一首。</p>
+      )}
+
+      <footer className="spot-foot">
+        <span className="spot-fact">
+          <b>{fmtDuration(todaySeconds)}</b>
+          <em>今日时长</em>
+        </span>
+        <span className="spot-fact">
+          <b>{todayCount}</b>
+          <em>今日播放</em>
+        </span>
+        <span className="spot-fact">
+          <b>{songCount}</b>
+          <em>今日曲目</em>
+        </span>
+      </footer>
+    </section>
   )
 }
 
@@ -113,7 +368,7 @@ function CacheCard() {
   }
 
   return (
-    <div className="cache-card glass-soft">
+    <div className="cache-card cache-card-top glass-soft">
       <div className="cache-card-main">
         <span className="stat-label">
           <HardDrive size={14} strokeWidth={2} /> 本地缓存
@@ -161,28 +416,43 @@ function CacheCard() {
 
 /**
  * 听歌报告：本地记录统计，纯前端无服务器。
- * 汇总「今天 / 累计」的播放次数与收听时长，并列出今日榜、总榜。
+ *
+ * 版面是「两行图表 + 一行焦点/地图 + 三栏榜单」的仪表盘结构：
+ * 旧版是单列纵向堆叠（两个数字卡 → 缓存卡 → 横幅 → 地图 → 两栏榜单），
+ * 在大窗口下每块都很矮、右侧还留白，整页显得空。现在把同量级的信息
+ * 并到同一行的多栏里，既填满宽度，也把「今天 / 趋势 / 作息 / 排行」四种
+ * 视角分层摆开，一屏能读完。
  */
 export default function StatsPage() {
   const { queue, favorites, playlists, loadAndPlay } = usePlayer()
   // 惰性初值直接读一次统计：避免在 effect 体内同步 setState（会触发级联渲染，
   // 也是 react-hooks/set-state-in-effect 报的那条）。effect 只负责起定时器。
-  const [stats, setStats] = useState<StatsSummary>(getStats)
-  // 时段地图与概览一次刷新：两者同源于 localStorage，分开读两次会在同一 tick
-  // 里出现「卡片已更新、地图还是上一版」的错位。
-  const [map, setMap] = useState<ListeningMapData>(getListeningMap)
+  // 三份数据（概览 / 地图 / 派生指标）由 getStatsReport 一次性读完，保证同源同刻。
+  const [report, setReport] = useState<StatsReport>(getStatsReport)
+  const { summary: stats, map, digest } = report
   // 无法播放时的可见反馈（否则点击像坏掉一样毫无动静）
   const [tip, setTip] = useState('')
 
-  const refresh = () => {
-    setStats(getStats())
-    setMap(getListeningMap())
-  }
   useEffect(() => {
     // 播放中每 5 秒刷新一次时长，让「今日已听」随收听实时增长
-    const timer = window.setInterval(refresh, 5000)
+    const timer = window.setInterval(() => setReport(getStatsReport()), 5000)
     return () => window.clearInterval(timer)
   }, [])
+
+  // 老存档没有 cover 字段（后加的），进页时后台串行补一轮。
+  // 补到一条就写回 localStorage，5 秒的定时刷新会自然把新封面带出来；
+  // 末尾再显式刷一次，是为了让最后几条不必等下一个 5 秒。
+  useEffect(() => {
+    let alive = true
+    void backfillCovers().then((n) => {
+      if (alive && n > 0) setReport(getStatsReport())
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const refresh = () => setReport(getStatsReport())
 
   /**
    * 按复合主键找歌：先查队列，再查收藏与歌单（它们保存着完整元数据，含封面/时长）。
@@ -256,66 +526,111 @@ export default function StatsPage() {
             )}
           </header>
 
-          <div className="stats-cards">
-            <div className="stat-card glass-soft">
-              <span className="stat-label">
-                <Flame size={14} strokeWidth={2} /> 今日已听
-              </span>
-              <b className="stat-num">{fmtDuration(stats.todaySeconds)}</b>
-              <em className="stat-sub">累计 {stats.todayPlayCount} 次播放</em>
-            </div>
-            <div className="stat-card glass-soft">
-              <span className="stat-label">
-                <Clock size={14} strokeWidth={2} /> 累计收听
-              </span>
-              <b className="stat-num">{fmtDuration(stats.totalSeconds)}</b>
-              <em className="stat-sub">累计 {stats.totalPlayCount} 次播放</em>
-            </div>
+          {/* 第一行：四个关键数字 */}
+          <div className="stats-kpi">
+            <KpiCard
+              icon={<Flame size={14} strokeWidth={2} />}
+              label="今日已听"
+              value={fmtDuration(stats.todaySeconds)}
+              sub={`${stats.todayPlayCount} 次播放`}
+            />
+            <KpiCard
+              icon={<Clock size={14} strokeWidth={2} />}
+              label="累计收听"
+              value={fmtDuration(stats.totalSeconds)}
+              sub={`共 ${stats.totalPlayCount} 次播放`}
+            />
+            <KpiCard
+              icon={<CalendarDays size={14} strokeWidth={2} />}
+              label="连续收听"
+              value={`${digest.streakDays} 天`}
+              sub={`累计覆盖 ${digest.activeDays} 天`}
+            />
+            <KpiCard
+              icon={<Activity size={14} strokeWidth={2} />}
+              label="日均收听"
+              value={fmtDuration(digest.avgSecondsPerActiveDay)}
+              sub={
+                digest.firstDay
+                  ? `自 ${digest.firstDay.slice(5).replace('-', '/')} 起记录`
+                  : '还没有记录'
+              }
+            />
           </div>
 
+          {/* 缓存横条紧跟 KPI：此前它排在页面最底部（三栏榜单之后），
+              统计页扩到 600+ 行后要滚过所有榜单才看得到，用户以为功能被删了。
+              缓存属于「占用/维护」类信息，和上面 4 个数字同层级，进页面就该看见。 */}
           <CacheCard />
 
-          {stats.todaySong && (
-            <div className="stats-hero glass-soft">
-              <div className="stats-hero-cover">
-                {coverOf(stats.todaySong) ? (
-                  <img src={coverUrl(coverOf(stats.todaySong)!)} alt="" />
-                ) : (
-                  <span className="thumb-empty" />
-                )}
-              </div>
-              <div className="stats-hero-body">
-                <span className="stats-hero-tag">今日单曲循环</span>
-                <b className="truncate">{stats.todaySong.name}</b>
-                <em className="truncate">{stats.todaySong.artist || '未知歌手'}</em>
-                <i className="stats-hero-meta">
-                  {stats.todaySong.plays} 次 · 约 {fmtDuration(stats.todaySong.seconds)}
-                </i>
-              </div>
-            </div>
-          )}
+          {/* 第二行：趋势 + 时段（并排，等高） */}
+          <div className="stats-row stats-row-charts">
+            <TrendChart daily={digest.daily} />
+            <HourlyChart hourly={digest.hourly} peakHour={digest.hourlyPeakHour} />
+          </div>
 
-          <ListeningMap data={map} />
+          {/* 第三行：今日焦点 + 24h×7d 时间地图 */}
+          <div className="stats-row stats-row-focus">
+            <TodaySpotlight
+              song={stats.todaySong}
+              cover={stats.todaySong ? coverOf(stats.todaySong) : undefined}
+              todaySeconds={stats.todaySeconds}
+              todayCount={stats.todayPlayCount}
+              songCount={stats.topToday.length}
+              onPlay={playEntry}
+            />
+            <ListeningMap data={map} />
+          </div>
 
+          {/* 第四行：三栏榜单 */}
           <div className="stats-columns">
             <section className="stats-col">
-              <h2 className="stats-col-title">今日热门</h2>
+              <h2 className="stats-col-title">
+                <Flame size={13} strokeWidth={2} />
+                今日热门
+              </h2>
               {stats.topToday.length === 0 ? (
                 <p className="stats-empty">今天还没怎么听，去放几首吧～</p>
               ) : (
-                stats.topToday.map((e) => (
-                  <StatsRow key={e.key} entry={e} cover={coverOf(e)} onPlay={() => playEntry(e)} />
+                stats.topToday.map((e, i) => (
+                  <StatsRow
+                    key={e.key}
+                    entry={e}
+                    rank={i + 1}
+                    cover={coverOf(e)}
+                    onPlay={() => playEntry(e)}
+                  />
                 ))
               )}
             </section>
             <section className="stats-col">
-              <h2 className="stats-col-title">总榜</h2>
+              <h2 className="stats-col-title">
+                <BarChart3 size={13} strokeWidth={2} />
+                总榜
+              </h2>
               {stats.topAll.length === 0 ? (
                 <p className="stats-empty">还没有收听记录</p>
               ) : (
-                stats.topAll.map((e) => (
-                  <StatsRow key={e.key} entry={e} cover={coverOf(e)} onPlay={() => playEntry(e)} />
+                stats.topAll.map((e, i) => (
+                  <StatsRow
+                    key={e.key}
+                    entry={e}
+                    rank={i + 1}
+                    cover={coverOf(e)}
+                    onPlay={() => playEntry(e)}
+                  />
                 ))
+              )}
+            </section>
+            <section className="stats-col">
+              <h2 className="stats-col-title">
+                <Mic2 size={13} strokeWidth={2} />
+                歌手榜
+              </h2>
+              {digest.artists.length === 0 ? (
+                <p className="stats-empty">还没有歌手数据</p>
+              ) : (
+                digest.artists.map((a, i) => <ArtistRow key={a.name} entry={a} rank={i + 1} />)
               )}
             </section>
           </div>

@@ -36,11 +36,15 @@
 │  │  ├─ player/              transport.ts（musicJson 底层 transport）/ types.ts / 播放相关 hook
 │  │  ├─ useCoverPalette.ts   封面取色 → 注入 --guaq-* CSS 变量
 │  │  ├─ usePulse.ts          实时频谱能量 → --guaq-pulse
+│  │  ├─ useFxSettings.ts     音效偏好（模块级 store + localStorage，命令式驱动 FxChain）
 │  │  └─ useAppearance.ts     歌词主题 + 背景模式偏好
 │  ├─ lib/
 │  │  ├─ musicApi.ts          业务级 API：searchSongs/fetchToplists/fetchSongUrl（非桌面回退 /api/music 直链）
 │  │  ├─ colorEngine.ts       封面取色引擎（离屏 canvas + 聚类 + @property 注册）
 │  │  ├─ lyrics.ts / mediaUrl.ts / playStats.ts / a11y.ts
+│  │  └─ audio/
+│  │     ├─ fxChain.ts        音效链（EQ/重低音/混响/空间，可旁路 + 降级直通）
+│  │     └─ fxPresets.ts      10 段频点表 + 预设参数（纯数据）
 │  ├─ styles/               index.css（视觉系统骨架）、components.css
 │  └─ vendor.d.ts / electron-env.d.ts
 ├─ scripts/                 构建/开发/诊断脚本（见第 3 节命令）
@@ -73,6 +77,12 @@
 4. **日志约定**：主进程中文日志，前缀标签 `[dbg]`/`[resolve]`/`[stream]`/`[cache]`；渲染层用 `console.debug('[dbg] …')`。
    Windows 下控制台需 `chcp 65001` 才不乱码（开发启动器已处理）。
 
+5. **音效链位置固定**：信号方向必须是 `MediaElementSource → fxChain.input … fxChain.output → AnalyserNode → destination`。
+   FxChain 只 `build()` 一次、节点跨歌曲复用（旋转相位与参数不被切歌打断），换歌只断 `output` 到旧 analyser 的连线。
+   build 内部先接好 `inGate→outGate` 干声兜底再搭中间链路，**任何失败都降级为直通且必须有声音**；
+   `isBuilt` 只表示能接线，判断「效果是否真的可用」要看 `healthy`（降级态为 false）。
+   改动接线后必须跑 `npm run fx:verify`——接错线不会抛异常，只会「听起来没差别」。
+
 ---
 
 ## 2. 入口文件速查
@@ -91,6 +101,10 @@
 | 自定义协议/代理 | `electron/mediaProtocol.ts` |
 | 构建配置 | `vite.config.ts`、`scripts/build-electron.mjs` |
 | 诊断入口 | `scripts/diagnose-playback.mjs`（开发）→ `diagnose-standalone.mjs`（核心） |
+| 音效链引擎 | `src/lib/audio/fxChain.ts`（建图/setter/旁路/降级）+ `fxPresets.ts`（频点与预设数据） |
+| 音效设置 store | `src/hooks/useFxSettings.ts`（模块级 + localStorage，setter 命令式驱动 FxChain） |
+| 音效菜单 UI | `src/components/FxMenu.tsx`（入口在 `NowPlaying` 的 `.np-controls`，AppearanceMenu 右侧） |
+| 音效链验证 | `scripts/fx-verify.mjs` → `npm run fx:verify` |
 
 ---
 
@@ -130,6 +144,11 @@ npm run dist:dir        # 免安装目录版
 npm run diagnose                          # 默认 3 轮，测试「屋顶 周杰伦」
 npm run diagnose -- --rounds 5            # 自定义轮数
 npm run diagnose -- --song "晴天|周杰伦|269"   # 自定义测试歌
+
+# 音效链离线验证（约 5 秒）：用本机 Chrome/Edge headless 的 OfflineAudioContext
+# 渲染已知信号，量化 EQ 频响 / 重低音 / 混响尾音 / limiter 峰值 / 空间通路。
+# 改动 fxChain 或 fxPresets 后必跑——Web Audio 接错线不会抛异常，只会「听起来没差」。
+npm run fx:verify
 ```
 
 > 各命令的 npm script 定义在 `package.json`，改动脚本语义前先读对应 `scripts/*.mjs`。
@@ -239,4 +258,6 @@ npm run diagnose -- --song "晴天|周杰伦|269"   # 自定义测试歌
 - 渲染层：`npm run dev` 后浏览器开 `http://localhost:5180`，DevTools 看 `[dbg]` 日志。
 - 桌面端：`npm run dev:desktop`，主进程日志在启动终端（[dbg]/[resolve]/[stream]）。
 - 播放链路：先 `npm run diagnose`，按 `via`/reason 定位是上游、回退还是体检问题。
+- 音效链：`npm run fx:verify` 出量化结论（EQ 频响/尾音/峰值）；「开了音效没变化」先看它，
+  再确认 `FxMenu` 里是不是显示了「音效还没接入音频图」（说明音频图没建成，多在 Web 预览下）。
 - 类型/Lint 卡点：`npm run check` + `npm run lint` 是 CI 级门槛，提交前必过。

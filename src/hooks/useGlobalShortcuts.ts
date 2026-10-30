@@ -17,6 +17,8 @@ interface Options {
   seek: (t: number) => void
   setVolume: (v: number) => void
   toggleFavorite: (s: Song) => void
+  /** 进入 / 退出粒子空间（P 键） */
+  onToggleParticle: () => void
 }
 
 /**
@@ -41,6 +43,7 @@ export function useGlobalShortcuts({
   seek,
   setVolume,
   toggleFavorite,
+  onToggleParticle,
 }: Options) {
   const hotRef = useRef({ total, volume, currentSong })
   // 每次渲染后把最新值写入 ref，供下方稳定的全局 keydown 监听读取（ref 不能在渲染期写入）
@@ -60,11 +63,15 @@ export function useGlobalShortcuts({
       // 否则在音量滑杆上按 ←/→ 会同时误触发进度条 seek。
       // BUTTON 一并让位：按钮聚焦后按空格/回车会「激活」它，若全局快捷键同时抢空格，
       // 会出现「点过一次播放键后，再按空格既切歌又触发按钮」的双触发。
+      // BUTTON 让位是为了避免空格/回车双触发（按钮聚焦后按空格会「激活」它）。
+      // 但字母键不会激活按钮，所以 P 要放行 —— 否则用户点过播放键、焦点还在按钮上时
+      // 按 P 会失效。这是唯一对 BUTTON 例外的键。
+      const isLetterP = e.key === 'p' || e.key === 'P'
       if (
         el &&
         (el.tagName === 'INPUT' ||
           el.tagName === 'TEXTAREA' ||
-          el.tagName === 'BUTTON' ||
+          (el.tagName === 'BUTTON' && !isLetterP) ||
           el.isContentEditable ||
           el.getAttribute('role') === 'slider')
       )
@@ -116,11 +123,16 @@ export function useGlobalShortcuts({
           if (combo) return
           window.guaq?.lyricToggle()
           break
+        case 'p':
+        case 'P':
+          if (combo) return
+          onToggleParticle()
+          break
         default:
           return
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [toggle, next, prev, seek, setVolume, toggleFavorite])
+  }, [toggle, next, prev, seek, setVolume, toggleFavorite, onToggleParticle])
 }

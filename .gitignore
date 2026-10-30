@@ -21,3 +21,8 @@ tsconfig.tsbuildinfo
 # 临时诊断探针产物（.probe-*/ 目录与 _*.mjs 一次性脚本），不参与构建与提交
 .probe-*/
 _*.mjs
+# AI 助手的项目记忆（本地工作产物，不进版本库）
+.workbuddy/memory/
+
+# 实施自检截图（本地验证用；仓库惯例是不收图，结论以文字记录在 docs/*.md）
+docs/*.png

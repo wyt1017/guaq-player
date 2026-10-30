@@ -1116,6 +1116,31 @@ input {
   background: linear-gradient(140deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02));
 }
 
+/* 无封面兜底：哈希色渐变 + 歌名首字。
+   背景（两个色标）由 CoverThumb 内联给，保证同一首歌在任何地方都是同一个色相；
+   这里只管排版与文字可读性。 */
+.thumb-fallback {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 1;
+  /* 亮/暗两种底色上都要能看清，故用近白 + 轻微投影而不是纯白 */
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.42);
+  user-select: none;
+}
+
+/* 字号跟着容器走：38px 缩略图用小字，82px 焦点封面用大字 */
+.row-thumb .thumb-fallback {
+  font-size: 14px;
+}
+.spot-cover .thumb-fallback {
+  font-size: 28px;
+}
+
 .truncate {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1157,7 +1182,15 @@ input {
 .page {
   position: relative;
   z-index: 1;
-  height: 100dvh;
+  /* flex:1 + min-width:0 缺一不可：.app-main 是 flex 行容器，`.page` 作为
+     它的子项默认 flex:0 1 auto —— 宽度会退化成「内容的最大内容宽」，
+     实测 1414px 的窗口里只占 1009px，右侧一大片空白（统计页「只占一半」的根因）。
+     其余页面（.search-page / .ranking-page）本来就是这么写的，只有 .page 漏了。 */
+  flex: 1;
+  min-width: 0;
+  /* 用 100% 而不是 100dvh：.app-main 已经是「视口高 - 标题栏」，
+     再取 100dvh 会让整页比容器高出一个标题栏，底部被 .app 的 overflow 裁掉。 */
+  height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;

@@ -4,6 +4,8 @@
 // 本模块持有 AudioContext 及其节点（引擎只持有 <audio> 元素，通过参数传入 attachAnalyser）。
 // 与 store 的唯一耦合是「是否在播放」这一门控——读 playerState.playing，避免把 React 带进来。
 import { playerState } from './state'
+import { fxChain } from '../../lib/audio/fxChain'
+import { syncFxToEngine } from '../useFxSettings'
 
 let analyser: AnalyserNode | null = null
 let audioCtx: AudioContext | null = null
@@ -13,6 +15,27 @@ let freqData: Uint8Array | null = null
 let srcNode: MediaElementAudioSourceNode | null = null
 // 频谱基准（慢速跟随响度，用于对比拉伸）
 let _spectrumRef = 1
+
+// ── 粒子空间专用的「细节分析节点」 ──
+//
+// 为什么不在主节点上改 fftSize：主节点是 fftSize=128（64 bins），在 48kHz 下每 bin 约 375Hz，
+// 低频只有 0–2 个 bin，无法可靠区分 kick / bass。若直接把主节点改成 1024，
+// readEnergy 取前 32 个 bin 的含义会从「0–12kHz」变成「0–1.5kHz」，
+// readSpectrumBars 的视觉性格也会跟着变 —— 那是对现有频谱的回归。
+// 所以并联一个独立节点，只给粒子空间用，主节点一个参数都不动。
+let detail: AnalyserNode | null = null
+let detailFreq: Uint8Array | null = null
+let detailTime: Uint8Array | null = null
+// 0 增益 sink：AnalyserNode 只有处在「通向 destination」的图上才会被处理；
+// 直接 det.connect(destination) 会和主节点重复出声（+6dB），用 0 增益挂进去既被处理又不出声。
+let silentSink: GainNode | null = null
+
+// onset（起音）检测状态：spectral flux 的 EMA 均值/方差 + attack/release 包络
+let prevSpec: Float32Array | null = null
+let fluxMean = 0
+let fluxVar = 0
+let onsetEnv = 0
+let lastFrameAt = 0
 
 // 已接入过 Analyser 的 audio 元素（createMediaElementSource 重复调用会抛错）
 const analysed = new WeakSet<HTMLAudioElement>()
@@ -73,13 +96,77 @@ export async function attachAnalyser(
     an.minDecibels = -85
     an.maxDecibels = -12
     an.connect(audioCtx.destination)
-    // 取 source 后立刻接入 analyser：这两步之间没有其它可抛错的操作
+
+    // 细节节点单独建、单独兜底：任何一步失败都只影响粒子空间，
+    // 绝不能拖垮主频谱与声音（宁可粒子视图退化成时间驱动，也不能没声音）。
+    let det: AnalyserNode | null = null
+    let sink: GainNode | null = null
+    try {
+      det = audioCtx.createAnalyser()
+      det.fftSize = 1024
+      // 0.35 而不是 0.55：0.55 对起音（onset）太钝，鼓点会「糊」过去，
+      // 表现为「起音推亮度/点尺寸」的脉冲软绵绵、跟不上拍。主节点的 0.82 不受影响。
+      det.smoothingTimeConstant = 0.35
+      det.minDecibels = -85
+      det.maxDecibels = -12
+      // 0 增益 sink 把 det 挂进「通向 destination」的图里，既被处理又不出声
+      sink = audioCtx.createGain()
+      sink.gain.value = 0
+      det.connect(sink)
+      sink.connect(audioCtx.destination)
+    } catch (err) {
+      console.warn('[dbg] 粒子音频节点创建失败，退化为时间驱动:', err)
+      try {
+        det?.disconnect()
+        sink?.disconnect()
+      } catch {
+        /* ignore */
+      }
+      det = null
+      sink = null
+    }
+
+    // 构建持久效果链（若内部 build 失败会自动降级为干声直通，不影响下面接线与出声）。
+    // 放在 createMediaElementSource 之前：fx 同样属于「先搭好、最后才接管元素」安全区
+    // 的一部分；build 幂等，跨歌曲只真正构建一次，节点与旋转相位得以连续。
+    fxChain.build(audioCtx)
+
+    // 取 source 后先送入效果链，再由链的输出接到主 analyser（an 必然存在）。
+    // 粒子细节节点 det 的连接放到下方 det 块里（det 可能创建失败）。
     const src = audioCtx.createMediaElementSource(a)
-    src.connect(an)
+    src.connect(fxChain.input)
+    fxChain.output.connect(an)
     srcNode = src
     analyser = an
     freqData = new Uint8Array(an.frequencyBinCount)
     analysed.add(a)
+    // 把存档里的总开关/参数同步进节点（链首次 build 或跨歌曲复用都需要），确保首歌即生效
+    syncFxToEngine()
+
+    // 主链路已接通。这里失败只丢粒子音频特征，绝不回滚、绝不关闭 AudioContext
+    if (det) {
+      try {
+        // 粒子细节节点从效果链输出取信号（处理后声音），不再直连 src，避免重复 +6dB
+        fxChain.output.connect(det)
+        detail = det
+        silentSink = sink
+        detailFreq = new Uint8Array(det.frequencyBinCount)
+        detailTime = new Uint8Array(det.fftSize)
+        resetOnsetState()
+      } catch (err) {
+        console.warn('[dbg] 粒子音频节点接入失败，退化为时间驱动:', err)
+        try {
+          det.disconnect()
+          sink?.disconnect()
+        } catch {
+          /* ignore */
+        }
+        detail = null
+        silentSink = null
+        detailFreq = null
+        detailTime = null
+      }
+    }
     console.debug('[dbg] 频谱接入成功 analyser+destination 已连')
   } catch (err) {
     console.warn('[dbg] 频谱接线异常:', err)
@@ -104,12 +191,33 @@ export function releaseAnalyser(): void {
   try {
     srcNode?.disconnect()
     analyser?.disconnect()
+    // 细节节点与它的 0 增益 sink 也要断：不断开的话，每换一首歌就会在同一个
+    // AudioContext 上多留一份「永久通向 destination」的节点，长会话下持续累积。
+    detail?.disconnect()
+    silentSink?.disconnect()
+    // 断开持久效果链到本曲 analyser 的输出：outGate.disconnect() 只断其到 an/det 的
+    // 输出，fx 内部链路保持；否则 outGate 会跨歌曲累积对每个旧 analyser 的连接引用。
+    if (fxChain.isBuilt) fxChain.output.disconnect()
   } catch {
     /* 节点已断开等场景忽略 */
   }
   srcNode = null
   analyser = null
   freqData = null
+  detail = null
+  detailFreq = null
+  detailTime = null
+  silentSink = null
+  resetOnsetState()
+}
+
+/** 重置起音检测的内部状态（换歌 / 重新建图时调用） */
+function resetOnsetState(): void {
+  prevSpec = null
+  fluxMean = 0
+  fluxVar = 0
+  onsetEnv = 0
+  lastFrameAt = 0
 }
 
 /**
@@ -176,4 +284,109 @@ export function readSpectrumBars(count: number): number[] {
     out[b] = Math.min(1, Math.max(0, out[b] / _spectrumRef))
   }
   return out
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// 粒子空间的音频特征（M2）
+// ────────────────────────────────────────────────────────────────────────────
+
+/** 一帧音频特征，全部 0–1 */
+export interface AudioFrame {
+  /** 低频 0–1（kick / bass） */
+  low: number
+  /** 中频 0–1 */
+  mid: number
+  /** 高频 0–1 */
+  high: number
+  /** 均方根响度 0–1 */
+  rms: number
+  /** 起音强度 0–1（spectral flux 的 z-score，过 attack/release 包络） */
+  onset: number
+}
+
+/** 分频边界（Hz）。1024 FFT 在 48kHz 下 bin 宽约 46.9Hz */
+const BAND_LOW_HZ = 250
+const BAND_MID_HZ = 2000
+const BAND_HIGH_HZ = 8000
+
+function meanBand(data: Uint8Array, from: number, to: number): number {
+  if (to <= from) return 0
+  let sum = 0
+  for (let i = from; i < to; i++) sum += data[i]
+  // /255 归一到 0–1，再 pow(·,1.3) 轻微抬中低段：字节频谱天然偏低频，
+  // 不抬的话 low/mid/high 三条曲线永远贴在 0.1 以下，视觉上「没有反应」
+  return Math.pow(sum / (to - from) / 255, 1.3)
+}
+
+/**
+ * 读取一帧音频特征。未接入 / 暂停 / 出错时返回 null，调用方据此退化为时间驱动。
+ *
+ * **每帧只调一次**（在 rAF 里），两次 getByte*Data 在 60fps 下开销远小于 1ms。
+ * 注意这里读的是**并联的 1024 FFT 细节节点**，主分析节点（128 FFT）的参数与行为完全没动，
+ * Spectrum / usePulse 不受任何影响。
+ */
+export function readAudioFrame(now: number = performance.now()): AudioFrame | null {
+  if (!detail || !detailFreq || !detailTime) return null
+  if (!playerState.playing) {
+    // 暂停时不要继续读旧频谱，否则画面会「卡在最后一帧的鼓点」。
+    // 只清 prevSpec（下次第一帧不算 flux），保留 EMA 均值/方差，恢复播放后不会假起音。
+    prevSpec = null
+    onsetEnv = 0
+    return null
+  }
+  try {
+    detail.getByteFrequencyData(detailFreq as Uint8Array<ArrayBuffer>)
+    detail.getByteTimeDomainData(detailTime as Uint8Array<ArrayBuffer>)
+  } catch {
+    return null
+  }
+
+  const bins = detailFreq.length
+  const binHz = (audioCtx?.sampleRate ?? 48000) / detail.fftSize
+  const iLow = Math.max(1, Math.round(BAND_LOW_HZ / binHz))
+  const iMid = Math.max(iLow + 1, Math.round(BAND_MID_HZ / binHz))
+  const iHigh = Math.min(bins, Math.round(BAND_HIGH_HZ / binHz))
+
+  const low = meanBand(detailFreq, 1, iLow)
+  const mid = meanBand(detailFreq, iLow, iMid)
+  const high = meanBand(detailFreq, iMid, iHigh)
+
+  // RMS：时域字节以 128 为零点，×2.2 把常见流行乐的响度拉到 0.5 上下
+  let sq = 0
+  for (let i = 0; i < detailTime.length; i++) {
+    const v = (detailTime[i] - 128) / 128
+    sq += v * v
+  }
+  const rms = Math.min(1, Math.sqrt(sq / detailTime.length) * 2.2)
+
+  // 起音：对 1..iHigh 做 spectral flux（只累加正向差），再对 flux 序列做
+  // EMA 均值/方差的 z-score —— 这样「一直很响」的段落不会被误判成起音，
+  // 只有「相对当前平均水平的突然抬升」才算。
+  const dt = lastFrameAt ? Math.min(0.1, Math.max(0.001, (now - lastFrameAt) / 1000)) : 0.016
+  lastFrameAt = now
+
+  let target = 0
+  if (prevSpec && prevSpec.length === bins) {
+    let flux = 0
+    for (let i = 1; i < iHigh; i++) {
+      const d = detailFreq[i] - prevSpec[i]
+      if (d > 0) flux += d
+    }
+    flux /= Math.max(1, iHigh - 1)
+    const std = Math.sqrt(fluxVar)
+    const z = (flux - fluxMean) / (std + 1e-4)
+    target = Math.max(0, Math.min(1, z / 3))
+    fluxMean += (flux - fluxMean) * 0.06
+    const dev = flux - fluxMean
+    fluxVar += (dev * dev - fluxVar) * 0.06
+  }
+  if (!prevSpec || prevSpec.length !== bins) prevSpec = new Float32Array(bins)
+  for (let i = 0; i < bins; i++) prevSpec[i] = detailFreq[i]
+
+  // attack 快 / release 慢：鼓点要「打得出来」，又不能一帧就消失
+  const attack = 1 - Math.exp(-dt * 30)
+  const release = 1 - Math.exp(-dt * 6)
+  onsetEnv += (target - onsetEnv) * (target > onsetEnv ? attack : release)
+
+  return { low, mid, high, rms, onset: Math.min(1, onsetEnv) }
 }

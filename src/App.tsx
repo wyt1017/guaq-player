@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { usePlayer } from './hooks/usePlayer'
 import { useCoverPalette } from './hooks/useCoverPalette'
 import { useGlobalShortcuts } from './hooks/useGlobalShortcuts'
@@ -16,6 +16,7 @@ import RankingPage from './components/RankingPage'
 import Sidebar from './components/Sidebar'
 import LikesPage from './components/LikesPage'
 import StatsPage from './components/StatsPage'
+import ParticleSpace from './components/ParticleSpace'
 
 const LS_VIEW = 'guaq.view'
 
@@ -62,7 +63,9 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(LS_VIEW, view)
+      // 'particle' 是临时模式，不跨启动恢复 —— 直接存 'now'，
+      // 否则上次在粒子空间退出应用，下次启动会在无歌状态直接进去
+      localStorage.setItem(LS_VIEW, view === 'particle' ? 'now' : view)
     } catch {
       /* ignore */
     }
@@ -81,6 +84,12 @@ export default function App() {
   const total = duration || currentSong?.duration || 0
 
   // ── 快捷键：输入框聚焦时全部让位，避免打字触发切歌（实现见 useGlobalShortcuts） ──
+  // 用 useCallback 包一层（依赖空数组）：否则每次播放状态变化都会让
+  // useGlobalShortcuts 重挂 keydown 监听
+  const toggleParticle = useCallback(() => {
+    setView((v) => (v === 'particle' ? 'now' : 'particle'))
+  }, [])
+
   useGlobalShortcuts({
     total,
     volume,
@@ -91,6 +100,7 @@ export default function App() {
     seek,
     setVolume,
     toggleFavorite,
+    onToggleParticle: toggleParticle,
   })
 
   // ── Media Session：把封面/歌名/上一曲/下一曲交给系统媒体控制（实现见 useMediaSession） ──
@@ -108,12 +118,15 @@ export default function App() {
             不再让整棵树卸载成白屏。TitleBar / 背景 / 歌词桥留在外层，
             保证出错时导航仍可用（用户能切走或重载）。 */}
         <ErrorBoundary>
+          {/* 粒子空间是「正在播放」的子模式：只在 .app-main 内铺满，不覆盖 TitleBar */}
+          {view === 'particle' && <ParticleSpace onExit={() => setView('now')} />}
           {view === 'now' && (
             <NowPlaying
               lyricTheme={appearance.lyricTheme}
               bgMode={appearance.bgMode}
               onLyricTheme={setLyricTheme}
               onBgMode={setBgMode}
+              onOpenParticle={() => setView('particle')}
             />
           )}
           {view === 'search' && <SearchPage />}

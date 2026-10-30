@@ -8,6 +8,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  Sparkles,
   Volume1,
   Volume2,
   VolumeX,
@@ -21,6 +22,7 @@ import { activeLyricIndex } from '../lib/lyrics'
 import LyricLines from './LyricLines'
 import LyricPrefsMenu from './LyricPrefsMenu'
 import AppearanceMenu from './AppearanceMenu'
+import FxMenu from './FxMenu'
 import type { BgMode, LyricTheme } from '../hooks/useAppearance'
 import Scrubber from './Scrubber'
 import Spectrum from './Spectrum'
@@ -44,10 +46,18 @@ interface Props {
   bgMode: BgMode
   onLyricTheme: (v: LyricTheme) => void
   onBgMode: (v: BgMode) => void
+  /** 进入粒子空间（沉浸式点云视图） */
+  onOpenParticle: () => void
 }
 
 /** 播放页：唱片 + 元信息 + 频谱 + 歌词 + 控制台，全部接usePlayer 真实状态 */
-export default function NowPlaying({ lyricTheme, bgMode, onLyricTheme, onBgMode }: Props) {
+export default function NowPlaying({
+  lyricTheme,
+  bgMode,
+  onLyricTheme,
+  onBgMode,
+  onOpenParticle,
+}: Props) {
   const {
     currentSong,
     playing,
@@ -117,6 +127,16 @@ export default function NowPlaying({ lyricTheme, bgMode, onLyricTheme, onBgMode 
               <span className="chip">GUAQ 原声</span>
               <span className="chip on">{MODE_TEXT[mode]}</span>
               {loading && <span className="chip">取源中…</span>}
+              {/* 粒子空间入口：播放页唯一可见的变化，其余 UI 不动 */}
+              <button
+                type="button"
+                className="chip chip-action"
+                title="粒子空间（P）"
+                onClick={onOpenParticle}
+              >
+                <Sparkles size={13} strokeWidth={2} />
+                粒子空间
+              </button>
             </div>
           </div>
         </div>
@@ -193,6 +213,8 @@ export default function NowPlaying({ lyricTheme, bgMode, onLyricTheme, onBgMode 
                 onLyricTheme={onLyricTheme}
                 onBgMode={onBgMode}
               />
+              {/* 音效引擎：EQ/重低音/混响/空间音频（音频图未接入时按钮自动禁用） */}
+              <FxMenu />
             </div>
 
             <div className="np-transport">

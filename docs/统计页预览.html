@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>统计页静态复刻</title>
+<link rel="stylesheet" href="file:///D:/AI use/ai project/TRAE SOLO CN/播放器/src/styles/index.css">
+<link rel="stylesheet" href="file:///D:/AI use/ai project/TRAE SOLO CN/播放器/src/styles/components.css">
+<style>
+  /* 模拟 GuaqBackground 的深色渐变底，否则玻璃层没有可模糊的内容 */
+  html, body { margin: 0; height: 100%; }
+  body {
+    background:
+      radial-gradient(900px 520px at 18% 6%, rgba(124,125,255,.30), transparent 60%),
+      radial-gradient(760px 460px at 88% 92%, rgba(155,231,255,.20), transparent 62%),
+      linear-gradient(160deg, #0b0b14, #05050a 60%, #0a0a12);
+    font-family: 'Guaq Sans', 'Segoe UI', system-ui, sans-serif;
+    color: var(--text-hi);
+  }
+  .fake-titlebar {
+    height: 44px; display: flex; align-items: center; gap: 10px;
+    padding: 0 22px; font-size: 13px; color: var(--text-low);
+    border-bottom: 1px solid rgba(255,255,255,.05);
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="fake-titlebar">GUAQ · 听歌统计预览</div>
+  <main class="app-main">
+    <section class="page stats-page">
+      <div class="scroller">
+        <div class="page-pad stats-pad">
+
+          <header class="stats-head">
+            <div class="stats-head-row">
+              <h1 class="stats-head-title">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><rect x="7" y="10" width="3" height="8"/><rect x="12" y="6" width="3" height="12"/><rect x="17" y="13" width="3" height="5"/></svg>
+                听歌统计
+              </h1>
+              <button class="icon-btn ghost stats-refresh" style="width:30px;height:30px;border:0;background:none;color:var(--text-mid)">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>
+              </button>
+            </div>
+            <p class="stats-head-sub">本地记录，仅存于本机 · 不上传<em class="stats-head-tip">（数据实时记录，本页每 5 秒自动刷新，也可点右上角刷新）</em></p>
+          </header>
+
+          <div class="stats-kpi">
+            <div class="stat-card glass-soft"><span class="stat-label">今日已听</span><b class="stat-num">1 小时 15 分钟</b><em class="stat-sub">18 次播放</em></div>
+            <div class="stat-card glass-soft"><span class="stat-label">累计收听</span><b class="stat-num">35 小时 40 分钟</b><em class="stat-sub">共 842 次播放</em></div>
+            <div class="stat-card glass-soft"><span class="stat-label">连续收听</span><b class="stat-num">9 天</b><em class="stat-sub">累计覆盖 23 天</em></div>
+            <div class="stat-card glass-soft"><span class="stat-label">日均收听</span><b class="stat-num">1 小时 33 分钟</b><em class="stat-sub">自 10/07 起记录</em></div>
+          </div>
+
+          <div class="stats-row stats-row-charts">
+            <section class="stats-panel glass-soft">
+              <header class="panel-head">
+                <h2 class="panel-title">最近 14 天</h2>
+                <p class="panel-sub">合计 9 小时 57 分钟，平均每天 42 分钟</p>
+              </header>
+              <div class="trend">
+                <div class="trend-col">
+                  <span class="trend-bar is-empty" style="height:3px"></span>
+                  <i class="trend-x">10/17</i>
+                </div><div class="trend-col">
+                  <span class="trend-bar" style="height:22px"></span>
+                  <i class="trend-x">10/18</i>
+                </div><div class="trend-col">
+                  <span class="trend-bar" style="height:66px"></span>
+                  <i class="trend-x">10/19</i>
+                </div><div class="trend-col">
+                  <span class="trend-bar" style="height:44px"></span>
+                  <i class="trend-x">10/20</i>
+                </div><div class="trend-col">
+                  <span class="trend-bar is-empty" style="height:3px"></span>
+                  <i class="trend-x">10/21</i>
+                </div><div class="trend-col">
+                  <span class="trend-bar" style="height:94px"></span>
+                  <i class="trend-x">10/22</i>
+                </div><div class="trend-col">
+                  <span class="trend-bar" style="height:61px"></span>
+                  <i class="trend-x">10/23</i>
+                </div><div class="trend-col">
+                  <span class="trend-bar is-empty" style="height:3px"></span>
+                  <i class="trend-x">10/24</i>
+                </div><div class="trend-col">
+                  <span class="trend-bar" style="height:17px"></span>
+                  <i class="trend-x">10/25</i>
+                </div><div class="trend-col">
+                  <span class="trend-bar" style="height:77px"></span>
+                  <i class="trend-x">10/26</i>
+                </div><div class="trend-col">
+                  <span class="trend-bar" style="height:50px"></span>
+                  <i class="trend-x">10/27</i>
+                </div><div class="trend-col">
+                  <span class="trend-bar" style="height:112px"></span>
+                  <i class="trend-x">10/28</i>
+                </div><div class="trend-col">
+                  <span class="trend-bar" style="height:33px"></span>
+                  <i class="trend-x">10/29</i>
+                </div><div class="trend-col">
+                  <span class="trend-bar is-today" style="height:83px"></span>
+                  <i class="trend-x is-today">10/30</i>
+                </div>
+              </div>
+              <footer class="panel-foot"><span class="panel-fact">最高单日 <b>10/28</b> · 1 小时 41 分钟</span></footer>
+            </section>
+
+            <section class="stats-panel glass-soft">
+              <header class="panel-head">
+                <h2 class="panel-title">一天中的收听时段</h2>
+                <p class="panel-sub">最常在 22 点收听 · 深夜占 0%</p>
+              </header>
+              <div class="hourly">
+                <div class="hourly-col">
+                  <span class="hourly-bar is-empty" style="height:3px"></span>
+                  <i class="hourly-x">0</i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar is-empty" style="height:3px"></span>
+                  <i class="hourly-x"></i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar is-empty" style="height:3px"></span>
+                  <i class="hourly-x"></i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar is-empty" style="height:3px"></span>
+                  <i class="hourly-x">3</i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar is-empty" style="height:3px"></span>
+                  <i class="hourly-x"></i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar is-empty" style="height:3px"></span>
+                  <i class="hourly-x"></i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar is-empty" style="height:3px"></span>
+                  <i class="hourly-x">6</i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar" style="height:7px"></span>
+                  <i class="hourly-x"></i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar" style="height:29px"></span>
+                  <i class="hourly-x"></i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar" style="height:19px"></span>
+                  <i class="hourly-x">9</i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar" style="height:13px"></span>
+                  <i class="hourly-x"></i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar" style="height:10px"></span>
+                  <i class="hourly-x"></i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar" style="height:31px"></span>
+                  <i class="hourly-x">12</i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar" style="height:44px"></span>
+                  <i class="hourly-x"></i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar" style="height:37px"></span>
+                  <i class="hourly-x"></i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar" style="height:19px"></span>
+                  <i class="hourly-x">15</i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar" style="height:25px"></span>
+                  <i class="hourly-x"></i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar" style="height:50px"></span>
+                  <i class="hourly-x"></i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar" style="height:65px"></span>
+                  <i class="hourly-x">18</i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar" style="height:58px"></span>
+                  <i class="hourly-x"></i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar" style="height:40px"></span>
+                  <i class="hourly-x"></i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar" style="height:23px"></span>
+                  <i class="hourly-x">21</i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar is-peak" style="height:96px"></span>
+                  <i class="hourly-x"></i>
+                </div><div class="hourly-col">
+                  <span class="hourly-bar" style="height:46px"></span>
+                  <i class="hourly-x"></i>
+                </div>
+              </div>
+              <footer class="panel-foot"><span class="panel-fact">峰值 <b>22 点</b></span><span class="panel-fact">深夜 0–6 点 <b>0 秒</b></span></footer>
+            </section>
+          </div>
+
+          <div class="stats-row stats-row-focus">
+            <section class="stats-spot glass-soft">
+              <header class="panel-head"><h2 class="panel-title">今日焦点</h2></header>
+              <button class="spot-main">
+                <span class="spot-cover"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(0%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(60%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+                <span class="spot-body">
+                  <span class="spot-tag">单曲循环</span>
+                  <b class="truncate">晴天</b>
+                  <em class="truncate">周杰伦</em>
+                  <i class="spot-meta">6 次 · 约 27 分钟</i>
+                </span>
+              </button>
+              <footer class="spot-foot">
+                <span class="spot-fact"><b>1 小时 15 分钟</b><em>今日时长</em></span>
+                <span class="spot-fact"><b>18</b><em>今日播放</em></span>
+                <span class="spot-fact"><b>6</b><em>今日曲目</em></span>
+              </footer>
+            </section>
+
+            <section class="lmap glass-soft">
+              <header class="lmap-head">
+                <h2 class="lmap-title">收听时间地图</h2>
+                <p class="lmap-sub">横轴为一天的 0–23 点，纵轴为周一到周日；格子越亮，该时段累计听得越久</p>
+              </header>
+              <div class="lmap-chart">
+                <div class="lmap-grid">
+                  <span class="lmap-corner"></span>
+                  <span class="lmap-hlabel">0</span><span class="lmap-hlabel"></span><span class="lmap-hlabel"></span><span class="lmap-hlabel">3</span><span class="lmap-hlabel"></span><span class="lmap-hlabel"></span><span class="lmap-hlabel">6</span><span class="lmap-hlabel"></span><span class="lmap-hlabel"></span><span class="lmap-hlabel">9</span><span class="lmap-hlabel"></span><span class="lmap-hlabel"></span><span class="lmap-hlabel">12</span><span class="lmap-hlabel"></span><span class="lmap-hlabel"></span><span class="lmap-hlabel">15</span><span class="lmap-hlabel"></span><span class="lmap-hlabel"></span><span class="lmap-hlabel">18</span><span class="lmap-hlabel"></span><span class="lmap-hlabel"></span><span class="lmap-hlabel">21</span><span class="lmap-hlabel"></span><span class="lmap-hlabel"></span>
+                  <span class="lmap-wlabel">周一</span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 67%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 67%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-wlabel">周二</span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 67%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 100%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 67%, rgba(255,255,255,.035))"></span><span class="lmap-wlabel">周三</span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 67%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 83.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 67%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-wlabel">周四</span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 67%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 67%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 100%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-wlabel">周五</span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 83.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-wlabel">周六</span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 67%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 83.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 83.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 67%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-wlabel">周日</span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:rgba(255,255,255,.035)"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 67%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 67%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 100%, rgba(255,255,255,.035))"></span><span class="lmap-cell" style="background:color-mix(in srgb, var(--guaq-accent) 67%, rgba(255,255,255,.035))"></span>
+                </div>
+              </div>
+              <div class="lmap-foot">
+                <div class="lmap-stats">
+                  <span class="lmap-stat">峰值 <b>周六 22:00</b> · 1 小时 12 分钟</span>
+                  <span class="lmap-stat">深夜 0–6 点 <b>0 秒</b></span>
+                  <span class="lmap-stat">覆盖 <b>23</b> 天</span>
+                </div>
+                <span class="lmap-legend">少<i class="lmap-swatch" style="background:color-mix(in srgb, var(--guaq-accent) 34%, rgba(255,255,255,.035))"></i><i class="lmap-swatch" style="background:color-mix(in srgb, var(--guaq-accent) 50.5%, rgba(255,255,255,.035))"></i><i class="lmap-swatch" style="background:color-mix(in srgb, var(--guaq-accent) 67%, rgba(255,255,255,.035))"></i><i class="lmap-swatch" style="background:color-mix(in srgb, var(--guaq-accent) 83.5%, rgba(255,255,255,.035))"></i><i class="lmap-swatch" style="background:color-mix(in srgb, var(--guaq-accent) 100%, rgba(255,255,255,.035))"></i>多</span>
+              </div>
+            </section>
+          </div>
+
+          <div class="stats-columns">
+            <section class="stats-col">
+              <h2 class="stats-col-title">今日热门</h2>
+              
+  <div class="row">
+    <span class="stats-rank">1</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(0%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(60%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">晴天</b><em class="truncate">周杰伦</em></span>
+    <span class="stat-value"><b>6 次</b><em>27 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">2</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(47%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(107%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">起风了</b><em class="truncate">买辣椒也用券</em></span>
+    <span class="stat-value"><b>4 次</b><em>16 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">3</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(94%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(154%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">富士山下</b><em class="truncate">陈奕迅</em></span>
+    <span class="stat-value"><b>3 次</b><em>21 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">4</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(141%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(201%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">夜曲</b><em class="truncate">周杰伦</em></span>
+    <span class="stat-value"><b>2 次</b><em>10 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">5</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(188%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(248%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">Lemon</b><em class="truncate">米津玄師</em></span>
+    <span class="stat-value"><b>2 次</b><em>8 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">6</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(235%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(295%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">海底</b><em class="truncate">一支榴莲</em></span>
+    <span class="stat-value"><b>1 次</b><em>4 分钟</em></span>
+  </div>
+            </section>
+            <section class="stats-col">
+              <h2 class="stats-col-title">总榜</h2>
+              
+  <div class="row">
+    <span class="stats-rank">1</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(0%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(60%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">晴天</b><em class="truncate">周杰伦</em></span>
+    <span class="stat-value"><b>6 次</b><em>27 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">2</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(47%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(107%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">起风了</b><em class="truncate">买辣椒也用券</em></span>
+    <span class="stat-value"><b>4 次</b><em>16 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">3</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(94%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(154%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">富士山下</b><em class="truncate">陈奕迅</em></span>
+    <span class="stat-value"><b>3 次</b><em>21 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">4</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(141%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(201%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">夜曲</b><em class="truncate">周杰伦</em></span>
+    <span class="stat-value"><b>2 次</b><em>10 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">5</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(188%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(248%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">Lemon</b><em class="truncate">米津玄師</em></span>
+    <span class="stat-value"><b>2 次</b><em>8 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">6</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(235%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(295%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">海底</b><em class="truncate">一支榴莲</em></span>
+    <span class="stat-value"><b>1 次</b><em>4 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">7</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(282%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(342%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">七里香</b><em class="truncate">周杰伦</em></span>
+    <span class="stat-value"><b>31 次</b><em>2 小时 16 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">8</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(329%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(29%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">浮夸</b><em class="truncate">陈奕迅</em></span>
+    <span class="stat-value"><b>27 次</b><em>2 小时 3 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">9</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(16%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(76%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">光年之外</b><em class="truncate">G.E.M.邓紫棋</em></span>
+    <span class="stat-value"><b>24 次</b><em>1 小时 41 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">10</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(63%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(123%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">后来</b><em class="truncate">刘若英</em></span>
+    <span class="stat-value"><b>19 次</b><em>1 小时 23 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">11</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(110%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(170%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">Dynamite</b><em class="truncate">BTS</em></span>
+    <span class="stat-value"><b>16 次</b><em>1 小时 5 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">12</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(157%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(217%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">句号</b><em class="truncate">G.E.M.邓紫棋</em></span>
+    <span class="stat-value"><b>14 次</b><em>1 小时 0 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">13</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(204%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(264%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">一路向北</b><em class="truncate">周杰伦</em></span>
+    <span class="stat-value"><b>12 次</b><em>55 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">14</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(251%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(311%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">演员</b><em class="truncate">薛之谦</em></span>
+    <span class="stat-value"><b>11 次</b><em>48 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">15</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(298%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(358%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">平凡之路</b><em class="truncate">朴树</em></span>
+    <span class="stat-value"><b>9 次</b><em>43 分钟</em></span>
+  </div>
+  <div class="row">
+    <span class="stats-rank">16</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(345%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(45%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">孤勇者</b><em class="truncate">陈奕迅</em></span>
+    <span class="stat-value"><b>8 次</b><em>40 分钟</em></span>
+  </div>
+            </section>
+            <section class="stats-col">
+              <h2 class="stats-col-title">歌手榜</h2>
+              
+  <div class="row stats-arow">
+    <span class="stats-rank">1</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(0%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(60%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">周杰伦</b><em class="truncate">86 次播放</em></span>
+    <span class="stat-value"><b>5 小时 56 分钟</b></span>
+  </div>
+  <div class="row stats-arow">
+    <span class="stats-rank">2</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(61%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(121%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">陈奕迅</b><em class="truncate">62 次播放</em></span>
+    <span class="stat-value"><b>4 小时 46 分钟</b></span>
+  </div>
+  <div class="row stats-arow">
+    <span class="stats-rank">3</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(122%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(182%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">G.E.M.邓紫棋</b><em class="truncate">44 次播放</em></span>
+    <span class="stat-value"><b>3 小时 21 分钟</b></span>
+  </div>
+  <div class="row stats-arow">
+    <span class="stats-rank">4</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(183%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(243%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">薛之谦</b><em class="truncate">31 次播放</em></span>
+    <span class="stat-value"><b>2 小时 20 分钟</b></span>
+  </div>
+  <div class="row stats-arow">
+    <span class="stats-rank">5</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(244%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(304%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">米津玄師</b><em class="truncate">28 次播放</em></span>
+    <span class="stat-value"><b>2 小时 6 分钟</b></span>
+  </div>
+  <div class="row stats-arow">
+    <span class="stats-rank">6</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(305%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(5%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">刘若英</b><em class="truncate">22 次播放</em></span>
+    <span class="stat-value"><b>1 小时 41 分钟</b></span>
+  </div>
+  <div class="row stats-arow">
+    <span class="stats-rank">7</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(6%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(66%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">朴树</b><em class="truncate">18 次播放</em></span>
+    <span class="stat-value"><b>1 小时 26 分钟</b></span>
+  </div>
+  <div class="row stats-arow">
+    <span class="stats-rank">8</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(67%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(127%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">BTS</b><em class="truncate">16 次播放</em></span>
+    <span class="stat-value"><b>1 小时 5 分钟</b></span>
+  </div>
+  <div class="row stats-arow">
+    <span class="stats-rank">9</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(128%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(188%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">李荣浩</b><em class="truncate">12 次播放</em></span>
+    <span class="stat-value"><b>53 分钟</b></span>
+  </div>
+  <div class="row stats-arow">
+    <span class="stats-rank">10</span>
+    <span class="row-thumb"><img src="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2280%22%20height%3D%2280%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22hsl(189%2C70%25%2C62%25)%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22hsl(249%2C70%25%2C38%25)%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22url(%23g)%22%2F%3E%3C%2Fsvg%3E" alt=""></span>
+    <span class="row-main"><b class="truncate">五月天</b><em class="truncate">9 次播放</em></span>
+    <span class="stat-value"><b>45 分钟</b></span>
+  </div>
+            </section>
+          </div>
+
+          <div class="cache-card glass-soft">
+            <div class="cache-card-main">
+              <span class="stat-label">本地缓存</span>
+              <b class="cache-size">1.42 GB</b>
+              <em class="stat-sub">168 首已缓存 · 下次播放免下载</em>
+            </div>
+            <div class="cache-card-side">
+              <button class="seg cache-release-btn">释放缓存</button>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+</body>
+</html>

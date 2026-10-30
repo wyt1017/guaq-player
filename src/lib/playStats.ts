@@ -251,8 +251,7 @@ function entriesOf(map: SongMap): PlayStatsEntry[] {
   return Object.values(map).filter((e) => e && e.key)
 }
 
-export function getStats(): StatsSummary {
-  const store = load()
+export function summarize(store: StatsStore): StatsSummary {
   const todayMap = store.days[dayKey()] ?? {}
   const todayEntries = entriesOf(todayMap).filter((e) => e.seconds > 0 || e.plays > 0)
 
@@ -314,8 +313,7 @@ export interface ListeningMap {
 }
 
 /** 一天各小时（0..23）的汇总，行 = 周一..周日 */
-export function getListeningMap(): ListeningMap {
-  const store = load()
+export function mapOf(store: StatsStore): ListeningMap {
   const matrix = Array.from({ length: 7 }, () => new Array<number>(24).fill(0))
   let activeDays = 0
   let lateNightSeconds = 0
@@ -352,4 +350,298 @@ export function getListeningMap(): ListeningMap {
   }
 
   return { matrix, maxSeconds, activeDays, lateNightSeconds, peak }
+}
+
+// ── 报告页派生数据（趋势 / 时段 / 歌手榜 / 连续天数）─────────────────
+// 全部从既有的 days / total / hours 三份存档推导，**不新增存储字段**：
+// 统计存档是用户的历史资产，改结构要迁移，而这些指标都能现算（数据量在
+// 「几千首歌 × 若干天」量级，一次遍历几毫秒），不值得为它多存一份。
+
+/** 趋势图上的一天 */
+export interface DailyPoint {
+  /** YYYY-MM-DD（本地时区） */
+  day: string
+  /** x 轴标签，如 "10/30" */
+  label: string
+  seconds: number
+  plays: number
+  isToday: boolean
+}
+
+/** 歌手榜的一项 */
+export interface ArtistEntry {
+  name: string
+  plays: number
+  seconds: number
+  /** 该歌手最近一次有封面的曲目封面，用于榜单缩略图 */
+  cover?: string
+}
+
+export interface StatsDigest {
+  /** 最近 span 天（含今天），按时间正序，长度恒为 span */
+  daily: DailyPoint[]
+  /** 24 项，各小时的累计收听秒数 */
+  hourly: number[]
+  /** 峰值小时（0~23）；全为 0 时为 -1 */
+  hourlyPeakHour: number
+  /** 歌手榜（按收听时长降序） */
+  artists: ArtistEntry[]
+  /** 连续收听天数（今天还没听不算断，从昨天起算） */
+  streakDays: number
+  /** 有记录的总天数 */
+  activeDays: number
+  /** 平均每个「有记录的天」听了多久（秒）；无记录为 0 */
+  avgSecondsPerActiveDay: number
+  /** 最早一条记录的日期（YYYY-MM-DD）；无记录为 null */
+  firstDay: string | null
+  /** 累计收听时长最长的单曲 */
+  longest: PlayStatsEntry | null
+}
+
+/** 某天是否算「听过」：至少有一次播放或一秒时长 */
+function dayHasPlay(map: SongMap | undefined): boolean {
+  if (!map) return false
+  for (const e of Object.values(map)) {
+    if (e && e.key && (e.plays > 0 || e.seconds > 0)) return true
+  }
+  return false
+}
+
+/**
+ * 歌手名拆分：`周杰伦/费玉清`、`A & B`、`A、B` 这类合作曲要拆成两个歌手分别计入，
+ * 否则「最常听的歌手」会被合作曲挤成一条奇怪的组合名。
+ * 同一首歌里重复出现的名字只算一次（`A/A` 不会把播放数翻倍）。
+ */
+function splitArtists(raw: string): string[] {
+  const seen = new Set<string>()
+  for (const part of raw.split(/[/&、,，]/)) {
+    const name = part.trim()
+    if (name) seen.add(name)
+  }
+  return [...seen]
+}
+
+/**
+ * 统计页需要的全部派生指标（趋势 / 时段 / 歌手榜 / 连续天数）。
+ *
+ * 入参是**已经 load 好的 store**，自己不读 localStorage：页面每 5 秒刷新一次，
+ * 若每个指标各自 `load()` + `JSON.parse` 一遍整份存档，歌多了以后是纯浪费，
+ * 而且分开读会出现「趋势已更新、地图还是上一版」的错位（和地图那次同因）。
+ * 统一由 `getStatsReport()` 读一次、算三份。
+ */
+export function digestOf(store: StatsStore, span = 14): StatsDigest {
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const todayKey = dayKey(today)
+
+  // ── 最近 span 天的趋势（含没有收听的空天，否则 x 轴会被压缩变形）──
+  const daily: DailyPoint[] = []
+  for (let i = span - 1; i >= 0; i--) {
+    // 用 setDate 而不是「减 86400000 毫秒」：跨夏令时/闰秒时后者会漂移，
+    // 国内虽无夏令时，但这函数将来被别人复用时不值得埋雷。
+    const d = new Date(today)
+    d.setDate(d.getDate() - i)
+    const k = dayKey(d)
+    let seconds = 0
+    let plays = 0
+    for (const e of Object.values(store.days[k] ?? {})) {
+      if (!e || !e.key) continue
+      seconds += Number.isFinite(e.seconds) ? e.seconds : 0
+      plays += Number.isFinite(e.plays) ? e.plays : 0
+    }
+    daily.push({
+      day: k,
+      label: `${d.getMonth() + 1}/${d.getDate()}`,
+      seconds,
+      plays,
+      isToday: k === todayKey,
+    })
+  }
+
+  // ── 24 小时时段 ──
+  const hourly = new Array<number>(24).fill(0)
+  for (const arr of Object.values(store.hours)) {
+    for (let h = 0; h < 24; h++) {
+      const v = arr[h]
+      if (Number.isFinite(v) && v > 0) hourly[h] += v
+    }
+  }
+  let hourlyPeakHour = -1
+  let peakVal = 0
+  for (let h = 0; h < 24; h++) {
+    if (hourly[h] > peakVal) {
+      peakVal = hourly[h]
+      hourlyPeakHour = h
+    }
+  }
+
+  // ── 歌手榜 ──
+  const artistMap = new Map<string, ArtistEntry>()
+  for (const e of entriesOf(store.total)) {
+    if (!(e.plays > 0 || e.seconds > 0)) continue
+    for (const name of splitArtists(e.artist || '未知歌手')) {
+      const cur = artistMap.get(name)
+      if (cur) {
+        cur.plays += e.plays || 0
+        cur.seconds += e.seconds || 0
+        if (!cur.cover && e.cover) cur.cover = e.cover
+      } else {
+        artistMap.set(name, {
+          name,
+          plays: e.plays || 0,
+          seconds: e.seconds || 0,
+          cover: e.cover,
+        })
+      }
+    }
+  }
+  const artists = [...artistMap.values()]
+    // 按收听时长排而不是按次数：循环一首 6 分钟的歌和连点 6 首短歌，
+    // 「更爱谁」显然是前者，用次数会把「点开就切」的曲子顶上来。
+    .sort((a, b) => b.seconds - a.seconds || b.plays - a.plays)
+    .slice(0, 12)
+
+  // ── 连续天数 / 覆盖天数 / 最早记录 ──
+  const dayKeys = Object.keys(store.days).filter((k) => DAY_RE.test(k) && dayHasPlay(store.days[k]))
+  dayKeys.sort()
+  const activeDays = dayKeys.length
+  const firstDay = dayKeys[0] ?? null
+
+  let streakDays = 0
+  const cursor = new Date(today)
+  // 今天还没听不该立刻显示「连续 0 天」——那会让每天早上一开页就看到断签。
+  if (!dayHasPlay(store.days[dayKey(cursor)])) cursor.setDate(cursor.getDate() - 1)
+  // 上限 4000 天只是防脏数据造成死循环（存档被手改成超长键时）
+  for (let guard = 0; guard < 4000; guard++) {
+    if (!dayHasPlay(store.days[dayKey(cursor)])) break
+    streakDays++
+    cursor.setDate(cursor.getDate() - 1)
+  }
+
+  const totalSeconds = Object.values(store.total).reduce(
+    (s, e) => s + (Number.isFinite(e?.seconds) ? e.seconds : 0),
+    0,
+  )
+
+  let longest: PlayStatsEntry | null = null
+  for (const e of entriesOf(store.total)) {
+    if (e.seconds > 0 && (!longest || e.seconds > longest.seconds)) longest = e
+  }
+
+  return {
+    daily,
+    hourly,
+    hourlyPeakHour,
+    artists,
+    streakDays,
+    activeDays,
+    avgSecondsPerActiveDay: activeDays > 0 ? totalSeconds / activeDays : 0,
+    firstDay,
+    longest,
+  }
+}
+
+/** 统计页一次性需要的全部数据 */
+export interface StatsReport {
+  summary: StatsSummary
+  map: ListeningMap
+  digest: StatsDigest
+}
+
+/**
+ * 统计页的唯一数据入口：**只读一次 localStorage**，算齐三份视图数据。
+ *
+ * 三者必须同源同刻，否则会出现「今日已听已经涨了、趋势柱还停在上一版」
+ * 这种同一屏内自相矛盾的画面（页面 5 秒自动刷新，这种错位很容易被看见）。
+ */
+export function getStatsReport(span = 14): StatsReport {
+  const store = load()
+  return { summary: summarize(store), map: mapOf(store), digest: digestOf(store, span) }
+}
+
+// ── 封面补齐 ─────────────────────────────────────────────────────────
+// `PlayStatsEntry.cover` 是后加的字段：本版本之前的记录里根本没有它，
+// 而统计页是全量历史，这些歌绝大多数早已不在队列/收藏/歌单里，
+// `lookup()` 找不到 → 整页灰方块。这里提供「找出缺口 / 写回封面 / 记住补不到」
+// 三个纯存储操作，真正的联网补全在 `lib/coverBackfill.ts`（保持本模块不碰网络）。
+
+/** 「已经试过但补不到封面」的 key，避免每次打开统计页都把同一批失败曲重搜一遍 */
+const LS_COVER_MISS = 'guaq.stats.coverMiss'
+/** 记住上限：只影响「要不要再试一次」，不是业务数据，不必无限增长 */
+const COVER_MISS_CAP = 800
+
+function loadMissedCovers(): Set<string> {
+  try {
+    const raw = localStorage.getItem(LS_COVER_MISS)
+    const arr = raw ? (JSON.parse(raw) as unknown) : []
+    return new Set(Array.isArray(arr) ? arr.filter((k): k is string => typeof k === 'string') : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function saveMissedCovers(keys: Set<string>): void {
+  try {
+    // 超限时从最早的开始丢（Set 保持插入顺序），旧 key 大概率已经不再出现
+    const arr = [...keys]
+    localStorage.setItem(LS_COVER_MISS, JSON.stringify(arr.slice(-COVER_MISS_CAP)))
+  } catch {
+    /* 隐私模式等忽略 */
+  }
+}
+
+/** 一条待补封面的曲目 */
+export interface CoverGap {
+  key: string
+  name: string
+  artist: string
+}
+
+/**
+ * 列出「有收听记录但没有封面」的曲目，按播放次数降序。
+ *
+ * 只从 `total` 里取：同一首歌在 total 与各天里是两份独立对象，total 覆盖全集，
+ * 且写回时 `setCover` 会同时更新两者。
+ */
+export function listMissingCovers(limit = 24): CoverGap[] {
+  const store = load()
+  const missed = loadMissedCovers()
+  const out: CoverGap[] = []
+  for (const e of entriesOf(store.total).sort((a, b) => b.plays - a.plays)) {
+    if (out.length >= limit) break
+    if (!e.key || e.cover || missed.has(e.key)) continue
+    out.push({ key: e.key, name: e.name, artist: e.artist })
+  }
+  return out
+}
+
+/**
+ * 把补到的封面写回存档（total + 所有天）。
+ * 只在原本没有封面时写，绝不覆盖已有值——已有值是当时播放时拿到的，
+ * 比事后按名字重搜的更可信（重搜可能匹配到翻唱/同名异曲）。
+ */
+export function setCover(key: string, cover: string): boolean {
+  if (!key || !cover) return false
+  const store = load()
+  let changed = false
+  const apply = (map: SongMap) => {
+    const e = map[key]
+    if (e && !e.cover) {
+      e.cover = cover
+      changed = true
+    }
+  }
+  apply(store.total)
+  for (const day of Object.values(store.days)) apply(day)
+  if (changed) save(store)
+  return changed
+}
+
+/** 记下「这首歌补不到封面」，下次不再重搜 */
+export function markCoverMiss(key: string): void {
+  if (!key) return
+  const missed = loadMissedCovers()
+  if (missed.has(key)) return
+  missed.add(key)
+  saveMissedCovers(missed)
 }

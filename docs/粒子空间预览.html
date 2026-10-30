@@ -1,0 +1,2065 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GUAQ · 粒子空间预览</title>
+    <!--
+      粒子空间（Particle Space）视觉原型 —— 自包含单文件，不依赖 vite / Electron / 任何 CDN。
+      双击用浏览器打开即可，用来在「进 GUAQ 之前」先把视觉方向定下来。
+
+      ══════ 一、相对 docs/粒子空间方案.md 的着色器修正（均为实测结论） ══════
+        1) 逐点随机旋转 → 「整体角度 + 小振幅摆动」。原式 ang = uTime*0.18 + aPhase*2π
+           是每点各自转一个随机角，点云会被打散成随机圆盘。
+        2) 雾 → exp(-(dist-cameraZ)²·density)。原式 exp(-dist²·density) 在 dist≈17、
+           density=0.012 时得 0.031，封面只剩 3% 透明度，几乎不可见。
+        3) 透明度 → uCoverAlpha 只在顶点乘一次（原方案顶点与片元各乘一次）。
+        4) 浮雕 → 用独立的 aLum（sRGB 亮度）。原方案对 pow(c,2.2) 的结果仍按 sRGB 语义
+           的 0.48 取阈值，中调全被推到后面、浮雕塌陷。
+        5) gl_PointSize 的 pixelsPerWorld 用 canvas.height（设备像素），否则 DPR 下点只有
+           一半大、满屏网格缝。
+        6) 视图矩阵必须写 m[15]=1。平移矩阵漏掉这一格时 clip.w=0，所有顶点被裁掉，
+           而 GL 不报任何错误——表现是「背景在、点云和星空全没了」，极难从现象反推。
+
+      ══════ 二、视觉调参（方案 §5.4 的原始值直接搬过来会「糊成马赛克」） ══════
+        · pointSizeMul 1.25 → 1.0    点尺寸等于格距才刚好相切；1.25 会重叠成色块
+        · reliefDepth  2.0  → 3.6    cameraZ 变小后透视更平，深度不足就没有浮雕
+        · cameraZ 17 → 15 / fov 30 → 34   增强近大远小，点云才立得起来
+        · 背景亮度 0.42 → 0.10       背景一亮，点与背景的对比就塌了，整幅发灰
+        · Bloom 0.85/0.55 → 0.50/0.78   只让真正的过曝点溢光，而不是整幅泛白
+        · 点尺寸不再乘亮度系数        亮部点变大会盖住邻点，白色区域直接烧成一团
+        · 水波用亮度表达（vColor *= 1 + wave·0.55·amp）
+                                     z 起伏在正视透视下几乎不产生位移，纯 z 波肉眼看不见
+        · 暗部底光 vColor += primary·0.11·(1-lum)^1.6
+                                     封面里的黑色剪影若不补光会整块消失，画面下半变空洞
+        · 饱和度 mix(gray, vColor, 1.38)   线性化 + ACES 会把封面主色压灰
+        · 点云按亮度预排序（远→近）   关深度测试后遮挡全靠绘制顺序，不排序就是一张平的图
+
+      ══════ 三、空间交互：五条「同一个」约束（改之前先读） ══════
+        · 同一个状态源：yaw/pitch 只有一份（POSE），每帧 rAF 里步进阻尼后，**在同一次回调**
+          里分发给两个消费方 —— 组 model 矩阵给 WebGL、写 --ps-yaw/--ps-pitch 给歌词容器。
+          两个消费方读的是同一帧同一个数，天然零相位差。
+        · 不许给 CSS 变量加 transition：JS 侧弹簧阻尼已经平滑，CSS 再过渡一次就会「慢半拍」，
+          看起来像两层脱节（与 --guaq-pulse 不参与 transition 是同一条理由）。
+        · 同一个旋转轴心：WebGL 绕世界原点转（点云本身以原点为中心，上抬放在 view 矩阵里），
+          CSS 给歌词块 transform-origin:50% 50%。歌词外层只负责水平居中，translateX(-50%)
+          必须放在**外层**，否则会改掉内层 transform-origin 的实际位置。
+        · 同一个投影参数：--ps-persp = 视口高/(2·tan(fov/2))，resize 时算，用 CSS 像素。
+        · 同一个正负号：yaw 两边同号；pitch 在 CSS 侧要取负（CSS 的 y 轴朝下）。
+          实测 +24°：点云右缘后缩，歌词末字 33.00→31.97；−24° 完全镜像。
+
+      ══════ 四、已知与原版的差距（不是 bug，是范围） ══════
+        · 无「主体抬升」：原版靠 salience 分析，本实现只用亮度做浮雕近似
+        · 无 3D 歌词网格：用 DOM 玻璃层替代（清晰、可选中、可 seek）
+        · 无左右侧封面卡片、无 BPM 检测（方案里的 Phase 2）
+        · 原版是原生 C++ 引擎多年调优，本实现是纯 WebGL2 复刻，观感上限不同
+
+      音频：本页没有播放器，故内置「模拟节拍」发生器驱动 low/mid/high/rms/onset，
+      用来检验音频映射是否成立；接入 GUAQ 时把 readAudioFrame() 的返回值换进来即可。
+    -->
+    <style>
+      :root {
+        color-scheme: dark;
+        --ink: #eef2ff;
+        --ink-dim: #a8b0c8;
+        --line: rgba(255, 255, 255, 0.12);
+        --panel: rgba(14, 16, 26, 0.62);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #05060a;
+        overflow: hidden;
+        font:
+          13px/1.5 system-ui,
+          -apple-system,
+          'Segoe UI',
+          'Microsoft YaHei',
+          sans-serif;
+        color: var(--ink);
+      }
+      #stage {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+
+      /* ── 面板（可整体隐藏，模拟 GUAQ 的鼠标静默淡出） ── */
+      .ui {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        transition: opacity 0.35s ease;
+      }
+      .ui[hidden-ui] {
+        opacity: 0;
+      }
+      .ui > * {
+        pointer-events: auto;
+      }
+
+      .hud {
+        position: absolute;
+        top: 14px;
+        left: 16px;
+        display: flex;
+        gap: 14px;
+        align-items: center;
+        font-variant-numeric: tabular-nums;
+        color: var(--ink-dim);
+        font-size: 12px;
+        text-shadow: 0 1px 8px rgba(0, 0, 0, 0.8);
+      }
+      .hud b {
+        color: var(--ink);
+        font-weight: 600;
+      }
+      .hud .dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #4ade80;
+        box-shadow: 0 0 10px #4ade80;
+      }
+
+      .panel {
+        position: absolute;
+        top: 14px;
+        right: 14px;
+        width: 268px;
+        max-height: calc(100% - 28px);
+        overflow: auto;
+        padding: 12px 14px 14px;
+        border-radius: 14px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(18px) saturate(140%);
+        -webkit-backdrop-filter: blur(18px) saturate(140%);
+        box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+        scrollbar-width: thin;
+      }
+      .panel h2 {
+        margin: 0 0 10px;
+        font-size: 12px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--ink-dim);
+        font-weight: 600;
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 84px 1fr 46px;
+        gap: 8px;
+        align-items: center;
+        margin-bottom: 7px;
+      }
+      .row label {
+        color: var(--ink-dim);
+        font-size: 11.5px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .row output {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+        font-size: 11px;
+        color: var(--ink);
+      }
+      input[type='range'] {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 100%;
+        height: 3px;
+        border-radius: 2px;
+        background: rgba(255, 255, 255, 0.18);
+        outline: none;
+      }
+      input[type='range']::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: #cfd8ff;
+        box-shadow: 0 0 0 3px rgba(120, 140, 255, 0.25);
+        cursor: pointer;
+      }
+      select {
+        width: 100%;
+        background: rgba(255, 255, 255, 0.08);
+        color: var(--ink);
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        padding: 3px 6px;
+        font-size: 12px;
+      }
+      .sep {
+        height: 1px;
+        background: var(--line);
+        margin: 11px 0 9px;
+      }
+      .toggles {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .toggles button,
+      .btns button {
+        flex: 1 1 auto;
+        padding: 5px 9px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--ink-dim);
+        font-size: 11.5px;
+        cursor: pointer;
+        transition:
+          background 0.16s,
+          color 0.16s,
+          border-color 0.16s;
+      }
+      .toggles button.on,
+      .btns button.on {
+        background: rgba(130, 150, 255, 0.22);
+        border-color: rgba(150, 170, 255, 0.55);
+        color: #fff;
+      }
+      .btns {
+        display: flex;
+        gap: 6px;
+        margin-top: 8px;
+      }
+
+      /* ── 播放页玻璃层（粒子视图的 DOM 叠加部分） ── */
+      .np {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+      }
+      .np[off] {
+        display: none;
+      }
+      .np > * {
+        pointer-events: auto;
+      }
+      .np-top {
+        position: absolute;
+        top: 48px;
+        left: 18px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .np-back {
+        width: 30px;
+        height: 30px;
+        border-radius: 50%;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.07);
+        color: var(--ink);
+        cursor: pointer;
+        font-size: 13px;
+        line-height: 1;
+        backdrop-filter: blur(10px);
+      }
+      .np-back:hover {
+        background: rgba(255, 255, 255, 0.14);
+      }
+      .np-meta {
+        display: flex;
+        flex-direction: column;
+        line-height: 1.25;
+      }
+      .np-title {
+        font-size: 13.5px;
+        font-weight: 600;
+        text-shadow: 0 1px 12px rgba(0, 0, 0, 0.9);
+      }
+      .np-artist {
+        font-size: 11.5px;
+        color: var(--ink-dim);
+        text-shadow: 0 1px 10px rgba(0, 0, 0, 0.9);
+      }
+      .np-chip {
+        font-size: 11px;
+        padding: 3px 9px;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--ink-dim);
+      }
+
+      /* ── 歌词：DOM 玻璃层「借」点云的姿态 ──
+         三件事必须同时成立，否则两块会被看成「两个平面」：
+         ① transform-origin:50% 50% —— 轴心与 WebGL 里绕封面中心旋转一致
+         ② perspective:var(--ps-persp) —— resize 时按 viewportH/(2·tan(fov/2)) 算好，
+            与 WebGL 相机同源，每转一度产生的畸变才对得上
+         ③ transition:none —— JS 侧的弹簧阻尼已经是平滑的，这里再叠 CSS 过渡会「慢半拍」，
+            看起来像两层脱节（和 --guaq-pulse 不参与 transition 是同一条理由） */
+      .ps-lyrics-anchor {
+        position: absolute;
+        left: 50%;
+        bottom: 104px;
+        transform: translateX(-50%);
+        width: min(720px, 84%);
+        pointer-events: none;
+      }
+      .ps-lyrics {
+        text-align: center;
+        transform-origin: 50% 50%;
+        /* 顺序必须是 rotateX 在前、rotateY 在后：CSS 是右乘语义，
+           rotateX(a) rotateY(b) 作用于点 = Rx(a)·Ry(b)·p，与 WebGL 侧 M=Rx(-pitch)·Ry(yaw) 同序。
+           rotateX **直接用 --ps-pitch，不能取负**。实测 rotateX(+15deg) 让上排 20.25→19.28、
+           下排 20.25→19.84，即顶边远离观察者；WebGL 侧 M=Rx(-pitch) 在 pitch=+15 时同样让
+           顶部 z 变小（远离）。两边本来就同号，在这里再取负会让歌词与点云上下反向倾斜
+           ——这是最容易写错的一处，改动前请先跑 logs 里那条 rotateX 实测脚本。 */
+        transform: perspective(var(--ps-persp, 900px))
+          rotateX(var(--ps-pitch, 0deg)) rotateY(var(--ps-yaw, 0deg));
+        transition: none;
+        will-change: transform;
+      }
+      .np-line {
+        margin: 0;
+        transition:
+          color 0.3s ease,
+          opacity 0.3s ease;
+      }
+      .np-line.prev,
+      .np-line.next {
+        font-size: 13.5px;
+        color: rgba(206, 214, 238, 0.42);
+        text-shadow: 0 1px 12px rgba(0, 0, 0, 0.95);
+      }
+      .np-line.cur {
+        font-size: 26px;
+        font-weight: 600;
+        letter-spacing: 0.01em;
+        color: #fff;
+        margin: 7px 0;
+        text-shadow:
+          0 0 26px var(--np-glow, rgba(150, 175, 255, 0.6)),
+          0 2px 16px rgba(0, 0, 0, 0.9);
+      }
+
+      /* ── 悬浮胶囊控制条 ──
+         68px 高 / 34px 正半径 / 进度条贴顶弧 / 三区 1fr auto 1fr 保证播放键绝对居中。
+         注意：控制条**不参与倾斜**——只有歌词借姿态，控件始终正对用户，否则点不动。 */
+      .ps-capsule {
+        position: fixed;
+        left: 50%;
+        bottom: 20px;
+        transform: translateX(-50%);
+        width: min(760px, calc(100% - 48px));
+        height: 68px;
+        border-radius: 34px;
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
+        align-items: center;
+        padding: 0 24px;
+        background: rgba(16, 18, 28, 0.42);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        box-shadow:
+          0 18px 46px rgba(0, 0, 0, 0.55),
+          inset 0 1px 0 rgba(255, 255, 255, 0.16);
+        backdrop-filter: blur(20px) saturate(150%);
+        -webkit-backdrop-filter: blur(20px) saturate(150%);
+        transition:
+          opacity 0.34s ease,
+          transform 0.34s ease;
+        z-index: 5;
+      }
+      /* 淡出时必须同时摘掉 pointer-events：否则这块浮层会挡住鼠标，
+         底部 110px 热区里就采样不到倾斜了 */
+      .ps-capsule[hidden-capsule] {
+        opacity: 0;
+        transform: translateX(-50%) translateY(16px);
+        pointer-events: none;
+      }
+      .ps-progress {
+        position: absolute;
+        top: 0;
+        left: 36px;
+        right: 36px;
+        height: 3px;
+        border-radius: 0 0 2px 2px;
+        background: rgba(255, 255, 255, 0.12);
+        overflow: hidden;
+      }
+      .ps-progress i {
+        display: block;
+        height: 100%;
+        background: linear-gradient(90deg, var(--np-glow, #8aa0ff), #fff);
+      }
+      .ps-side {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .ps-side.end {
+        justify-content: flex-end;
+      }
+      .ps-center {
+        display: flex;
+        justify-content: center;
+      }
+      .ps-time {
+        font-variant-numeric: tabular-nums;
+        font-size: 11px;
+        color: var(--ink-dim);
+      }
+      .ps-btn {
+        width: 30px;
+        height: 30px;
+        border-radius: 50%;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--ink);
+        cursor: pointer;
+        font-size: 12px;
+        line-height: 1;
+        display: grid;
+        place-items: center;
+        transition:
+          background 0.16s,
+          transform 0.16s;
+      }
+      .ps-btn:hover {
+        background: rgba(255, 255, 255, 0.16);
+      }
+      .ps-btn:active {
+        transform: scale(0.94);
+      }
+      .ps-btn.play {
+        width: 42px;
+        height: 42px;
+        font-size: 14px;
+        background: rgba(255, 255, 255, 0.12);
+      }
+
+      .hint {
+        position: absolute;
+        left: 16px;
+        bottom: 14px;
+        color: rgba(200, 208, 232, 0.55);
+        font-size: 11.5px;
+        text-shadow: 0 1px 8px rgba(0, 0, 0, 0.9);
+      }
+      kbd {
+        font:
+          11px/1 ui-monospace,
+          monospace;
+        padding: 1px 5px;
+        border-radius: 4px;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.07);
+        color: var(--ink);
+      }
+
+      .fallback {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-content: center;
+        gap: 10px;
+        text-align: center;
+        background: radial-gradient(circle at 50% 45%, #1a2036, #05060a 70%);
+        padding: 40px;
+      }
+      /* 必须显式写：上面的 display:grid 会盖掉 UA 的 [hidden]{display:none}，
+         否则降级层永远铺在最上层，看起来像「WebGL2 不可用」 */
+      .fallback[hidden] {
+        display: none;
+      }
+      .fallback strong {
+        font-size: 15px;
+      }
+      .fallback span {
+        color: var(--ink-dim);
+        max-width: 34em;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="stage"></canvas>
+
+    <div class="ui" id="ui">
+      <div class="hud">
+        <span class="dot" id="dot"></span>
+        <span><b id="fps">--</b> fps</span>
+        <span>p95 <b id="p95">--</b> ms</span>
+        <span><b id="pts">--</b> 点</span>
+        <span><b id="calls">--</b> draw</span>
+        <span id="glver">--</span>
+      </div>
+
+      <div class="panel">
+        <h2>粒子空间 · 参数</h2>
+        <div class="row">
+          <label for="p-grid">网格</label>
+          <select id="p-grid">
+            <option value="220" selected>220（high · 48,400 点）</option>
+            <option value="176">176（medium · 30,976 点）</option>
+            <option value="132">132（low · 17,424 点）</option>
+          </select>
+          <output id="o-grid"></output>
+        </div>
+        <div id="sliders"></div>
+        <div class="sep"></div>
+        <div class="toggles">
+          <button type="button" class="on" data-toggle="audio">模拟节拍</button>
+          <button type="button" class="on" data-toggle="stars">星空</button>
+          <button type="button" class="on" data-toggle="bloom">Bloom</button>
+          <button type="button" class="on" data-toggle="chrome">播放层</button>
+          <button type="button" data-toggle="invertTilt">倾斜反向</button>
+        </div>
+        <div class="btns">
+          <button type="button" id="btn-cover">换封面…</button>
+          <button type="button" id="btn-reset">重置参数</button>
+        </div>
+        <input type="file" id="file" accept="image/*" hidden />
+      </div>
+
+      <!-- 播放页玻璃层：用于验证「DOM 文字压在点云上是否可读」这一产品风险 -->
+      <div class="np" id="np">
+        <div class="np-top">
+          <button type="button" class="np-back" title="返回（Esc）">←</button>
+          <div class="np-meta">
+            <span class="np-title">夜航</span>
+            <span class="np-artist">GUAQ Studio</span>
+          </div>
+          <span class="np-chip">粒子空间</span>
+        </div>
+
+        <!-- 歌词：外层只负责水平居中，内层负责 3D 姿态。
+             分开两层是必须的：translateX(-50%) 会改掉 transform-origin 的实际位置，
+             和内层的 rotate 混在同一个 transform 里，轴心就和封面中心对不上了。 -->
+        <div class="ps-lyrics-anchor">
+          <div class="ps-lyrics" id="ps-lyrics">
+            <p class="np-line prev">光线落在还没醒来的街道</p>
+            <p class="np-line cur">我们把夜晚折成一张纸</p>
+            <p class="np-line next">风从另一端把名字吹散</p>
+          </div>
+        </div>
+
+        <!-- 悬浮胶囊控制条：68px 高 / 34px 正半径 / 进度条贴合顶弧 / 三区 1fr auto 1fr -->
+        <div class="ps-capsule" id="ps-capsule">
+          <div class="ps-progress" aria-hidden="true"><i id="ps-progress-fill" style="width: 34%"></i></div>
+          <div class="ps-side">
+            <span class="ps-time">01:23</span>
+            <button type="button" class="ps-btn" title="上一曲">⏮</button>
+          </div>
+          <div class="ps-center">
+            <button type="button" class="ps-btn play" id="ps-play" title="播放 / 暂停（空格）">⏸</button>
+          </div>
+          <div class="ps-side end">
+            <span class="ps-time">04:05</span>
+            <button type="button" class="ps-btn" title="下一曲">⏭</button>
+            <button type="button" class="ps-btn" title="收藏">♡</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="hint">
+        移动鼠标倾斜 · 拖入图片换封面 · <kbd>H</kbd> 隐藏界面 · <kbd>空格</kbd>
+        暂停/播放 · <kbd>R</kbd> 重置
+      </div>
+    </div>
+
+    <div class="fallback" id="fallback" hidden>
+      <strong>当前环境不支持 WebGL2</strong>
+      <span>
+        粒子空间会退化为「封面模糊铺底 + CSS 光晕」的静态海报，播放不受影响。
+        请用较新的 Edge / Chrome 打开本预览，或在浏览器设置里启用硬件加速。
+      </span>
+    </div>
+
+    <script>
+      'use strict'
+
+      // ════════════════════════════════════════════════════════════════════
+      // 0. 参数（默认值全部取自 docs/粒子空间方案.md §5.4，便于逐项对照）
+      // ════════════════════════════════════════════════════════════════════
+      // 注意：这些默认值**不是**方案 §5.4 那一组。§5.4 是酷狗 param.json 的原始值，
+      // 但它的语义建立在酷狗那套 shader 上；照搬到本实现里会得到「糊成马赛克的照片」。
+      // 本实现的关键差异（都经过实测调参）：
+      //   · pointSizeMul < 1   —— 点之间留缝，才看得出「一颗颗粒子」；1.25 会重叠成色块
+      //   · reliefDepth 更大   —— 透视更平（cameraZ 15/fov 34），深度不足就没有浮雕
+      //   · fov 更大 / 相机更近 —— 增强透视，近大远小才立得起来
+      //   · Bloom 阈值更高、强度更大 —— 只让真正的亮点溢出光晕，而不是整幅泛白
+      const DEFAULTS = {
+        grid: 220,
+        starCount: 1400,
+        fov: 34,
+        cameraZ: 15,
+        waveAmp: 0.68,
+        waveSpeed: 2.04,
+        reliefDepth: 3.6,
+        thickness: 0.55,
+        edgeRoughness: 0.65,
+        pointSizeMul: 1.0,
+        coverAlpha: 1.0,
+        bloomStrength: 0.50,
+        bloomThreshold: 0.78,
+        fogDensity: 0.011,
+        dprCap: 1.5,
+        // 空间交互：鼠标悬停时的最大倾角（酷狗同款：水平 ±24°、垂直 ±15°）
+        yawMax: 24,
+        pitchMax: 15,
+      }
+      const P = { ...DEFAULTS }
+      const FLAGS = { audio: true, stars: true, bloom: true, chrome: true, invertTilt: false }
+      let paused = false
+
+      /** 封面在世界空间里的边长（世界单位）。fov 30 / cameraZ 17 时可视高 ≈ 9.11 */
+      const COVER_SIZE = 6.6
+      const BLOOM_LEVELS = 5
+      /** 暂停时视觉时间速度（方案 §5.4 pausedTimeScale） */
+      const PAUSED_TIME_SCALE = 0.25
+
+      const SLIDERS = [
+        { k: 'starCount', label: '星空密度', min: 0, max: 3000, step: 100 },
+        { k: 'waveAmp', label: '水波振幅', min: 0, max: 1.2, step: 0.01 },
+        { k: 'waveSpeed', label: '水波速度', min: 0, max: 6, step: 0.02 },
+        { k: 'reliefDepth', label: '浮雕深度', min: 0, max: 6, step: 0.05 },
+        { k: 'thickness', label: '点云厚度', min: 0, max: 1.5, step: 0.01 },
+        { k: 'edgeRoughness', label: '边缘散射', min: 0, max: 2, step: 0.02 },
+        { k: 'pointSizeMul', label: '点尺寸', min: 0.6, max: 2, step: 0.01 },
+        { k: 'coverAlpha', label: '点透明度', min: 0, max: 1, step: 0.01 },
+        { k: 'bloomStrength', label: 'Bloom 强度', min: 0, max: 2, step: 0.01 },
+        { k: 'bloomThreshold', label: 'Bloom 阈值', min: 0, max: 1, step: 0.01 },
+        { k: 'fogDensity', label: '雾浓度', min: 0, max: 0.05, step: 0.001 },
+        { k: 'cameraZ', label: '相机距离', min: 12, max: 24, step: 0.1 },
+        { k: 'fov', label: '视场角', min: 24, max: 45, step: 0.5 },
+        { k: 'yawMax', label: '水平倾角', min: 0, max: 40, step: 1 },
+        { k: 'pitchMax', label: '垂直倾角', min: 0, max: 30, step: 1 },
+        { k: 'dprCap', label: 'DPR 上限', min: 1, max: 2, step: 0.05 },
+      ]
+
+      // ════════════════════════════════════════════════════════════════════
+      // 1. WebGL2 初始化
+      // ════════════════════════════════════════════════════════════════════
+      const canvas = document.getElementById('stage')
+      const gl = canvas.getContext('webgl2', {
+        alpha: false,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        powerPreference: 'high-performance',
+        preserveDrawingBuffer: false,
+      })
+      if (!gl) {
+        document.getElementById('fallback').hidden = false
+        document.getElementById('ui').style.display = 'none'
+        throw new Error('WebGL2 unavailable')
+      }
+      const extFloat = gl.getExtension('EXT_color_buffer_float')
+      document.getElementById('glver').textContent = extFloat ? 'RGBA16F' : 'RGBA8'
+      if (!extFloat) console.warn('[dbg] 无 EXT_color_buffer_float，Bloom 降级到 RGBA8')
+
+      // ── 小工具：着色器编译 / program 包装 ──
+      function compile(type, src) {
+        const sh = gl.createShader(type)
+        gl.shaderSource(sh, src)
+        gl.compileShader(sh)
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+          const log = gl.getShaderInfoLog(sh)
+          gl.deleteShader(sh)
+          throw new Error('着色器编译失败: ' + log)
+        }
+        return sh
+      }
+
+      function makeProgram(vsSrc, fsSrc) {
+        const p = gl.createProgram()
+        gl.attachShader(p, compile(gl.VERTEX_SHADER, vsSrc))
+        gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fsSrc))
+        gl.linkProgram(p)
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+          throw new Error('program 链接失败: ' + gl.getProgramInfoLog(p))
+        }
+        const cache = new Map()
+        return {
+          prog: p,
+          use() {
+            gl.useProgram(p)
+            return this
+          },
+          loc(n) {
+            if (!cache.has(n)) cache.set(n, gl.getUniformLocation(p, n))
+            return cache.get(n)
+          },
+          f(n, v) {
+            gl.uniform1f(this.loc(n), v)
+            return this
+          },
+          i(n, v) {
+            gl.uniform1i(this.loc(n), v)
+            return this
+          },
+          v2(n, x, y) {
+            gl.uniform2f(this.loc(n), x, y)
+            return this
+          },
+          v3(n, a) {
+            gl.uniform3f(this.loc(n), a[0], a[1], a[2])
+            return this
+          },
+          m4(n, m) {
+            gl.uniformMatrix4fv(this.loc(n), false, m)
+            return this
+          },
+        }
+      }
+
+      // ── 全屏三角形（一次绑定，所有全屏 pass 共用） ──
+      const triVao = gl.createVertexArray()
+      gl.bindVertexArray(triVao)
+      const triBuf = gl.createBuffer()
+      gl.bindBuffer(gl.ARRAY_BUFFER, triBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
+      gl.enableVertexAttribArray(0)
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+      gl.bindVertexArray(null)
+
+      // ════════════════════════════════════════════════════════════════════
+      // 2. 着色器
+      // ════════════════════════════════════════════════════════════════════
+
+      /** 全屏 pass 通用顶点着色器：直接输出 uv */
+      const QUAD_VERT = `#version 300 es
+out vec2 vUv;
+void main() {
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  vUv = p;
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`
+
+      // ── 2.1 背景：暗色径向渐变 + 暗角 + 噪点（噪点是为了压色带） ──
+      const BG_FRAG = `#version 300 es
+
+precision highp float;
+in vec2 vUv;
+out vec4 o;
+uniform vec3 uBase;
+uniform vec3 uPrimary;
+uniform vec2 uRes;
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+void main() {
+  vec2 c = vUv - 0.5;
+  c.x *= uRes.x / uRes.y;
+  float r = length(c);
+  // 背景必须「几乎纯黑」。粒子空间的主角是发光的点云，背景一旦有亮度，
+  // 点与背景的对比就塌了，整幅画面会发灰、像隔着一层雾看马赛克图。
+  vec3 col = uBase * 0.10;
+  col += uPrimary * 0.085 * smoothstep(0.82, 0.0, r);
+  col *= 1.0 - 0.88 * smoothstep(0.14, 1.0, r);
+  col += (hash(vUv * uRes) - 0.5) * 0.004;
+  o = vec4(max(col, 0.0), 1.0);
+}`
+
+      // ── 2.2 星空 ──
+      const STAR_VERT = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec2 aSeed;   // x: 闪烁相位  y: 配色混合
+uniform mat4 uProj;
+uniform mat4 uView;
+uniform float uTime;
+uniform float uCameraZ;
+uniform float uStarPx;
+uniform vec3 uC1;
+uniform vec3 uC2;
+uniform vec3 uC3;
+out vec3 vColor;
+out float vAlpha;
+void main() {
+  // 整体绕 Y 轴缓慢旋转（单个角度，不逐点错相位）
+  float a = uTime * 0.01;
+  float c = cos(a), s = sin(a);
+  vec3 p = vec3(c * aPos.x + s * aPos.z, aPos.y, -s * aPos.x + c * aPos.z);
+  vec4 mv = uView * vec4(p, 1.0);
+  gl_Position = uProj * mv;
+  float dist = -mv.z;
+  gl_PointSize = clamp(uStarPx * (uCameraZ / max(dist, 1.0)) * (0.55 + aSeed.x * 0.9), 1.0, 9.0);
+  float tw = 0.55 + 0.45 * sin(uTime * (1.1 + aSeed.x * 2.6) + aSeed.x * 6.2831);
+  vec3 base = mix(mix(uC1, uC2, aSeed.y), uC3, step(0.72, aSeed.y));
+  vColor = base * tw;
+  // 远处的星淡出，避免整屏平均亮度被拉高
+  vAlpha = (0.28 + 0.52 * tw) * smoothstep(74.0, 12.0, dist);
+}`
+
+      const STAR_FRAG = `#version 300 es
+precision highp float;
+in vec3 vColor;
+in float vAlpha;
+out vec4 o;
+void main() {
+  vec2 q = gl_PointCoord - 0.5;
+  float d = dot(q, q) * 4.0;           // 0 中心 → 1 边缘
+  float a = 1.0 - smoothstep(0.25, 1.0, d);
+  o = vec4(vColor * a, a * vAlpha);
+}`
+
+      // ── 2.3 封面点云 ──
+      //
+      // 顶点属性交错布局（stride 40B）：pos3 | color3(线性) | size | phase | grad | lum(sRGB)
+      // 关键修正见文件头注释 1–5 条。
+      const COVER_VERT = `#version 300 es
+
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aColor;
+layout(location = 2) in float aSize;
+layout(location = 3) in float aPhase;
+layout(location = 4) in float aGrad;
+layout(location = 5) in float aLum;
+
+uniform mat4 uProj;
+uniform mat4 uView;
+uniform float uTime;
+uniform float uCameraZ;
+uniform float uCellPx;        // 一格在屏幕上的设备像素尺寸
+uniform float uPointSizeMul;
+uniform float uReliefDepth;
+uniform float uThickness;
+uniform float uWaveAmp;
+uniform float uWaveSpeed;
+uniform float uEdgeRoughness;
+uniform float uFogDensity;
+uniform float uCoverAlpha;
+uniform float uBrightness;
+uniform float uHalfW;
+uniform float uHalfH;
+uniform float uRms;
+uniform float uLow;
+uniform float uOnset;
+uniform float uFade;
+uniform vec3 uPrimary;   // 封面主色：给暗部补一层底光
+uniform mat4 uModel;     // 模型旋转（鼠标倾斜 / 切歌转场），由 JS 每帧算好
+
+out vec3 vColor;
+out float vAlpha;
+
+void main() {
+  vec3 p = aPos;
+
+  // ① 边缘权重用**旋转前**的原始坐标算，否则散射会跟着旋转、和封面边界错位
+  float edge = smoothstep(0.50, 0.96, max(abs(p.x) / uHalfW, abs(p.y) / uHalfH));
+
+  // ② 亮度浮雕：基准 0.35（多数封面的中位亮度在 0.3 上下），亮部前凸、暗部后凹。
+  //    深度必须够大：cameraZ 15 时 1 个世界单位约等于画面高的 7%，
+  //    深度不足 1 的话点云看起来就是一张平贴的图片，完全没有浮雕感。
+  p.z += (aLum - 0.35) * uReliefDepth * (1.0 + uLow * 0.18);
+
+  // ③ 每点厚度抖动：让点云有「体积」，而不是一层纸
+  p.z += (aPhase - 0.5) * uThickness;
+
+  // ④ 定向水波：主方向 + 二次谐波 + 斜向细波 + 逐点细颤
+  vec2 dir = normalize(vec2(0.85, 0.35));
+  float d = dot(p.xy, dir) + p.z * 0.6;
+  float wave =
+    sin(d * 5.5 + uTime * uWaveSpeed) * 0.55 +
+    sin(d * 12.0 - uTime * uWaveSpeed * 1.7) * 0.25 +
+    sin((p.x + p.y) * 9.0 + uTime * 2.3) * 0.20 +
+    sin(uTime * 3.1 + aPhase * 6.2831) * 0.05;
+  p.z += wave * uWaveAmp * (0.25 + uRms * 1.6);
+
+  // ⑤ 边缘飞散：越靠边越松，音频能量放大，形成一圈星尘
+  float scat = edge * uEdgeRoughness * (0.35 + uRms * 1.8);
+  p.xy += normalize(p.xy + vec2(1e-4)) * scat * 0.45;
+  p.z += scat * 1.10;
+
+  // ⑥ 模型旋转：鼠标倾斜 + 切歌转场，由 JS 每帧算好矩阵传进来。
+  //    这里**不能**再叠一层 sin(uTime) 的自主摆动——姿态必须只有一个来源，
+  //    否则歌词读到的 yaw/pitch 会和点云的实际角度错开，两块就脱节了。
+  //    旋转发生在世界原点，而点云本身以原点为中心（上抬是在 view 矩阵里做的），
+  //    所以轴心正好是封面平面中心，与 CSS 的 transform-origin:50% 50% 语义一致。
+  p = (uModel * vec4(p, 1.0)).xyz;
+
+  vec4 mv = uView * vec4(p, 1.0);
+  gl_Position = uProj * mv;
+  float dist = -mv.z;
+
+  // ⑦ 点尺寸只由投影几何推导。**不要**再乘亮度系数：亮部点一变大就盖住相邻点，
+  //    整块亮区糊成一个白团（实测 aLum 参与尺寸时，白色标题会直接烧掉）。
+  //    点的大小保持均匀，亮度差异交给颜色和 Bloom 去表达。
+  gl_PointSize = clamp(
+    uCellPx * (uCameraZ / max(dist, 1.0)) * uPointSizeMul * aSize * (1.0 + uOnset * 0.35),
+    1.0, 64.0
+  );
+
+  // ⑧ 颜色做适度对比拉伸：暗部保住颜色、亮部推到过曝，再由 Bloom 溢出光晕。
+  //    注意「适度」——压到 0.22 倍时整个封面只剩白色标题可见，其余全黑；
+  //    拉到 2.6 倍时亮部又烧成一片。实测 0.85 / 1.5 才是「整张封面都在发光」的平衡点。
+  vColor = aColor * (0.85 + aLum * 1.5) * (1.0 + aGrad * 0.35) * uBrightness;
+
+  // ⑨ 暗部底光：封面里接近纯黑的区域（剪影、暗角）如果不补光，点阵会整块消失，
+  //    画面下半部分就成了空洞。用封面主色给暗部染一层极弱的光，
+  //    既保住「点」的存在感，又不会把暗部提亮到失去层次。
+  vColor += uPrimary * 0.11 * pow(1.0 - aLum, 1.6);
+
+  // ⑨ 水波用亮度表达：z 起伏在正视透视下几乎不产生位移（x_ndc 只差几个百分点），
+  //    纯靠 z 做出来的「水波」肉眼看不见。让波峰更亮，波纹才会真的流动起来。
+  vColor *= 1.0 + wave * 0.55 * uWaveAmp;
+
+  // ⑩ 饱和度提升：点云是视觉主角，去饱和会让整块看起来「脏」。封面主色本身饱和度
+  //    很高（霓虹/落日），经线性化和 ACES 之后会被压灰，这里补回来。
+  float gray = dot(vColor, vec3(0.2126, 0.7152, 0.0722));
+  vColor = max(mix(vec3(gray), vColor, 1.38), 0.0);
+
+  float fog = exp(-pow(max(dist - uCameraZ, 0.0), 2.0) * uFogDensity);
+  // 暗部略透但不要消失：整张封面都得看得见，只是暗处更「空」
+  vAlpha = clamp(uCoverAlpha, 0.0, 1.0) * fog * uFade * (0.80 + aLum * 0.30);
+}`
+
+      const COVER_FRAG = `#version 300 es
+
+precision highp float;
+in vec3 vColor;
+in float vAlpha;
+out vec4 o;
+void main() {
+  // 实心圆 + 窄羽化。羽化范围一大（例如 0.06）在 1~2px 的点上会糊成灰雾，
+  // 整张封面就变成「打了马赛克的照片」而不是「一颗颗光点」。
+  vec2 q = gl_PointCoord - 0.5;
+  float d = length(q) * 2.0;
+  float a = 1.0 - smoothstep(0.55, 1.0, d);
+  if (a <= 0.002) discard;
+  o = vec4(vColor, a * vAlpha);
+}`
+
+      // ── 2.4 Bloom ──
+      const BRIGHT_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 o;
+uniform sampler2D uTex;
+uniform float uThreshold;
+void main() {
+  vec3 c = texture(uTex, vUv).rgb;
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  // soft knee：阈值附近平滑过渡，避免硬边
+  float knee = max(uThreshold * 0.6, 1e-4);
+  float soft = clamp(l - uThreshold + knee, 0.0, 2.0 * knee);
+  soft = soft * soft / (4.0 * knee);
+  float contrib = max(soft, l - uThreshold) / max(l, 1e-4);
+  o = vec4(c * contrib, 1.0);
+}`
+
+      const DOWN_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 o;
+uniform sampler2D uTex;
+uniform vec2 uTexel;
+void main() {
+  // 4 次双线性采样 = 4×4 盒式降采样
+  vec3 s = texture(uTex, vUv + uTexel * vec2(-1.0, -1.0)).rgb;
+  s += texture(uTex, vUv + uTexel * vec2(1.0, -1.0)).rgb;
+  s += texture(uTex, vUv + uTexel * vec2(-1.0, 1.0)).rgb;
+  s += texture(uTex, vUv + uTexel * vec2(1.0, 1.0)).rgb;
+  o = vec4(s * 0.25, 1.0);
+}`
+
+      const BLUR_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 o;
+uniform sampler2D uTex;
+uniform vec2 uDir;    // 一个方向的 texel 偏移
+void main() {
+  // 5 tap 高斯（借线性采样等效 9 tap）
+  vec3 c = texture(uTex, vUv).rgb * 0.2270270270;
+  c += texture(uTex, vUv + uDir * 1.3846153846).rgb * 0.3162162162;
+  c += texture(uTex, vUv - uDir * 1.3846153846).rgb * 0.3162162162;
+  c += texture(uTex, vUv + uDir * 3.2307692308).rgb * 0.0702702703;
+  c += texture(uTex, vUv - uDir * 3.2307692308).rgb * 0.0702702703;
+  o = vec4(c, 1.0);
+}`
+
+      const UP_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 o;
+uniform sampler2D uTex;
+uniform vec2 uTexel;
+void main() {
+  // tent 上采样，配合加法混合叠回上一级
+  vec3 s = texture(uTex, vUv).rgb * 4.0;
+  s += texture(uTex, vUv + uTexel * vec2(-1.0, 0.0)).rgb * 2.0;
+  s += texture(uTex, vUv + uTexel * vec2(1.0, 0.0)).rgb * 2.0;
+  s += texture(uTex, vUv + uTexel * vec2(0.0, -1.0)).rgb * 2.0;
+  s += texture(uTex, vUv + uTexel * vec2(0.0, 1.0)).rgb * 2.0;
+  s += texture(uTex, vUv + uTexel * vec2(-1.0, -1.0)).rgb;
+  s += texture(uTex, vUv + uTexel * vec2(1.0, -1.0)).rgb;
+  s += texture(uTex, vUv + uTexel * vec2(-1.0, 1.0)).rgb;
+  s += texture(uTex, vUv + uTexel * vec2(1.0, 1.0)).rgb;
+  o = vec4(s / 16.0, 1.0);
+}`
+
+      const COMPOSITE_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 o;
+uniform sampler2D uScene;
+uniform sampler2D uBloom;
+uniform float uStrength;
+void main() {
+  vec3 c = texture(uScene, vUv).rgb + texture(uBloom, vUv).rgb * uStrength;
+  // ACES 近似 tone map → sRGB
+  c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
+  o = vec4(pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+}`
+
+      const progBg = makeProgram(QUAD_VERT, BG_FRAG)
+      const progStar = makeProgram(STAR_VERT, STAR_FRAG)
+      const progCover = makeProgram(COVER_VERT, COVER_FRAG)
+      const progBright = makeProgram(QUAD_VERT, BRIGHT_FRAG)
+      const progDown = makeProgram(QUAD_VERT, DOWN_FRAG)
+      const progBlur = makeProgram(QUAD_VERT, BLUR_FRAG)
+      const progUp = makeProgram(QUAD_VERT, UP_FRAG)
+      const progComposite = makeProgram(QUAD_VERT, COMPOSITE_FRAG)
+
+      // ════════════════════════════════════════════════════════════════════
+      // 3. 渲染目标（场景 FBO + Bloom mip 链）
+      // ════════════════════════════════════════════════════════════════════
+      const RT_INTERNAL = extFloat ? gl.RGBA16F : gl.RGBA8
+      const RT_TYPE = extFloat ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE
+
+      function makeFBO(w, h) {
+        const tex = gl.createTexture()
+        gl.bindTexture(gl.TEXTURE_2D, tex)
+        gl.texImage2D(gl.TEXTURE_2D, 0, RT_INTERNAL, w, h, 0, gl.RGBA, RT_TYPE, null)
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+        const fbo = gl.createFramebuffer()
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo)
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0)
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+        return { tex, fbo, w, h }
+      }
+
+      function disposeFBO(t) {
+        if (!t) return
+        gl.deleteTexture(t.tex)
+        gl.deleteFramebuffer(t.fbo)
+      }
+
+      let RT = null
+      let drawCalls = 0
+
+      function buildTargets(w, h) {
+        if (RT) {
+          disposeFBO(RT.scene)
+          RT.levels.forEach(disposeFBO)
+          RT.tmps.forEach(disposeFBO)
+        }
+        const levels = []
+        const tmps = []
+        let cw = Math.max(1, Math.floor(w / 2))
+        let ch = Math.max(1, Math.floor(h / 2))
+        for (let i = 0; i < BLOOM_LEVELS; i++) {
+          levels.push(makeFBO(cw, ch))
+          tmps.push(makeFBO(cw, ch))
+          cw = Math.max(1, Math.floor(cw / 2))
+          ch = Math.max(1, Math.floor(ch / 2))
+        }
+        RT = { scene: makeFBO(w, h), levels, tmps, w, h }
+      }
+
+      /** 绑定目标并设置视口，然后画全屏三角形 */
+      function fullscreenPass(target) {
+        if (target) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo)
+          gl.viewport(0, 0, target.w, target.h)
+        } else {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+          gl.viewport(0, 0, canvas.width, canvas.height)
+        }
+        gl.bindVertexArray(triVao)
+        gl.drawArrays(gl.TRIANGLES, 0, 3)
+        gl.bindVertexArray(null)
+        drawCalls++
+      }
+
+      // ════════════════════════════════════════════════════════════════════
+      // 4. 封面 → 点云
+      // ════════════════════════════════════════════════════════════════════
+      const cloudCanvas = document.createElement('canvas')
+      const cloudCtx = cloudCanvas.getContext('2d', { willReadFrequently: true })
+
+      /** 确定性 hash：同一点每次重建得到相同相位，避免切画质时点阵闪烁 */
+      function hash1(n) {
+        const x = Math.sin(n * 12.9898) * 43758.5453
+        return x - Math.floor(x)
+      }
+
+      const s2l = (v) => Math.pow(v / 255, 2.2)
+
+      /**
+       * 把图片重建成点云。
+       * @returns {{data: Float32Array, count: number, grid: number, half: number}}
+       */
+      function buildCloud(src, grid) {
+        cloudCanvas.width = grid
+        cloudCanvas.height = grid
+        // 居中裁正方形（封面统一方裁，与方案 §6.1 一致）
+        const side = Math.min(src.width, src.height)
+        cloudCtx.clearRect(0, 0, grid, grid)
+        cloudCtx.drawImage(
+          src,
+          (src.width - side) / 2,
+          (src.height - side) / 2,
+          side,
+          side,
+          0,
+          0,
+          grid,
+          grid,
+        )
+        const px = cloudCtx.getImageData(0, 0, grid, grid).data
+
+        // 亮度平面（sRGB），供 Sobel 与浮雕使用
+        const lum = new Float32Array(grid * grid)
+        for (let i = 0, n = grid * grid; i < n; i++) {
+          const o = i * 4
+          lum[i] = (0.2126 * px[o] + 0.7152 * px[o + 1] + 0.0722 * px[o + 2]) / 255
+        }
+
+        const FLOATS = 10
+        const data = new Float32Array(grid * grid * FLOATS)
+        const step = COVER_SIZE / (grid - 1)
+        const half = COVER_SIZE / 2
+        let w = 0
+
+        for (let row = 0; row < grid; row++) {
+          for (let col = 0; col < grid; col++) {
+            const i = row * grid + col
+            const o = i * 4
+
+            // Sobel（边界夹取）
+            const xm = col > 0 ? col - 1 : 0
+            const xp = col < grid - 1 ? col + 1 : grid - 1
+            const ym = row > 0 ? row - 1 : 0
+            const yp = row < grid - 1 ? row + 1 : grid - 1
+            const gx =
+              -lum[ym * grid + xm] -
+              2 * lum[row * grid + xm] -
+              lum[yp * grid + xm] +
+              lum[ym * grid + xp] +
+              2 * lum[row * grid + xp] +
+              lum[yp * grid + xp]
+            const gy =
+              -lum[ym * grid + xm] -
+              2 * lum[ym * grid + col] -
+              lum[ym * grid + xp] +
+              lum[yp * grid + xm] +
+              2 * lum[yp * grid + col] +
+              lum[yp * grid + xp]
+            const grad = Math.min(1, Math.sqrt(gx * gx + gy * gy) * 2.2)
+
+            data[w++] = (col / (grid - 1) - 0.5) * COVER_SIZE
+            data[w++] = (0.5 - row / (grid - 1)) * COVER_SIZE
+            data[w++] = 0
+            data[w++] = s2l(px[o])
+            data[w++] = s2l(px[o + 1])
+            data[w++] = s2l(px[o + 2])
+            data[w++] = 0.9 + hash1(i + 7) * 0.2
+            data[w++] = hash1(i)
+            data[w++] = grad
+            data[w++] = lum[i]
+          }
+        }
+        // ── 按亮度（≈ 浮雕高度）由远到近排序 ──
+        // 关掉深度测试后，遮挡关系完全由绘制顺序决定。按 z 从远到近画，亮部（前凸）
+        // 就会覆盖暗部（后凹），点云才有「浮起来」的立体感；不排序的话远处的点会
+        // 随机盖住近处的点，整块看起来是平的。
+        // 排序只在切封面/切画质时做一次，不进每帧开销。
+        const count = grid * grid
+        const order = new Uint32Array(count)
+        for (let i = 0; i < count; i++) order[i] = i
+        order.sort((a, b) => lum[a] - lum[b])
+        const sorted = new Float32Array(count * FLOATS)
+        for (let k = 0; k < count; k++) {
+          const src = order[k] * FLOATS
+          sorted.set(data.subarray(src, src + FLOATS), k * FLOATS)
+        }
+
+        return { data: sorted, count, grid, half, step }
+      }
+
+      /** 渐变兜底点云：封面取不到时用它，保证画面不空（方案 §6.7） */
+      function buildFallbackCloud(grid, c1, c2) {
+        const c = document.createElement('canvas')
+        c.width = c.height = 128
+        const g = c.getContext('2d')
+        const grad = g.createRadialGradient(64, 64, 4, 64, 64, 90)
+        grad.addColorStop(0, c1)
+        grad.addColorStop(1, c2)
+        g.fillStyle = grad
+        g.fillRect(0, 0, 128, 128)
+        return buildCloud(c, grid)
+      }
+
+      // ── 封面点云 VAO ──
+      const coverVao = gl.createVertexArray()
+      const coverVbo = gl.createBuffer()
+      gl.bindVertexArray(coverVao)
+      gl.bindBuffer(gl.ARRAY_BUFFER, coverVbo)
+      const STRIDE = 10 * 4
+      const ATTRS = [
+        [0, 3, 0],
+        [1, 3, 12],
+        [2, 1, 24],
+        [3, 1, 28],
+        [4, 1, 32],
+        [5, 1, 36],
+      ]
+      for (const [loc, size, off] of ATTRS) {
+        gl.enableVertexAttribArray(loc)
+        gl.vertexAttribPointer(loc, size, gl.FLOAT, false, STRIDE, off)
+      }
+      gl.bindVertexArray(null)
+
+      let cloudCount = 0
+      function uploadCloud(cloud) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, coverVbo)
+        gl.bufferData(gl.ARRAY_BUFFER, cloud.data, gl.STATIC_DRAW)
+        cloudCount = cloud.count
+        cloudHalf = cloud.half
+        cloudStep = cloud.step
+        document.getElementById('pts').textContent = cloud.count.toLocaleString('en-US')
+      }
+      let cloudHalf = COVER_SIZE / 2
+      let cloudStep = COVER_SIZE / (DEFAULTS.grid - 1)
+
+      // ── 星空 VAO ──
+      const STAR_MAX = 3000
+      const starVao = gl.createVertexArray()
+      const starVbo = gl.createBuffer()
+      gl.bindVertexArray(starVao)
+      gl.bindBuffer(gl.ARRAY_BUFFER, starVbo)
+      const starData = new Float32Array(STAR_MAX * 5)
+      for (let i = 0; i < STAR_MAX; i++) {
+        // 不要用球壳！fov 30° 时可见锥体只占整个球面立体角约 1.7%，
+        // 2000 颗球壳星里落进画面的不到 40 颗，再被距离雾衰减掉一半，
+        // 结果是「星空参数调到 3000 也看不见一颗星」。
+        // 改为在相机前方的扁盒里均匀撒点，可见数量才与参数成正比。
+        starData[i * 5] = (Math.random() * 2 - 1) * 34
+        starData[i * 5 + 1] = (Math.random() * 2 - 1) * 24
+        starData[i * 5 + 2] = 8 - Math.random() * 62
+        starData[i * 5 + 3] = Math.random()
+        starData[i * 5 + 4] = Math.random()
+      }
+      gl.bufferData(gl.ARRAY_BUFFER, starData, gl.STATIC_DRAW)
+      gl.enableVertexAttribArray(0)
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0)
+      gl.enableVertexAttribArray(1)
+      gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12)
+      gl.bindVertexArray(null)
+
+      // ════════════════════════════════════════════════════════════════════
+      // 5. 程序化「封面」—— 预览页没有真实曲库，用一张有明暗层次的抽象图代替
+      // ════════════════════════════════════════════════════════════════════
+      function makeDemoCover(seed = 0) {
+        // 程序化「日落海面」：有明确的前（近山）/中（水面）/后（远山、天空）层次，
+        // 亮度跨度大，最能体现浮雕、水波和 Bloom。用纯白大字做 demo 会必然过曝，
+        // 完全看不出点云的结构。
+        const S = 1024
+        const c = document.createElement('canvas')
+        c.width = c.height = S
+        const g = c.getContext('2d')
+
+        const themes = [
+          {
+            sky: ['#060a1a', '#1d1740', '#6d3568', '#f07a4b'],
+            sun: '#ffe6b8',
+            hillFar: '#1a1030',
+            hillNear: '#06040f',
+            refl: 'rgba(255,180,120,',
+          },
+          {
+            sky: ['#03121a', '#0b3446', '#2b7d84', '#cfe8a6'],
+            sun: '#f6ffd6',
+            hillFar: '#0a2028',
+            hillNear: '#020c10',
+            refl: 'rgba(200,240,180,',
+          },
+          {
+            sky: ['#120512', '#3a0f2e', '#8f2a3c', '#ff8a5c'],
+            sun: '#ffeac6',
+            hillFar: '#240a18',
+            hillNear: '#08030a',
+            refl: 'rgba(255,150,120,',
+          },
+        ]
+        const th = themes[seed % themes.length]
+
+        // 天空渐变
+        const sky = g.createLinearGradient(0, 0, 0, S * 0.8)
+        th.sky.forEach((col, i) => sky.addColorStop(i / (th.sky.length - 1), col))
+        g.fillStyle = sky
+        g.fillRect(0, 0, S, S)
+
+        // 星点
+        for (let i = 0; i < 200; i++) {
+          g.globalAlpha = 0.2 + Math.random() * 0.55
+          g.fillStyle = '#ffffff'
+          g.beginPath()
+          g.arc(Math.random() * S, Math.random() * S * 0.46, Math.random() * 1.7 + 0.3, 0, 6.284)
+          g.fill()
+        }
+        g.globalAlpha = 1
+
+        // 太阳 + 光晕
+        const cx = S * 0.63
+        const cy = S * 0.53
+        const R = S * 0.105
+        const halo = g.createRadialGradient(cx, cy, R * 0.3, cx, cy, R * 3.6)
+        halo.addColorStop(0, th.sun)
+        halo.addColorStop(0.3, 'rgba(255,196,130,0.34)')
+        halo.addColorStop(1, 'rgba(0,0,0,0)')
+        g.globalCompositeOperation = 'lighter'
+        g.fillStyle = halo
+        g.fillRect(0, 0, S, S)
+        g.globalCompositeOperation = 'source-over'
+        g.fillStyle = th.sun
+        g.beginPath()
+        g.arc(cx, cy, R, 0, 6.284)
+        g.fill()
+
+        // 云条（横向柔光，制造中间调的层次）
+        g.globalCompositeOperation = 'lighter'
+        for (let i = 0; i < 5; i++) {
+          const y = S * (0.28 + i * 0.055)
+          const h = S * (0.012 + i * 0.004)
+          const cg = g.createLinearGradient(0, y - h, 0, y + h)
+          cg.addColorStop(0, 'rgba(0,0,0,0)')
+          cg.addColorStop(0.5, 'rgba(255,186,150,0.16)')
+          cg.addColorStop(1, 'rgba(0,0,0,0)')
+          g.fillStyle = cg
+          g.fillRect(0, y - h, S, h * 2)
+        }
+        g.globalCompositeOperation = 'source-over'
+
+        // 两层山脊（暗部，浮雕的后凹层）
+        const ridge = (baseY, amp, color, phase) => {
+          g.fillStyle = color
+          g.beginPath()
+          g.moveTo(0, S)
+          g.lineTo(0, baseY)
+          for (let i = 0; i <= 10; i++) {
+            const x = (i / 10) * S
+            const y = baseY - Math.sin(i * 1.35 + phase) * amp - (i % 2 ? amp * 0.55 : 0)
+            g.lineTo(x, y)
+          }
+          g.lineTo(S, S)
+          g.closePath()
+          g.fill()
+        }
+        ridge(S * 0.70, S * 0.05, th.hillFar, 0.4)
+        ridge(S * 0.81, S * 0.075, th.hillNear, 2.1)
+
+        // 水面上的太阳倒影
+        const refl = g.createLinearGradient(0, S * 0.83, 0, S)
+        refl.addColorStop(0, th.refl + '0.6)')
+        refl.addColorStop(1, th.refl + '0.04)')
+        g.globalCompositeOperation = 'lighter'
+        g.fillStyle = refl
+        g.fillRect(cx - S * 0.045, S * 0.83, S * 0.09, S * 0.17)
+        g.globalCompositeOperation = 'source-over'
+        return c
+      }
+
+      /** 从封面粗提配色：主色取饱和像素均值，基色取整体暗化 */
+      function extractPalette(src) {
+        const c = document.createElement('canvas')
+        c.width = c.height = 32
+        const g = c.getContext('2d', { willReadFrequently: true })
+        g.drawImage(src, 0, 0, 32, 32)
+        const d = g.getImageData(0, 0, 32, 32).data
+        let sr = 0,
+          sg = 0,
+          sb = 0,
+          n = 0
+        let pr = 0,
+          pg = 0,
+          pb = 0,
+          pn = 0
+        for (let i = 0; i < d.length; i += 4) {
+          const r = d[i],
+            gg = d[i + 1],
+            b = d[i + 2]
+          sr += r
+          sg += gg
+          sb += b
+          n++
+          const mx = Math.max(r, gg, b)
+          const mn = Math.min(r, gg, b)
+          const sat = mx === 0 ? 0 : (mx - mn) / mx
+          if (sat > 0.45 && mx > 90) {
+            pr += r
+            pg += gg
+            pb += b
+            pn++
+          }
+        }
+        const mean = [sr / n / 255, sg / n / 255, sb / n / 255]
+        const prim = pn > 8 ? [pr / pn / 255, pg / pn / 255, pb / pn / 255] : [0.35, 0.45, 1.0]
+        const lin = (v) => Math.pow(Math.min(1, Math.max(0, v)), 2.2)
+        const rgb = prim.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255))
+        return {
+          base: mean.map((v) => lin(v * 0.55)),
+          primary: prim.map(lin),
+          accent: prim.map((v) => lin(Math.min(1, v * 1.35 + 0.1))),
+          // 给 DOM 层用的辉光色（歌词大字的光晕、进度条渐变）
+          cssGlow: `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0.62)`,
+        }
+      }
+
+      let palette = {
+        base: [0.02, 0.03, 0.06],
+        primary: [0.1, 0.2, 0.9],
+        accent: [0.5, 0.7, 1.0],
+      }
+      let coverImage = makeDemoCover(0)
+      // 切封面淡入：用「每帧累加的进度」而不是两个时间戳相减。
+      // 时间戳相减在 rAF 时间基准与 performance.now() 基准不一致时（无头/虚拟时间、
+      // 某些嵌入环境）会算出负值，淡入系数变负 → 整片点云被 alpha<0 吃掉、什么都不显示。
+      let fade = 1
+      const FADE_SEC = 0.32
+      let coverSeq = 0
+
+      function applyCover(img) {
+        coverImage = img
+        palette = extractPalette(img)
+        document.documentElement.style.setProperty('--np-glow', palette.cssGlow)
+        const t0 = performance.now()
+        const cloud = buildCloud(img, P.grid)
+        uploadCloud(cloud)
+        fade = 0
+        // 切歌转场：新封面从侧倾姿态随转随淡入，落定到正面
+        // （还原酷狗 preCoverRotateY + FadeOut-FadeIn 那套：左右交替，不是固定一边）
+        coverSeq++
+        POSE.yaw = (coverSeq % 2 === 0 ? -1 : 1) * 25 * DEG
+        POSE.vy = 0
+        POSE.pitch *= 0.3
+        POSE.vp = 0
+        console.debug(
+          '[dbg] 粒子点云 ' + P.grid + '² ' + cloud.count.toLocaleString('en-US') + ' 点 ' +
+            (performance.now() - t0).toFixed(1) + 'ms',
+        )
+      }
+
+      // ════════════════════════════════════════════════════════════════════
+      // 6. 矩阵
+      // ════════════════════════════════════════════════════════════════════
+      function perspective(fovDeg, aspect, near, far) {
+        const f = 1 / Math.tan((fovDeg * Math.PI) / 360)
+        const nf = 1 / (near - far)
+        const m = new Float32Array(16)
+        m[0] = f / aspect
+        m[5] = f
+        m[10] = (far + near) * nf
+        m[11] = -1
+        m[14] = 2 * far * near * nf
+        return m
+      }
+      /** 点云整体上抬的世界单位数：底部要留给歌词与控制条（方案 §3.3 的构图） */
+      const CLOUD_LIFT = 0.42
+
+      function viewMatrix(z) {
+        const m = new Float32Array(16)
+        m[0] = 1
+        m[5] = 1
+        m[10] = 1
+        m[13] = CLOUD_LIFT
+        m[14] = -z
+        // m[15] 必须是 1。Float32Array 默认全 0，漏掉这一格时平移矩阵最后一行为 0，
+        // 顶点着色器算出的 clip.w = 0 → 所有顶点被裁掉，且 GL 不报任何错误。
+        // 表现就是「背景在、点云和星空全没了」，极难从现象反推。
+        m[15] = 1
+        return m
+      }
+
+      // ════════════════════════════════════════════════════════════════════
+      // 6.5 姿态（单一真源）：点云与歌词读同一帧同一个 yaw/pitch
+      // ════════════════════════════════════════════════════════════════════
+      //
+      // 整个粒子空间只有这一份姿态状态。每帧 rAF 里算一次阻尼值，然后在**同一次回调**里
+      // 做两件事：① 组 model 矩阵传给 renderer；② 写进歌词容器的 --ps-yaw/--ps-pitch。
+      // 两个消费方读的是同一帧的同一个数，天然零相位差。
+      //
+      // 单位约定：内部一律用**弧度**（给 WebGL 用），写 CSS 时转成 deg。
+      const POSE = {
+        yaw: 0, // 当前水平角（rad，WebGL 语义：正值 = 右侧远离观察者）
+        pitch: 0, // 当前俯仰角（rad，正值 = 顶边远离观察者 = 视点在物体上方俯视）
+        vy: 0, // 角速度（rad/s），惯性滑行靠它
+        vp: 0,
+        ty: 0, // 目标角：由鼠标位置决定
+        tp: 0,
+      }
+      const DEG = Math.PI / 180
+      /** 弹簧刚度 / 阻尼比：k 大跟手、c 大不甩过头 */
+      const POSE_K = 46
+      const POSE_C = 9.6
+
+      /**
+       * 模型矩阵：与 CSS 的 `rotateX(pitch) rotateY(yaw)` 严格同序同号。
+       *
+       * CSS 的 transform 列表是**右乘**语义：`rotateX(a) rotateY(b)` 作用于点 p
+       * 等于 Rx(a)·Ry(b)·p，所以这里也要先 Ry 再 Rx。
+       *
+       * 符号（务必不要"顺手改"）：
+       *  · yaw：CSS rotateY 正值把右缘转向屏幕外；WebGL 右手系 Ry(θ) 把 (1,0,0) 转到
+       *    (cosθ,0,-sinθ)，z 变小＝远离相机。**同号**，直接用。
+       *  · pitch：约定「正值 = 顶边远离观察者」。CSS 的 rotateX 正值就是这个效果（实测），
+       *    所以 CSS 侧直接用 +pitch；而 WebGL 右手系 y 朝上，Rx(θ) 把 (0,1,0) 转到
+       *    (0,cosθ,sinθ)，θ 为正时 z 变大＝靠近相机，**符号相反**，故 WebGL 侧用 Rx(-pitch)。
+       *    两边各自取反后效果一致；任一侧少取/多取一次负号，都会变成上下反向倾斜。
+       */
+      const modelMat = new Float32Array(16)
+      function updateModelMatrix(yaw, pitch) {
+        const cy = Math.cos(yaw)
+        const sy = Math.sin(yaw)
+        const cp = Math.cos(-pitch)
+        const sp = Math.sin(-pitch)
+        // M = Rx(-pitch) · Ry(yaw)，列主序
+        modelMat[0] = cy
+        modelMat[1] = sp * sy
+        modelMat[2] = -cp * sy
+        modelMat[3] = 0
+        modelMat[4] = 0
+        modelMat[5] = cp
+        modelMat[6] = sp
+        modelMat[7] = 0
+        modelMat[8] = sy
+        modelMat[9] = -sp * cy
+        modelMat[10] = cp * cy
+        modelMat[11] = 0
+        modelMat[12] = 0
+        modelMat[13] = 0
+        modelMat[14] = 0
+        modelMat[15] = 1
+        return modelMat
+      }
+
+      /** 半隐式欧拉 + 子步：dt 被夹到 0.1 时单步积分会发散，必须切小步 */
+      function stepPose(dt) {
+        const steps = Math.min(6, Math.max(1, Math.ceil(dt / 0.012)))
+        const h = dt / steps
+        for (let i = 0; i < steps; i++) {
+          POSE.vy += ((POSE.ty - POSE.yaw) * POSE_K - POSE.vy * POSE_C) * h
+          POSE.yaw += POSE.vy * h
+          POSE.vp += ((POSE.tp - POSE.pitch) * POSE_K - POSE.vp * POSE_C) * h
+          POSE.pitch += POSE.vp * h
+        }
+      }
+
+      // ── 鼠标采样 ──
+      // 用 window 级监听而不是 canvas 级：控制条/设置面板是浮在画布上的 DOM，
+      // 鼠标划过它们时不应中断倾斜；只有真正移出窗口才回正。
+      let pointerInside = false
+      function onPointerMove(e) {
+        const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1
+        const ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1
+        // 两个方向必须是**同一个模型**：视点跟随鼠标（相机绕着物体走）。
+        //   · 鼠标右移 → 视点右移 → 点云右侧远离（yaw 正）
+        //   · 鼠标上移 → 视点上移 → 从上方俯视 → 点云顶边远离（pitch 正 = 顶边远离）
+        // 所以 pitch 要取 **ny 的相反数**：ny 向下为正，鼠标上移时 ny<0，取反后 pitch>0。
+        // 早先这里写的是 +ny，等于垂直用「物体朝向鼠标」、水平用「视点跟随鼠标」，
+        // 两个方向反着来，手感会明显别扭。
+        // invertTilt 一次性翻转两个方向（不能只翻一个，否则水平/垂直又会不一致）
+        const sgn = FLAGS.invertTilt ? -1 : 1
+        POSE.ty = sgn * Math.max(-1, Math.min(1, nx)) * P.yawMax * DEG
+        POSE.tp = -sgn * Math.max(-1, Math.min(1, ny)) * P.pitchMax * DEG
+        pointerInside = true
+      }
+      function onPointerLeave() {
+        // 停住不动就停在当前角度（不搞空闲回正）；只有移出舞台才缓回正面
+        if (!pointerInside) return
+        pointerInside = false
+        POSE.ty = 0
+        POSE.tp = 0
+      }
+      window.addEventListener('mousemove', onPointerMove)
+      document.addEventListener('mouseleave', onPointerLeave)
+      window.addEventListener('blur', onPointerLeave)
+
+      // ── 把姿态写进歌词容器（与点云同帧同源） ──
+      const lyricEl = document.getElementById('ps-lyrics')
+      // 初值必须是「一定不等于任何合法角度」的有限数。用 NaN 会让下面的
+      // `Math.abs(x - NaN) > 0.01` 恒为 false（NaN 比较永远 false），
+      // 于是第一次永远不写、之后也永远不写 —— 变量一直是空的，歌词完全不动。
+      let lastCssYaw = -9999
+      let lastCssPitch = -9999
+      function syncLyricPose() {
+        if (!lyricEl) return
+        const yd = POSE.yaw / DEG
+        const pd = POSE.pitch / DEG
+        // 只在变化超过 0.01° 时写，避免每帧无谓的样式重算
+        if (Math.abs(yd - lastCssYaw) > 0.01) {
+          lyricEl.style.setProperty('--ps-yaw', yd.toFixed(3) + 'deg')
+          lastCssYaw = yd
+        }
+        if (Math.abs(pd - lastCssPitch) > 0.01) {
+          lyricEl.style.setProperty('--ps-pitch', pd.toFixed(3) + 'deg')
+          lastCssPitch = pd
+        }
+      }
+
+      // ════════════════════════════════════════════════════════════════════
+      // 7. 模拟音频（替代 readAudioFrame；接入 GUAQ 时换成真实特征）
+      // ════════════════════════════════════════════════════════════════════
+      const AUDIO = { low: 0, mid: 0, high: 0, rms: 0, onset: 0 }
+      const BPM = 100
+      const BEAT = (60 / BPM) * 4
+
+      function readFakeAudio(t, dt) {
+        if (!FLAGS.audio || paused) {
+          // 暂停/关闭时按 release 慢放衰减到 0，画面不会「卡在最后一帧的鼓点」
+          const k = Math.min(1, dt * 3.2)
+          AUDIO.low += (0 - AUDIO.low) * k
+          AUDIO.mid += (0 - AUDIO.mid) * k
+          AUDIO.high += (0 - AUDIO.high) * k
+          AUDIO.rms += (0 - AUDIO.rms) * k
+          AUDIO.onset += (0 - AUDIO.onset) * k
+          return AUDIO
+        }
+        const beatPos = (t % BEAT) / BEAT
+        const kick = Math.exp(-beatPos * BEAT * 7.0) // 每小节一记重拍
+        const halfBeatPos = (t % (BEAT / 2)) / (BEAT / 2)
+        const hat = Math.exp(-halfBeatPos * (BEAT / 2) * 22.0)
+        const lowT = 0.15 + 0.75 * kick
+        const midT = 0.28 + 0.22 * Math.sin(t * 0.7) + 0.18 * kick
+        const highT = 0.12 + 0.42 * hat
+        const rmsT = 0.30 + 0.55 * kick
+        const onsetT = Math.pow(kick, 3)
+
+        const attack = Math.min(1, dt * 26)
+        const release = Math.min(1, dt * 6)
+        const ease = (cur, target) => cur + (target - cur) * (target > cur ? attack : release)
+        AUDIO.low = ease(AUDIO.low, lowT)
+        AUDIO.mid = ease(AUDIO.mid, midT)
+        AUDIO.high = ease(AUDIO.high, highT)
+        AUDIO.rms = ease(AUDIO.rms, rmsT)
+        AUDIO.onset = ease(AUDIO.onset, onsetT)
+        return AUDIO
+      }
+
+      // ════════════════════════════════════════════════════════════════════
+      // 8. 尺寸
+      // ════════════════════════════════════════════════════════════════════
+      function resize() {
+        const dpr = Math.min(window.devicePixelRatio || 1, P.dprCap)
+        const w = Math.max(1, Math.round(canvas.clientWidth * dpr))
+        const h = Math.max(1, Math.round(canvas.clientHeight * dpr))
+        if (canvas.width === w && canvas.height === h && RT) return
+        canvas.width = w
+        canvas.height = h
+        buildTargets(w, h)
+      }
+
+      // ════════════════════════════════════════════════════════════════════
+      // 9. 渲染
+      // ════════════════════════════════════════════════════════════════════
+      let visTime = 0
+      let lastNow = performance.now()
+      let perspFov = -1
+      let perspHeight = -1
+      const frameTimes = []
+      const fpsEl = document.getElementById('fps')
+      const p95El = document.getElementById('p95')
+      const callsEl = document.getElementById('calls')
+
+      function draw(now) {
+        // dt 夹到 [0, 0.1]：时间基准若回退（虚拟时间/休眠唤醒），负 dt 会让 visTime 倒退、
+        // 淡入系数回落，画面出现「倒退一帧」的抖动
+        const dt = Math.min(0.1, Math.max(0, (now - lastNow) / 1000))
+        lastNow = now
+        // 时间按帧间隔累加（不是直接用 now），暂停时以 0.25× 继续走
+        visTime += dt * (paused ? PAUSED_TIME_SCALE : 1)
+
+        // 切封面淡入（每帧累加，见 fade 定义处的说明）
+        fade = Math.min(1, fade + dt / FADE_SEC)
+
+        // ── 姿态：先步进阻尼，再同帧分发给两个消费方（WebGL 矩阵 + CSS 变量）──
+        stepPose(dt)
+        updateModelMatrix(POSE.yaw, POSE.pitch)
+        syncLyricPose()
+
+        const audio = readFakeAudio(visTime, dt)
+        const W = RT.w
+        const H = RT.h
+        const proj = perspective(P.fov, W / H, 0.1, 200)
+        const view = viewMatrix(P.cameraZ)
+        // 一格世界尺寸在屏幕上的像素数（用设备像素，DPR 才正确）
+        const pxPerWorld = H / (2 * Math.tan((P.fov * Math.PI) / 360) * P.cameraZ)
+        const cellPx = cloudStep * pxPerWorld
+
+        // ── CSS perspective 与 WebGL 相机对齐 ──
+        // perspective = 视口高 / (2·tan(fov/2))，fov 30° 时约等于视口高的 1.87 倍。
+        // 只有对齐了这个值，DOM 歌词每转一度产生的透视畸变才和 WebGL 里逐点算的同源，
+        // 两块才会被看成「一块空间」，而不是「一块平面加一块平面」。
+        // 用 CSS 像素（clientHeight），不能用 canvas.height（那是设备像素，DPR≠1 时会差一倍）。
+        if (P.fov !== perspFov || canvas.clientHeight !== perspHeight) {
+          perspFov = P.fov
+          perspHeight = canvas.clientHeight
+          const persp = perspHeight / (2 * Math.tan((P.fov * Math.PI) / 360))
+          document.documentElement.style.setProperty('--ps-persp', persp.toFixed(1) + 'px')
+        }
+
+        drawCalls = 0
+
+        // ── 场景 ──
+        gl.bindFramebuffer(gl.FRAMEBUFFER, RT.scene.fbo)
+        gl.viewport(0, 0, W, H)
+        gl.disable(gl.DEPTH_TEST)
+        gl.clearColor(0, 0, 0, 1)
+        gl.clear(gl.COLOR_BUFFER_BIT)
+
+        // 背景
+        gl.disable(gl.BLEND)
+        progBg.use()
+          .v3('uBase', palette.base)
+          .v3('uPrimary', palette.primary)
+          .v2('uRes', W, H)
+        fullscreenPass(RT.scene)
+
+        // 星空（加法混合）
+        if (FLAGS.stars && P.starCount > 0) {
+          gl.enable(gl.BLEND)
+          gl.blendFunc(gl.SRC_ALPHA, gl.ONE)
+          progStar
+            .use()
+            .m4('uProj', proj)
+            .m4('uView', view)
+            .f('uTime', visTime)
+            .f('uCameraZ', P.cameraZ)
+            .f('uStarPx', 5.0 * (H / 900))
+            .v3('uC1', [1, 1, 1])
+            .v3('uC2', palette.primary)
+            .v3('uC3', palette.accent)
+          gl.bindVertexArray(starVao)
+          gl.drawArrays(gl.POINTS, 0, Math.min(P.starCount, STAR_MAX))
+          gl.bindVertexArray(null)
+          drawCalls++
+        }
+
+        // 封面点云（常规 alpha 混合，不开深度测试）
+        if (cloudCount > 0) {
+          gl.enable(gl.BLEND)
+          gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+          progCover
+            .use()
+            .m4('uProj', proj)
+            .m4('uView', view)
+            .m4('uModel', modelMat)
+            .f('uTime', visTime)
+            .f('uCameraZ', P.cameraZ)
+            .f('uCellPx', cellPx)
+            .f('uPointSizeMul', P.pointSizeMul)
+            .f('uReliefDepth', P.reliefDepth)
+            .f('uThickness', P.thickness)
+            .v3('uPrimary', palette.primary)
+            .f('uWaveAmp', P.waveAmp)
+            .f('uWaveSpeed', P.waveSpeed)
+            .f('uEdgeRoughness', P.edgeRoughness)
+            .f('uFogDensity', P.fogDensity)
+            .f('uCoverAlpha', P.coverAlpha)
+            .f('uBrightness', 1.1)
+            .f('uHalfW', cloudHalf)
+            .f('uHalfH', cloudHalf)
+            .f('uRms', audio.rms)
+            .f('uLow', audio.low)
+            .f('uOnset', audio.onset)
+            .f('uFade', fade)
+          gl.bindVertexArray(coverVao)
+          gl.drawArrays(gl.POINTS, 0, cloudCount)
+          gl.bindVertexArray(null)
+          drawCalls++
+        }
+
+        gl.disable(gl.BLEND)
+
+        // ── Bloom ──
+        if (FLAGS.bloom) {
+          // 亮度提取 → levels[0]（半分辨率）
+          gl.activeTexture(gl.TEXTURE0)
+          gl.bindTexture(gl.TEXTURE_2D, RT.scene.tex)
+          progBright.use().i('uTex', 0).f('uThreshold', P.bloomThreshold)
+          fullscreenPass(RT.levels[0])
+
+          // 逐级降采样
+          for (let i = 1; i < BLOOM_LEVELS; i++) {
+            const src = RT.levels[i - 1]
+            gl.bindTexture(gl.TEXTURE_2D, src.tex)
+            progDown.use().i('uTex', 0).v2('uTexel', 1 / src.w, 1 / src.h)
+            fullscreenPass(RT.levels[i])
+          }
+
+          // 每级可分离高斯
+          for (let i = 0; i < BLOOM_LEVELS; i++) {
+            const lv = RT.levels[i]
+            gl.bindTexture(gl.TEXTURE_2D, lv.tex)
+            progBlur.use().i('uTex', 0).v2('uDir', 1 / lv.w, 0)
+            fullscreenPass(RT.tmps[i])
+            gl.bindTexture(gl.TEXTURE_2D, RT.tmps[i].tex)
+            progBlur.use().i('uTex', 0).v2('uDir', 0, 1 / lv.h)
+            fullscreenPass(lv)
+          }
+
+          // 上采样加法叠加（tent filter）
+          gl.enable(gl.BLEND)
+          gl.blendFunc(gl.ONE, gl.ONE)
+          for (let i = BLOOM_LEVELS - 1; i > 0; i--) {
+            const src = RT.levels[i]
+            gl.bindTexture(gl.TEXTURE_2D, src.tex)
+            progUp.use().i('uTex', 0).v2('uTexel', 1 / src.w, 1 / src.h)
+            fullscreenPass(RT.levels[i - 1])
+          }
+          gl.disable(gl.BLEND)
+        }
+
+        // ── 合成到屏幕 ──
+        gl.activeTexture(gl.TEXTURE0)
+        gl.bindTexture(gl.TEXTURE_2D, RT.scene.tex)
+        gl.activeTexture(gl.TEXTURE1)
+        gl.bindTexture(gl.TEXTURE_2D, RT.levels[0].tex)
+        progComposite
+          .use()
+          .i('uScene', 0)
+          .i('uBloom', 1)
+          .f('uStrength', FLAGS.bloom ? P.bloomStrength * (1 + audio.onset * 0.35) : 0)
+        fullscreenPass(null)
+        gl.activeTexture(gl.TEXTURE0)
+
+        // ── 统计 ──
+        // 不用「累计 0.5 秒」的写法：无头/后台等 rAF 被节流的场景下帧数攒不满，
+        // HUD 会一直停在 "--"，看起来像没跑起来。改为「攒够 5 帧就按最近帧时间算」。
+        callsEl.textContent = String(drawCalls)
+        frameTimes.push(dt * 1000)
+        if (frameTimes.length > 120) frameTimes.shift()
+        if (frameTimes.length >= 1) {
+          const sorted = [...frameTimes].sort((a, b) => a - b)
+          const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]
+          p95El.textContent = p95.toFixed(1)
+          fpsEl.textContent = String(Math.round(1000 / Math.max(0.5, p95)))
+        }
+      }
+
+      function loop(now) {
+        if (document.hidden) {
+          raf = 0
+          return
+        }
+        resize()
+        draw(now)
+        tickCapsule(now)
+        tickProgress()
+        raf = requestAnimationFrame(loop)
+      }
+      let raf = 0
+
+      // ════════════════════════════════════════════════════════════════════
+      // 10. UI
+      // ════════════════════════════════════════════════════════════════════
+      const slidersBox = document.getElementById('sliders')
+      const fmt = (v, step) => (step < 0.01 ? v.toFixed(3) : step < 1 ? v.toFixed(2) : String(Math.round(v)))
+
+      for (const s of SLIDERS) {
+        const row = document.createElement('div')
+        row.className = 'row'
+        row.innerHTML =
+          '<label for="s-' + s.k + '">' + s.label + '</label>' +
+          '<input type="range" id="s-' + s.k + '" min="' + s.min + '" max="' + s.max +
+          '" step="' + s.step + '" value="' + P[s.k] + '">' +
+          '<output>' + fmt(P[s.k], s.step) + '</output>'
+        slidersBox.appendChild(row)
+        const input = row.querySelector('input')
+        const out = row.querySelector('output')
+        input.addEventListener('input', () => {
+          P[s.k] = Number(input.value)
+          out.textContent = fmt(P[s.k], s.step)
+          if (s.k === 'dprCap') resize()
+        })
+      }
+
+      const gridSel = document.getElementById('p-grid')
+      const oGrid = document.getElementById('o-grid')
+      function syncGridOut() {
+        oGrid.textContent = P.grid * P.grid + ''
+      }
+      gridSel.value = String(P.grid)
+      syncGridOut()
+      gridSel.addEventListener('change', () => {
+        P.grid = Number(gridSel.value)
+        syncGridOut()
+        // 网格变化才重建点云（方案 §6.10）
+        applyCover(coverImage)
+      })
+
+      for (const btn of document.querySelectorAll('[data-toggle]')) {
+        const k = btn.dataset.toggle
+        btn.classList.toggle('on', !!FLAGS[k])
+        btn.addEventListener('click', () => {
+          FLAGS[k] = !FLAGS[k]
+          btn.classList.toggle('on', FLAGS[k])
+          // 播放层是 DOM 叠加，不参与 WebGL，直接切显示即可
+          if (k === 'chrome') document.getElementById('np').toggleAttribute('off', !FLAGS[k])
+        })
+      }
+
+      const fileInput = document.getElementById('file')
+      document.getElementById('btn-cover').addEventListener('click', () => fileInput.click())
+      fileInput.addEventListener('change', () => {
+        const f = fileInput.files && fileInput.files[0]
+        if (!f) return
+        const img = new Image()
+        img.onload = () => {
+          applyCover(img)
+          URL.revokeObjectURL(img.src)
+        }
+        img.src = URL.createObjectURL(f)
+      })
+
+      document.getElementById('btn-reset').addEventListener('click', resetParams)
+
+      function resetParams() {
+        Object.assign(P, DEFAULTS)
+        for (const s of SLIDERS) {
+          const el = document.getElementById('s-' + s.k)
+          if (!el) continue
+          el.value = String(P[s.k])
+          el.parentElement.querySelector('output').textContent = fmt(P[s.k], s.step)
+        }
+        gridSel.value = String(P.grid)
+        syncGridOut()
+        resize()
+        applyCover(coverImage)
+      }
+
+      // 拖放换封面
+      document.addEventListener('dragover', (e) => e.preventDefault())
+      document.addEventListener('drop', (e) => {
+        e.preventDefault()
+        const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]
+        if (!f || !f.type.startsWith('image/')) return
+        const img = new Image()
+        img.onload = () => {
+          applyCover(img)
+          URL.revokeObjectURL(img.src)
+        }
+        img.src = URL.createObjectURL(f)
+      })
+
+      // ── 胶囊控制条：底部热区自动显隐 ──
+      // 鼠标进入底部 110px 立即显示；离开热区 2.5s 无操作后淡出并摘掉 pointer-events，
+      // 让出底部的倾斜采样区域。悬停胶囊本身、或鼠标停在设置面板上时强制保持。
+      const HOT_ZONE = 110
+      const HIDE_DELAY = 2500
+      const KEY_KEEP = 3000
+      const capsuleEl = document.getElementById('ps-capsule')
+      const panelEl = document.querySelector('.panel')
+      let capsuleHideAt = performance.now() + 5000
+
+      function capsuleKeep(ms) {
+        capsuleEl.removeAttribute('hidden-capsule')
+        capsuleHideAt = performance.now() + (ms || HIDE_DELAY)
+      }
+      window.addEventListener('mousemove', (e) => {
+        if (e.clientY > window.innerHeight - HOT_ZONE) capsuleKeep(HIDE_DELAY)
+      })
+      function tickCapsule(now) {
+        // 悬停胶囊 / 鼠标在设置面板上 → 保持
+        if (capsuleEl.matches(':hover') || (panelEl && panelEl.matches(':hover'))) {
+          capsuleHideAt = Math.max(capsuleHideAt, now + 400)
+          return
+        }
+        if (now >= capsuleHideAt) capsuleEl.setAttribute('hidden-capsule', '')
+      }
+
+      // 播放/暂停按钮与空格键共用同一个 paused 状态
+      const playBtn = document.getElementById('ps-play')
+      function setPaused(v) {
+        paused = v
+        playBtn.textContent = paused ? '▶' : '⏸'
+        document.getElementById('dot').style.background = paused ? '#f59e0b' : '#4ade80'
+      }
+      playBtn.addEventListener('click', () => setPaused(!paused))
+      for (const b of document.querySelectorAll('.ps-btn:not(#ps-play)')) {
+        b.addEventListener('click', () => capsuleKeep(KEY_KEEP))
+      }
+
+      // 进度条：预览页没有真实播放器，用视觉时间做一个匀速走带
+      const progressFill = document.getElementById('ps-progress-fill')
+      let lastProgress = -1
+      function tickProgress() {
+        const v = (visTime * 0.012) % 1
+        if (Math.abs(v - lastProgress) > 0.0015) {
+          progressFill.style.width = (v * 100).toFixed(2) + '%'
+          lastProgress = v
+        }
+      }
+
+      // 键盘：H 隐藏界面 / 空格 暂停 / R 重置
+      const ui = document.getElementById('ui')
+      window.addEventListener('keydown', (e) => {
+        if (e.target instanceof HTMLElement && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return
+        if (e.key === 'h' || e.key === 'H') {
+          ui.toggleAttribute('hidden-ui')
+        } else if (e.key === ' ') {
+          e.preventDefault()
+          setPaused(!paused)
+          capsuleKeep(KEY_KEEP)
+        } else if (e.key === 'r' || e.key === 'R') {
+          resetParams()
+        }
+      })
+
+      // 页面隐藏时停 rAF（方案 §3.4：窗口隐藏不消耗 GPU）
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && !raf) {
+          lastNow = performance.now()
+          raf = requestAnimationFrame(loop)
+        }
+      })
+
+      // ════════════════════════════════════════════════════════════════════
+      // 11. 启动
+      // ════════════════════════════════════════════════════════════════════
+      resize()
+      applyCover(makeDemoCover(0))
+      raf = requestAnimationFrame(loop)
+      console.debug('[dbg] 粒子空间预览已启动，WebGL2 = ' + (extFloat ? 'RGBA16F' : 'RGBA8'))
+
+      // 调试出口：控制台里可直接读内部状态（调参/排查用，不影响渲染）
+      window.__guaqPreview = {
+        P,
+        FLAGS,
+        gl,
+        targets: () => RT,
+        cloud: () => ({ count: cloudCount, half: cloudHalf, step: cloudStep }),
+        palette: () => palette,
+        audio: AUDIO,
+        fade: () => fade,
+        time: () => visTime,
+        pose: POSE,
+        modelMat: () => Array.from(modelMat),
+        paused: (v) => {
+          paused = v
+        },
+      }
+    </script>
+  </body>
+</html>

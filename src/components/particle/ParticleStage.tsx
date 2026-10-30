@@ -1,0 +1,352 @@
+/**
+ * 粒子空间舞台：canvas 生命周期 + rAF + 音频读取 + 姿态分发。
+ *
+ * 这里是整个视图里**唯一**驱动 yaw/pitch 的地方：每帧步进一次弹簧阻尼，
+ * 然后把同一帧的同一个数分发给两个消费方 —— WebGL 的 uModel 矩阵，和歌词容器的
+ * CSS 变量 `--ps-yaw` / `--ps-pitch`。零相位差就是这么来的（见 §6.12）。
+ *
+ * 三条必须守住的规则：
+ *  · **卸载时一定 dispose**：WebGL 资源不会自动回收，反复进出会把显存吃干净；
+ *  · **异步加载用 token 丢弃过期结果**：快速切歌时先发的请求可能后到，不加 token 会
+ *    出现「封面已经换了两首，点云却退回上一首」；
+ *  · **暂停时按 dt 衰减音频特征**，不要直接塞 0 —— 瞬间归零会让画面「啪」地静止。
+ */
+import { useEffect, useRef, type RefObject } from 'react'
+import { readAudioFrame } from '../../hooks/player/analyser'
+import { coverUrl } from '../../lib/mediaUrl'
+import { buildCoverCloud, buildFallbackCloud } from '../../lib/particle/coverPoints'
+import {
+  applyInertia,
+  createPose,
+  DEG,
+  dragPose,
+  kickPose,
+  resetPose,
+  stepPose,
+  trackFling,
+} from '../../lib/particle/pose'
+import { ParticleRenderer } from '../../lib/particle/renderer'
+import { DEFAULT_PARAMS, type ParticleAudio, type ParticleParams } from '../../lib/particle/types'
+
+/** 默认采样网格边长（high 档）。画质档位由调用方经 grid prop 传入 */
+const DEFAULT_GRID = 220
+
+/** 设备像素比上限：4K 屏上不封顶会让填充率翻四倍，48k 点直接掉帧 */
+const DPR_CAP = 1.5
+
+/** 滚轮缩放范围（倍率）。1 = 默认相机距离；0.55 约等于拉远到 27 世界单位，1.8 约等于推近到 8.3 */
+const ZOOM_MIN = 0.55
+const ZOOM_MAX = 1.8
+
+/**
+ * 拖拽启动阈值（px）。
+ * 按下后位移超过这个值才算「拖动」并切到 free 模式；否则视为单击。
+ * 没有这道阈值时，随手点一下画布也会被当成拖动，把封面碰歪。
+ */
+const DRAG_THRESHOLD = 4
+
+interface ParticleStageProps {
+  /**
+   * 封面原始地址（网易云/腾讯的 CDN 直链）。
+   * 组件内部会经 `coverUrl()` 转成 guaq-media:// 代理地址 —— 必须是代理地址才能
+   * `getImageData`：CDN 不带 CORS 头，直接画进 canvas 再取像素会抛 SecurityError。
+   */
+  cover?: string
+  /** 兜底点云的两个端点色；M3 会改成从 useCoverPalette 传入 */
+  primary?: string
+  accent?: string
+  className?: string
+  /**
+   * 歌词容器。每帧把**同一份** yaw/pitch 写进它的 `--ps-yaw` / `--ps-pitch`，
+   * 与 WebGL 的 uModel 矩阵同帧同源（docs/粒子空间方案.md §6.12）。
+   * 传 null/undefined 时跳过（此时只有点云会倾斜）。
+   */
+  lyricRef?: RefObject<HTMLElement | null>
+  /** 渲染参数。变化时只 setParams，不重建 GL 资源 */
+  params?: ParticleParams
+  /** 采样网格边长。变化会重建点云与 GL 资源（画质档位切换） */
+  grid?: number
+}
+
+export default function ParticleStage({
+  cover,
+  primary = '#3b4a8f',
+  accent = '#101528',
+  className,
+  lyricRef,
+  params = DEFAULT_PARAMS,
+  grid = DEFAULT_GRID,
+}: ParticleStageProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const paramsRef = useRef(params)
+  // 渲染期间不能写 ref，放到 effect 里同步（React 的规则）
+  useEffect(() => {
+    paramsRef.current = params
+  })
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+
+    // 初始化失败（WebGL2 不可用等）不抛到 React 树外，只记录并保持黑底，
+    // 播放本身不受影响。M4 会在这里换成静态海报组件。
+    let renderer: ParticleRenderer
+    try {
+      renderer = new ParticleRenderer(canvas)
+    } catch (err) {
+      console.warn('[dbg] 粒子渲染器初始化失败，本视图降级为空:', err)
+      return
+    }
+
+    // 参数走 ref 而不是 effect 依赖：滑块拖动时只 setParams，
+    // 绝不能重启整个 effect（那会 dispose 掉 GL 资源、重建 48k 点云）
+    renderer.setParams(paramsRef.current)
+
+    // 姿态：整个视图只有这一份 yaw/pitch（M3 会把同一帧的值再写给歌词的 CSS 变量）
+    const pose = createPose()
+    let coverSeq = 0
+    // 「变化超过 0.01° 才写」的节流哨兵。初值必须是有限数：用 NaN 的话
+    // `Math.abs(x - NaN) > 0.01` 恒为 false，变量永远写不进去、歌词完全不动。
+    let lastCssYaw = -9999
+    let lastCssPitch = -9999
+
+    // 音频特征缓存。readAudioFrame 在暂停时返回 null，这里按 dt 衰减到 0，
+    // 而不是直接塞全 0 —— 瞬间归零会让画面「啪」地静止，观感很硬。
+    const audio: ParticleAudio = { low: 0, mid: 0, high: 0, rms: 0, onset: 0 }
+
+    // ── 交互状态 ──
+    // 只有拖拽会改角度（悬停跟随已按需求移除，鼠标移动不再让封面倾斜）。
+    //  · idle —— 弹簧归位（默认 / 双击回正后 / 切歌 kick 弹回）
+    //  · free —— 拖拽中 / 松手后的惯性滑行，停在被甩到的地方
+    let mode: 'idle' | 'free' = 'idle'
+    const zoom = { cur: 1, target: 1 }
+    const drag = { active: false, moved: false, startX: 0, startY: 0, lastX: 0, lastY: 0, lastAt: 0 }
+
+    // 拖拽旋转。用 pointer 事件 + setPointerCapture：拖出画布/窗口也不断线
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) return
+      drag.active = true
+      drag.moved = false
+      drag.startX = e.clientX
+      drag.startY = e.clientY
+      drag.lastX = e.clientX
+      drag.lastY = e.clientY
+      drag.lastAt = performance.now()
+      // 注意：这里**不**切到 free —— 单击不算拖动，等位移超过阈值再切。
+      pose.vy = 0
+      pose.vp = 0
+      try {
+        canvas.setPointerCapture(e.pointerId)
+      } catch {
+        /* 某些环境下会抛（元素未连接等），不影响后续移动 */
+      }
+    }
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (!drag.active) return
+      const now = performance.now()
+      const dt = (now - drag.lastAt) / 1000
+
+      if (!drag.moved) {
+        // 还没超过阈值：只更新时间戳，不旋转
+        if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < DRAG_THRESHOLD) {
+          drag.lastAt = now
+          return
+        }
+        // 越过阈值 —— 从这一刻起才算拖动
+        drag.moved = true
+        mode = 'free'
+        // 从按下点起算，把阈值内的这点位移也补上，手感才连续
+        drag.lastX = drag.startX
+        drag.lastY = drag.startY
+      }
+
+      const dx = e.clientX - drag.lastX
+      const dy = e.clientY - drag.lastY
+      drag.lastX = e.clientX
+      drag.lastY = e.clientY
+      drag.lastAt = now
+      const y0 = pose.yaw
+      const p0 = pose.pitch
+      dragPose(pose, dx, dy, paramsRef.current.yawMax, paramsRef.current.pitchMax)
+      // 把这一帧的实际角变化记成角速度，松手后就是惯性
+      trackFling(pose, pose.yaw - y0, pose.pitch - p0, dt)
+    }
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (!drag.active) return
+      drag.active = false
+      // 单击（moved=false）不改 mode；真正拖动过才停留在 free
+      drag.moved = false
+      try {
+        canvas.releasePointerCapture(e.pointerId)
+      } catch {
+        /* ignore */
+      }
+    }
+
+    // 滚轮缩放：指数步进，手感比线性加减均匀（大 delta 时不会一步跳到底）
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      const next = zoom.target * Math.exp(-e.deltaY * 0.0015)
+      zoom.target = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, next))
+    }
+
+    // 双击回正：角度、速度、缩放一起复位，并回到 idle
+    const onDblClick = () => {
+      resetPose(pose)
+      zoom.target = 1
+      mode = 'idle'
+    }
+
+    window.addEventListener('pointermove', onPointerMove)
+    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointercancel', onPointerUp)
+    canvas.addEventListener('pointerdown', onPointerDown)
+    canvas.addEventListener('wheel', onWheel, { passive: false })
+    canvas.addEventListener('dblclick', onDblClick)
+
+    let raf = 0
+    let lastParams: ParticleParams | null = null
+    let lastZoom = 1
+    let last = performance.now()
+    let visTime = 0
+    let cancelled = false
+    let token = 0
+
+    const applySize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP)
+      // clientWidth 在 display:none 或尚未布局时是 0，兜底成 1 避免建 0×0 的 FBO
+      const cssH = canvas.clientHeight || 1
+      renderer.resize(canvas.clientWidth || 1, cssH, dpr)
+      // CSS perspective 必须与 WebGL 相机同源：perspective = 视口高 / (2·tan(fov/2))。
+      // 只有对齐了这个值，DOM 歌词每转一度产生的透视畸变才和点云一致，
+      // 两块才会被看成「一块空间」而不是「一块平面加一块平面」。
+      // 用 **CSS 像素**（clientHeight），不能用 canvas.height（那是设备像素，DPR≠1 时差一倍）。
+      const persp = cssH / (2 * Math.tan((paramsRef.current.fov * Math.PI) / 360))
+      document.documentElement.style.setProperty('--ps-persp', persp.toFixed(1) + 'px')
+    }
+    applySize()
+    const ro = new ResizeObserver(applySize)
+    ro.observe(canvas)
+
+    // 封面点云：先占位一个渐变，再异步换成真实封面。
+    // 这样即使封面加载慢或失败，画面里也立刻有东西，不会先黑一下再出图。
+    renderer.setCloud(buildFallbackCloud(primary, accent, grid, paramsRef.current.coverSize))
+    // 注意走 coverUrl()：桌面端会转成 guaq-media://proxy（带 ACAO:*），
+    // 只有这样才能 getImageData；直接用 CDN 直链会被跨域污染，只能退到渐变兜底。
+    const src = coverUrl(cover)
+    const load = async () => {
+      const my = ++token
+      const cloud = src ? await buildCoverCloud(src, grid, paramsRef.current.coverSize) : null
+      // 卸载了、或已经有更新的请求 —— 直接丢弃，不要上传
+      if (cancelled || my !== token) return
+      renderer.setCloud(
+        cloud ?? buildFallbackCloud(primary, accent, grid, paramsRef.current.coverSize),
+      )
+      // 切歌转场：新封面从侧倾姿态入场，弹簧自然拉回目标角（左右交替）
+      kickPose(pose, ++coverSeq)
+      // 若之前停在 free（拖过），kick 会把角度卡在侧倾位、惯性又不会把它拉回；
+      // 交回 idle 让弹簧弹回（正在拖拽时不打断）。
+      if (!drag.active) mode = 'idle'
+    }
+    void load()
+
+    const loop = (now: number) => {
+      // dt 夹到 [0, 0.1]：时间基准回退（休眠唤醒）时负 dt 会让画面倒退一帧
+      const dt = Math.min(0.1, Math.max(0, (now - last) / 1000))
+      last = now
+      visTime += dt
+
+      // 音频：有真实特征就用，没有（暂停/未接入）就按时间常数 ~0.3s 衰减到 0。
+      // 这样暂停后 2 秒内一定回落到静止，不会「卡在最后一帧的鼓点」。
+      const frame = readAudioFrame(now)
+      if (frame) {
+        audio.low = frame.low
+        audio.mid = frame.mid
+        audio.high = frame.high
+        audio.rms = frame.rms
+        audio.onset = frame.onset
+      } else {
+        const k = Math.min(1, dt * 3.2)
+        audio.low += (0 - audio.low) * k
+        audio.mid += (0 - audio.mid) * k
+        audio.high += (0 - audio.high) * k
+        audio.rms += (0 - audio.rms) * k
+        audio.onset += (0 - audio.onset) * k
+      }
+
+      // 缩放阻尼：指数逼近目标，避免滚一格跳一下
+      if (Math.abs(zoom.target - zoom.cur) > 0.0005) {
+        zoom.cur += (zoom.target - zoom.cur) * (1 - Math.exp(-dt * 12))
+      }
+
+      // 姿态分两种情况，互斥（拖拽中则完全不跑，角度由 pointermove 直接设定）：
+      //  · free —— 拖拽松手后的惯性滑行，纯速度积分，停在被甩到的地方
+      //  · idle —— 弹簧归位（默认 / 双击回正后；切歌 kick 也在这里弹回）
+      //
+      // ⚠️ 两条必须互斥：stepPose 每帧会给 pose 一个速度，若同时跑 applyInertia，
+      // 下一帧会把这点速度当成「还在甩」并覆盖 ty/tp —— 弹簧刚启动就被自己刹车。
+      if (!drag.active) {
+        if (mode === 'free') {
+          applyInertia(pose, dt, paramsRef.current.yawMax, paramsRef.current.pitchMax)
+        } else {
+          stepPose(pose, dt)
+        }
+      }
+
+      // 参数同步：引用变了（设置面板）或缩放变了才重建对象，避免每帧 new
+      if (
+        renderer &&
+        (paramsRef.current !== lastParams || Math.abs(zoom.cur - lastZoom) > 0.0005)
+      ) {
+        // 缩放是改相机距离，不是改 fov —— 改 fov 会让 --ps-persp 失效，
+        // 歌词和点云的透视就对不上了（persp 只跟视口高与 fov 有关）
+        renderer.setParams({ ...paramsRef.current, cameraZ: paramsRef.current.cameraZ / zoom.cur })
+        lastParams = paramsRef.current
+        lastZoom = zoom.cur
+      }
+
+      // 同一帧、同一个数，写给歌词容器（与下面的 uModel 矩阵零相位差）
+      const lyricEl = lyricRef?.current
+      if (lyricEl) {
+        const yd = pose.yaw / DEG
+        const pd = pose.pitch / DEG
+        if (Math.abs(yd - lastCssYaw) > 0.01) {
+          lyricEl.style.setProperty('--ps-yaw', yd.toFixed(3) + 'deg')
+          lastCssYaw = yd
+        }
+        if (Math.abs(pd - lastCssPitch) > 0.01) {
+          lyricEl.style.setProperty('--ps-pitch', pd.toFixed(3) + 'deg')
+          lastCssPitch = pd
+        }
+      }
+
+      renderer.render(visTime, audio, pose.yaw, pose.pitch)
+      raf = requestAnimationFrame(loop)
+    }
+    raf = requestAnimationFrame(loop)
+
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(raf)
+      ro.disconnect()
+      window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointercancel', onPointerUp)
+      canvas.removeEventListener('pointerdown', onPointerDown)
+      canvas.removeEventListener('wheel', onWheel)
+      canvas.removeEventListener('dblclick', onDblClick)
+      renderer.dispose()
+    }
+  }, [cover, primary, accent, lyricRef, grid])
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className={className}
+      // 尺寸交给布局，像素尺寸由 renderer 按 DPR 设；这里只保证它是块级且撑满容器
+      style={{ display: 'block', width: '100%', height: '100%' }}
+    />
+  )
+}

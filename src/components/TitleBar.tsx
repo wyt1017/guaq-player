@@ -13,7 +13,11 @@ import {
 } from 'lucide-react'
 import { formatTime, usePlayer } from '../hooks/usePlayer'
 
-export type View = 'now' | 'search' | 'rank' | 'queue' | 'likes' | 'stats'
+/**
+ * 视图。`particle` 是「正在播放」的子模式（粒子空间），不是一级导航 ——
+ * TABS 里不列它，高亮时按 now 处理（见 activeView）。
+ */
+export type View = 'now' | 'search' | 'rank' | 'queue' | 'likes' | 'stats' | 'particle'
 
 interface TitleBarProps {
   view: View
@@ -31,6 +35,8 @@ const TABS: { key: View; label: string; Icon: typeof Disc3 }[] = [
 
 /** 沉浸式标题栏：品牌字 + 视图切换 + 迷你播放信息 + 窗口控件 */
 export default function TitleBar({ view, onView }: TitleBarProps) {
+  // 粒子空间是播放页的子模式：高亮「正在播放」，而不是一个都不高亮
+  const activeView: View = view === 'particle' ? 'now' : view
   const { currentSong, playing, loadingUrlId, queue, favorites, next, prev } = usePlayer()
   const guaq = typeof window !== 'undefined' ? window.guaq : undefined
 
@@ -46,8 +52,8 @@ export default function TitleBar({ view, onView }: TitleBarProps) {
           <button
             key={key}
             type="button"
-            className={`tab glass-soft${view === key ? ' on' : ''}`}
-            aria-current={view === key ? 'page' : undefined}
+            className={`tab glass-soft${activeView === key ? ' on' : ''}`}
+            aria-current={activeView === key ? 'page' : undefined}
             // 窄窗口下 CSS 会隐藏文字标签只留图标，故显式给出可访问名
             aria-label={label}
             title={label}
