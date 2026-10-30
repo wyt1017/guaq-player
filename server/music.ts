@@ -18,7 +18,10 @@ type Json = Record<string, unknown>
  * 先还原 IPv4-mapped IPv6，再按网段判定。
  */
 export function isPrivateAddress(host: string): boolean {
-  const ip = host.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  const ip = host
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '')
   // IPv4-mapped IPv6（::ffff:7f00:1 / ::ffff:127.0.0.1）先还原成点分十进制
   if (ip.startsWith('::ffff:')) {
     const rest = ip.slice(7)
@@ -30,7 +33,8 @@ export function isPrivateAddress(host: string): boolean {
       return isPrivateAddress(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`)
     }
   }
-  if (ip === 'localhost' || ip.endsWith('.localhost') || ip === '::1' || ip === '0.0.0.0') return true
+  if (ip === 'localhost' || ip.endsWith('.localhost') || ip === '::1' || ip === '0.0.0.0')
+    return true
   const v = isIP(ip)
   if (v === 4) {
     const [a, b] = ip.split('.').map(Number)
@@ -93,7 +97,18 @@ interface NeteaseSong {
 // netease 走官方 eapi（含取源多级回退）；tencent/kugou 仅用其搜索/歌单/封面做曲库补充，
 // 取源走下方各自的自研直链接口（@meting/core 1.6.1 在这两平台的 urlDecode 取源有缺陷）。
 const SERVERS = ['netease', 'tencent', 'kugou']
-const TYPES = ['search', 'song', 'album', 'artist', 'playlist', 'lrc', 'url', 'pic', 'toplist']
+const TYPES = [
+  'search',
+  'song',
+  'album',
+  'artist',
+  'playlist',
+  'lrc',
+  'url',
+  'pic',
+  'toplist',
+  'simi',
+]
 
 // url/lrc 接口的访问令牌（前端同源请求携带，避免接口被外部无谓调用）。
 // 主进程 audio:resolve 直接调用 handleMusicRequest，需自行携带同一令牌，故导出。
@@ -627,7 +642,11 @@ async function kuwoUrl(
       if (wantArtists.size > 0) {
         const got = kuwoArtists(kuwoField(c, 'ARTIST'))
         let inter = false
-        for (const a of got) if (wantArtists.has(a)) { inter = true; break }
+        for (const a of got)
+          if (wantArtists.has(a)) {
+            inter = true
+            break
+          }
         if (!inter) continue
       }
       // ④ 时长：必须接近。时长未知时跳过
@@ -839,6 +858,72 @@ function json(data: unknown, status = 200): Response {
 }
 
 /**
+ * 网易云 eapi 通用 POST（签名 + 加密 + 超时）。
+ *
+ * 抽出来是给「歌词 v1」「相似歌曲」这类 meting 没有封装的端点共用：签名算法写错的表现
+ * 是 **200 + 空数据**，很容易被误当成「上游没这首的数据」，复制两份只会让排查翻倍。
+ */
+async function eapiPost(path: string, body: Record<string, unknown>): Promise<unknown> {
+  const bodyStr = JSON.stringify(body)
+  const sign = createHash('md5').update(`nobody${path}use${bodyStr}md5forencrypt`).digest('hex')
+  const payload = `${path}-36cd479b6b5-${bodyStr}-36cd479b6b5-${sign}`
+  const key = Buffer.from('e82ckenh8dichen8', 'utf8')
+  const padded = aesjs.padding.pkcs7.pad(Buffer.from(payload, 'utf8'))
+  const ecb = new aesjs.ModeOfOperation.ecb(key)
+  const params = Buffer.from(ecb.encrypt(padded)).toString('hex').toUpperCase()
+
+  const res = await fetch(`https://music.163.com${path.replace('/api/', '/eapi/')}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'User-Agent': NETBASE_UA,
+      Referer: 'https://music.163.com',
+    },
+    body: new URLSearchParams({ params }).toString(),
+    signal: AbortSignal.timeout(METING_TIMEOUT_MS),
+  })
+  if (!res.ok) throw new Error(`eapi ${res.status}`)
+  return res.json()
+}
+
+/** 相似歌曲接口的原始条目（字段是旧版 API 形态，时长单位毫秒） */
+interface SimiSong {
+  id?: number | string
+  name?: string
+  artists?: Array<{ name?: string }>
+  album?: { picUrl?: string }
+  duration?: number
+}
+
+/**
+ * 取「相似歌曲」——日推里负责「相似曲风但不同歌手」的召回通道。
+ *
+ * 实测（2026-10）：该端点**每个种子固定返回 5 首**，`limit` 传 10/30/50 都一样，
+ * 所以调用方必须用多个种子（本应用取 4 首）来凑候选池，不能指望单次拿满。
+ * 返回条目是别的歌手为主，正是「不要只推听过的歌手」所需要的。
+ *
+ * 返回结构对齐 search 分支（`duration` 换算成秒、`artist` 为字符串数组），
+ * 这样前端 `musicApi` 的映射逻辑与搜索结果完全一致。
+ */
+async function fetchSimilarSongs(id: string): Promise<Array<Record<string, unknown>>> {
+  const o = (await eapiPost('/api/v1/discovery/simiSong', {
+    songid: id,
+    limit: 50,
+  })) as { songs?: SimiSong[] } | null
+  const list = Array.isArray(o?.songs) ? o.songs : []
+  return list
+    .filter((s) => s && s.id !== undefined && s.name)
+    .map((s) => ({
+      id: s.id,
+      name: s.name || '',
+      artist: (s.artists || []).map((a) => a.name).filter(Boolean),
+      duration: s.duration && s.duration > 0 ? Math.round(s.duration / 1000) : 0,
+      cover: s.album?.picUrl ? s.album.picUrl.replace(/^http:\/\//, 'https://') : '',
+      source: 'netease',
+    }))
+}
+
+/**
  * 取网易云**行级**歌词（v1 端点）。
  *
  * 为什么单独走 `/api/song/lyric/v1`：它的行级 lrc / tlyric 比 meting 固定使用的旧接口
@@ -853,8 +938,7 @@ function json(data: unknown, status = 200): Response {
 async function fetchLyricV1(id: string): Promise<{ lrc: string; tlyric: string }> {
   const empty = { lrc: '', tlyric: '' }
   try {
-    const path = '/api/song/lyric/v1'
-    const body = {
+    const o = (await eapiPost('/api/song/lyric/v1', {
       id,
       cp: false,
       // -1 表示「取该类型歌词」，与官方客户端一致
@@ -862,27 +946,7 @@ async function fetchLyricV1(id: string): Promise<{ lrc: string; tlyric: string }
       lv: -1,
       rv: -1,
       kv: -1,
-    }
-    const bodyStr = JSON.stringify(body)
-    const sign = createHash('md5').update(`nobody${path}use${bodyStr}md5forencrypt`).digest('hex')
-    const payload = `${path}-36cd479b6b5-${bodyStr}-36cd479b6b5-${sign}`
-    const key = Buffer.from('e82ckenh8dichen8', 'utf8')
-    const padded = aesjs.padding.pkcs7.pad(Buffer.from(payload, 'utf8'))
-    const ecb = new aesjs.ModeOfOperation.ecb(key)
-    const params = Buffer.from(ecb.encrypt(padded)).toString('hex').toUpperCase()
-
-    const res = await fetch('https://music.163.com/eapi/song/lyric/v1', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'User-Agent': NETBASE_UA,
-        Referer: 'https://music.163.com',
-      },
-      body: new URLSearchParams({ params }).toString(),
-      signal: AbortSignal.timeout(METING_TIMEOUT_MS),
-    })
-    if (!res.ok) return empty
-    const o = (await res.json()) as Record<string, { lyric?: string } | undefined>
+    })) as Record<string, { lyric?: string } | undefined> | null
     return {
       lrc: o?.lrc?.lyric || '',
       tlyric: o?.tlyric?.lyric || '',
@@ -905,13 +969,23 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
   // 只有 toplist 不需要 id
   const needsId = type !== 'toplist'
   if (!id && needsId) return json({ error: 'missing id' }, 400)
-  if (type === 'url' || type === 'lrc') {
+  // 自研/高成本端点一律校验 token：它们绕过 meting、直连上游，最容易被当成公开代理
+  if (type === 'url' || type === 'lrc' || type === 'simi') {
     if (query.get('token') !== MUSIC_TOKEN) return json({ error: 'unauthorized' }, 401)
   }
 
   // 排行榜目录：无需 id，直接返回内置榜单清单
   if (type === 'toplist') {
     return json(TOPLISTS)
+  }
+
+  // 相似歌曲：日推「相似曲风但不同歌手」的唯一正牌信号，不走 meting（它没有封装该端点）
+  if (type === 'simi') {
+    try {
+      return json(await fetchSimilarSongs(id))
+    } catch (e) {
+      return json({ error: 'upstream error', detail: String(e) }, 502)
+    }
   }
 
   // 取源结果短缓存：命中直接返回（跳过整条上游链路）。

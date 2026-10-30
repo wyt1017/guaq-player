@@ -72,45 +72,50 @@ export default function DailyPage() {
                 <>收听记录还不够，今天先从榜单里挑一批 · 多听几天就会换成你的口味</>
               ) : (
                 <>
-                  按你最近 7 天的收听生成
-                  {profile && profile.artists.length > 0 && (
+                  按你最近 7 天的收听找相似曲风
+                  {profile && (profile.seeds?.length ?? 0) > 0 && (
                     <>
                       {' '}
-                      · 主力歌手{' '}
-                      <b>
-                        {profile.artists
-                          .slice(0, 3)
-                          .map((a) => a.name)
-                          .join(' / ')}
-                      </b>
+                      · 因为你在听 <b>《{profile.seeds.slice(0, 2).join('》《')}》</b>
                     </>
                   )}
-                  {exploreCount > 0 && <> · 含 {exploreCount} 首榜单探索</>}
                 </>
               )}
             </p>
 
-            {/* 画像摘要：曲风占比来自「历史曲目 ∩ 曲风榜」的命中率，把数字摊开便于核对 */}
-            {!cold && profile && (profile.genres.length > 0 || profile.artists.length > 0) && (
+            {/* 来源构成 + 画像摘要：日推最容易招人烦的是「凭什么推这些」，
+                所以把「每类各几首」「曲风占比来自哪些榜」「主力歌手是谁」都摊开。 */}
+            {!cold && snapshot && (
               <div className="daily-chips">
-                {profile.genres.map((g) => (
+                <span className="daily-chip similar" title="相似歌曲接口召回的同风格其他歌手">
+                  <b>{snapshot.breakdown.similar}</b> 首同曲风新歌
+                </span>
+                {snapshot.breakdown.genre > 0 && (
+                  <span className="daily-chip" title="来自你的曲风占比最高的官方榜">
+                    <b>{snapshot.breakdown.genre}</b> 首曲风榜
+                  </span>
+                )}
+                {snapshot.breakdown.familiar > 0 && (
+                  <span className="daily-chip" title="你常听的歌手，仅保底 2 首">
+                    <b>{snapshot.breakdown.familiar}</b> 首常听
+                  </span>
+                )}
+                {exploreCount > 0 && (
+                  <span className="daily-chip" title="热歌/飙升榜，用来探出画像之外的东西">
+                    <b>{exploreCount}</b> 首榜单探索
+                  </span>
+                )}
+                {profile?.genres.map((g) => (
                   <span key={g.label} className="daily-chip genre" title={`命中 ${g.hits} 首`}>
                     {g.label}
                     <i>{Math.round(g.aff * 100)}%</i>
                   </span>
                 ))}
-                {profile.artists.slice(0, 4).map((a) => (
-                  <span key={a.name} className="daily-chip">
+                {profile?.artists.slice(0, 3).map((a) => (
+                  <span key={a.name} className="daily-chip dim">
                     {a.name}
                   </span>
                 ))}
-                <span className="daily-chip dim" title="历史曲目中含中文的比例，用于语种修正">
-                  {profile.zhRatio > 0.6
-                    ? '华语为主'
-                    : profile.zhRatio < 0.2
-                      ? '外语为主'
-                      : '中外混合'}
-                </span>
               </div>
             )}
 

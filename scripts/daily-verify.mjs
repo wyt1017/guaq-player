@@ -148,50 +148,82 @@ check('topGenres 优先返回配比高的、且剔除零命中', () => {
   assert.ok(top.every((g) => g.hits > 0))
 })
 
-console.log('\n[4] 探索位落点')
-check('20 首 4 探索 → 3/8/13/18', () => {
-  assert.deepEqual(R.exploreSlots(20, 4), [3, 8, 13, 18])
+console.log('\n[4] 位置计划（来源配额铺到具体位置）')
+const plan = R.buildSlotPlan()
+const countOf = (arr, v) => arr.filter((x) => x === v).length
+check('计划长度 = 20', () => {
+  assert.equal(plan.length, 20)
 })
-check('探索数为 0 → 无探索位', () => {
-  assert.deepEqual(R.exploreSlots(20, 0), [])
+check('各来源数量等于配额 2/10/4/4', () => {
+  assert.deepEqual(
+    {
+      familiar: countOf(plan, 'familiar'),
+      similar: countOf(plan, 'similar'),
+      genre: countOf(plan, 'genre'),
+      explore: countOf(plan, 'explore'),
+    },
+    { familiar: 2, similar: 10, genre: 4, explore: 4 },
+  )
 })
-
-console.log('\n[5] 重排约束')
-// 8 个歌手各 5 首（个性化）+ 30 首榜单曲（探索）
-// 注意曲名不要用「曲0-0」这种带连字符的写法：normalizeTitle 会把 `-` 之后当版本后缀
-// 截掉（本来是为了合并「歌名 - Live」），测试里这样写会让 5 首被去重成 1 首。
-const candidates = []
-for (let a = 0; a < 8; a++) {
-  for (let i = 0; i < 5; i++) {
-    candidates.push({
-      song: { id: `p${a}-${i}`, source: 'netease', name: `名${a}号${i}`, artists: `歌手${a}` },
-      from: 'artist',
-    })
+check('探索位落在 3/8/13/18', () => {
+  const slots = plan.map((x, i) => (x === 'explore' ? i : -1)).filter((i) => i >= 0)
+  assert.deepEqual(slots, [3, 8, 13, 18])
+})
+check('熟悉曲不打头（第 0 首不是熟悉位）', () => {
+  assert.notEqual(plan[0], 'familiar')
+  const famSlots = plan.map((x, i) => (x === 'familiar' ? i : -1)).filter((i) => i >= 0)
+  assert.deepEqual(famSlots, [1, 7])
+})
+check('相似与曲风交替铺开（不出现 10 连块）', () => {
+  const tailSeq = plan.filter((x) => x === 'similar' || x === 'genre')
+  let same = 1
+  let maxSame = 1
+  for (let i = 1; i < tailSeq.length; i++) {
+    same = tailSeq[i] === tailSeq[i - 1] ? same + 1 : 1
+    maxSame = Math.max(maxSame, same)
   }
-}
-for (let i = 0; i < 30; i++) {
-  candidates.push({
-    song: { id: `x${i}`, source: 'netease', name: `榜${i}`, artists: `榜手${i % 10}` },
-    from: 'explore',
-  })
-}
-// 排除集：把 p0-0 标记为「近 7 天已完整听过」
-const excluded = new Set(['netease:p0-0', R.titleArtistKey('名0号0', '歌手0')])
+  assert.ok(maxSame <= 3, `最长连续同类 ${maxSame}`)
+})
 
+console.log('\n[5] 重排约束（四个池子都充足）')
+const mkPool = (src, n, prefix) =>
+  Array.from({ length: n }, (_, i) => ({
+    song: {
+      id: `${src}${i}`,
+      source: 'netease',
+      name: `${src}曲${i}`,
+      artists: `${prefix}${i % 6}`,
+    },
+    from: src,
+  }))
+const pools = {
+  similar: mkPool('s', 24, '相似手'),
+  genre: mkPool('g', 20, '榜手'),
+  familiar: mkPool('f', 12, '熟人'),
+  explore: mkPool('x', 30, '探索手'),
+}
+const clonePools = () => ({
+  similar: pools.similar.map((c) => ({ ...c })),
+  genre: pools.genre.map((c) => ({ ...c })),
+  familiar: pools.familiar.map((c) => ({ ...c })),
+  explore: pools.explore.map((c) => ({ ...c })),
+})
 const rand = R.mulberry32(R.hashString('2026-10-30#0#guaq-daily'))
-const ranked = R.rankCandidates(candidates, excluded, { total: 20, rand })
+// 排除集：把 s0（相似池第一首）判为「近 7 天已完整听过」
+const excluded = new Set(['netease:s0', R.titleArtistKey('s曲0', '相似手0')])
+const ranked = R.rankCandidates(clonePools(), excluded, { rand })
 
 check('产出 20 首', () => {
   assert.equal(ranked.length, 20, `len=${ranked.length}`)
 })
-check('排除集生效（p0-0 不出现）', () => {
-  assert.ok(!ranked.some((r) => String(r.song.id) === 'p0-0'))
+check('排除集生效（s0 不出现）', () => {
+  assert.ok(!ranked.some((r) => String(r.song.id) === 's0'))
 })
 check('无重复曲目', () => {
   const ids = ranked.map((r) => String(r.song.id))
   assert.equal(new Set(ids).size, ids.length)
 })
-check('同歌手位置差 ≥ 3（中间至少隔 2 首）', () => {
+check('同歌手位置差 ≥ 3（不会 3 首同歌手）', () => {
   const lastPos = new Map()
   for (let i = 0; i < ranked.length; i++) {
     const a = R.primaryArtist(ranked[i].song.artists)
@@ -202,71 +234,111 @@ check('同歌手位置差 ≥ 3（中间至少隔 2 首）', () => {
     lastPos.set(a, i)
   }
 })
-check('单歌手不超过 3 首', () => {
+check('单歌手不超过 2 首', () => {
   const count = new Map()
   for (const r of ranked) {
     const a = R.primaryArtist(r.song.artists)
     count.set(a, (count.get(a) ?? 0) + 1)
   }
-  for (const [a, n] of count) assert.ok(n <= 3, `${a} 出现 ${n} 次`)
+  for (const [a, n] of count) assert.ok(n <= 2, `${a} 出现 ${n} 次`)
 })
-check('探索曲恰占 4 首，且落在 3/8/13/18', () => {
-  const slots = ranked.filter((r) => r.from === 'explore').map((r) => r.slot)
-  assert.deepEqual(slots, [3, 8, 13, 18], `实际=${slots.join(',')}`)
+check('实际配比与计划一致（池子充足时不得串味）', () => {
+  const got = { familiar: 0, similar: 0, genre: 0, explore: 0 }
+  for (const r of ranked) got[r.from]++
+  assert.deepEqual(got, { familiar: 2, similar: 10, genre: 4, explore: 4 }, JSON.stringify(got))
 })
-check('探索曲确实来自榜单池（不是个性化曲冒充）', () => {
+check('探索曲确实来自榜单池', () => {
   for (const r of ranked.filter((x) => x.from === 'explore')) {
     assert.ok(String(r.song.id).startsWith('x'), `探索位出现 ${r.song.id}`)
   }
 })
 
 console.log('\n[6] 可复现性（同一天两次打开必须一致）')
-const randA = R.mulberry32(R.hashString('2026-10-30#0#guaq-daily'))
-const randB = R.mulberry32(R.hashString('2026-10-30#0#guaq-daily'))
-const randC = R.mulberry32(R.hashString('2026-10-30#1#guaq-daily'))
-const clone = () => candidates.map((c) => ({ ...c }))
-const listA = R.rankCandidates(clone(), excluded, { total: 20, rand: randA }).map((r) =>
-  String(r.song.id),
-)
-const listB = R.rankCandidates(clone(), excluded, { total: 20, rand: randB }).map((r) =>
-  String(r.song.id),
-)
-const listC = R.rankCandidates(clone(), excluded, { total: 20, rand: randC }).map((r) =>
-  String(r.song.id),
-)
+const mk2 = (seed) =>
+  R.rankCandidates(clonePools(), excluded, { rand: R.mulberry32(seed) }).map((r) =>
+    String(r.song.id),
+  )
 check('同种子 → 顺序完全一致', () => {
-  assert.deepEqual(listA, listB)
+  assert.deepEqual(
+    mk2(R.hashString('2026-10-30#0#guaq-daily')),
+    mk2(R.hashString('2026-10-30#0#guaq-daily')),
+  )
 })
 check('换 salt（换一批）→ 顺序变化', () => {
-  assert.notDeepEqual(listA, listC)
+  assert.notDeepEqual(
+    mk2(R.hashString('2026-10-30#0#guaq-daily')),
+    mk2(R.hashString('2026-10-30#1#guaq-daily')),
+  )
 })
 
-console.log('\n[7] 冷启动（无历史）')
-const coldPool = Array.from({ length: 40 }, (_, i) => ({
-  song: { id: `c${i}`, source: 'netease', name: `冷${i}`, artists: `冷手${i % 12}` },
-  from: 'explore',
-}))
-const cold = R.rankCandidates(coldPool, new Set(), {
-  total: 20,
+console.log('\n[7] 冷启动（无历史，全部来自榜单）')
+const coldPlan = new Array(20).fill('explore')
+const coldRanked = R.rankCandidates(clonePools(), new Set(), {
+  plan: coldPlan,
   rand: R.mulberry32(1),
-  exploreCount: 0, // 冷启动时调用方关闭探索位（整批都是榜单，标「探索」没有意义）
 })
 check('纯榜单池也能填满 20 首', () => {
-  assert.equal(cold.length, 20)
+  assert.equal(coldRanked.length, 20)
 })
-check('冷启动不打探索标', () => {
-  assert.equal(cold.filter((r) => r.from === 'explore').length, 20)
-  assert.equal(cold.filter((r) => r.slot === 3).length, 1)
+check('冷启动全部标记为 explore（不打相似/熟悉标）', () => {
+  assert.equal(coldRanked.filter((r) => r.from === 'explore').length, 20)
 })
 
 console.log('\n[8] 候选不足时不硬凑')
-const thin = [
-  { song: { id: 'a', source: 'netease', name: 'A', artists: '甲' }, from: 'artist' },
-  { song: { id: 'b', source: 'netease', name: 'B', artists: '甲' }, from: 'artist' },
-]
-const thinRanked = R.rankCandidates(thin, new Set(), { total: 20, rand: R.mulberry32(2) })
+const thin = {
+  similar: [
+    { song: { id: 'a', source: 'netease', name: 'A曲', artists: '甲' }, from: 'similar' },
+    { song: { id: 'b', source: 'netease', name: 'B曲', artists: '甲' }, from: 'similar' },
+  ],
+}
+const thinRanked = R.rankCandidates(thin, new Set(), { rand: R.mulberry32(2) })
 check('只有 2 首候选 → 输出 2 首（宁短不重复）', () => {
   assert.equal(thinRanked.length, 2)
+})
+
+console.log('\n[9] 种子与邻居歌手')
+const histEntries = [
+  { key: 'netease:11', name: '甲歌一', artist: '甲', plays: 3, seconds: 720, duration: 240 },
+  { key: 'netease:12', name: '甲歌二', artist: '甲', plays: 1, seconds: 60, duration: 240 },
+  { key: 'netease:21', name: '乙歌一', artist: '乙', plays: 2, seconds: 480, duration: 240 },
+  { key: 'netease:31', name: '丙歌一', artist: '丙', plays: 1, seconds: 240, duration: 240 },
+  { key: 'tencent:99', name: '丁歌', artist: '丁', plays: 5, seconds: 1200, duration: 240 },
+]
+const seeds = R.pickSeeds(histEntries, 4)
+check('种子只取网易云曲目（QQ/酷狗 id 会被相似接口拒绝）', () => {
+  assert.ok(!seeds.some((s) => s.id === '99'))
+  assert.ok(seeds.every((s) => /^\d+$/.test(s.id)))
+})
+check('同一歌手只取权重最高的一首做种子', () => {
+  const jiaSeeds = seeds.filter((s) => s.artist === '甲')
+  assert.equal(jiaSeeds.length, 1)
+  assert.equal(jiaSeeds[0].id, '11')
+})
+check('种子按权重降序', () => {
+  assert.equal(seeds[0].id, '11')
+})
+const heard = R.heardArtists(histEntries)
+check('已听歌手集合正确', () => {
+  assert.ok(heard.has('甲') && heard.has('丁'))
+})
+const neighbourSongs = [
+  { id: 'n1', source: 'netease', name: 'n1', artists: '新A' },
+  { id: 'n2', source: 'netease', name: 'n2', artists: '新A' },
+  { id: 'n3', source: 'netease', name: 'n3', artists: '新B' },
+  { id: 'n4', source: 'netease', name: 'n4', artists: '甲' },
+]
+check('邻居歌手只挑没听过的，且按出现次数排序', () => {
+  assert.deepEqual(R.topNeighbourArtists(neighbourSongs, heard, 2), ['新A', '新B'])
+})
+check('优先没听过的歌手：新歌手整体前置', () => {
+  const ordered = R.preferUnheard(
+    [
+      { song: { id: 'k1', source: 'netease', name: 'k1', artists: '甲' }, from: 'similar' },
+      { song: { id: 'k2', source: 'netease', name: 'k2', artists: '新C' }, from: 'similar' },
+    ],
+    heard,
+  )
+  assert.equal(R.primaryArtist(ordered[0].song.artists), '新C')
 })
 
 await rm(dir, { recursive: true, force: true })

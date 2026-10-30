@@ -20,11 +20,12 @@ GUAQ 是 Electron + React + Vite 的液态玻璃桌面播放器，包名 `liquid
 
 1. 不要改 `electron/preload.ts` 的白名单暴露面——永远不能把 `ipcRenderer` 整体交出去。
 2. 不要削弱 `server/music.ts` 的 token 校验与取源体检（`isPreviewSize`，「宁漏不误」），也不要在 vite 中间件另写取源逻辑（必须复用 `handleMusicRequest` 单一路径）。
-3. 不要削弱 `mediaProtocol.ts` / `vite.config.ts` 的 SSRF 防护（`isPrivateHost`，封死 file:// 与内网/云元数据）。
-4. 不要改 `vite.config.ts` 的 `base:'./'`（Electron file:// 加载依赖相对路径），不要改产物路径 `dist-electron/main.js` 与 `.cjs` preload。
-5. 不要动 `tsconfig*.json` 的 `strict` / `noUnused*` 开关，不要做无需求的迁移类大改（CSS→Tailwind、状态→外部 store、改 eapi 加密适配等）。
-6. 不要整体重写定制脚本（`scripts/diagnose-standalone.mjs`、`build-electron.mjs`、`dev-desktop.mjs`）；新脚本新建文件并在 `package.json` 注册。
-7. 不要改动 `electron/main.ts` 启动顺序（`setPath('userData')` 必须在单实例锁与 `whenReady` 之前）。
+3. 不要给 `server/music.ts` 加业务/推荐逻辑：为日推新增的 `type=simi`（相似歌曲）是**只读端点**，必须与 `url`/`lrc` 一样校验 token；其它推荐策略一律留在 `src/lib/recommend.ts`。
+4. 不要削弱 `mediaProtocol.ts` / `vite.config.ts` 的 SSRF 防护（`isPrivateHost`，封死 file:// 与内网/云元数据）。
+5. 不要改 `vite.config.ts` 的 `base:'./'`（Electron file:// 加载依赖相对路径），不要改产物路径 `dist-electron/main.js` 与 `.cjs` preload。
+6. 不要动 `tsconfig*.json` 的 `strict` / `noUnused*` 开关，不要做无需求的迁移类大改（CSS→Tailwind、状态→外部 store、改 eapi 加密适配等）。
+7. 不要整体重写定制脚本（`scripts/diagnose-standalone.mjs`、`build-electron.mjs`、`dev-desktop.mjs`）；新脚本新建文件并在 `package.json` 注册。
+8. 不要改动 `electron/main.ts` 启动顺序（`setPath('userData')` 必须在单实例锁与 `whenReady` 之前）。
 
 ## 调试入口
 

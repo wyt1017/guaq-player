@@ -89,14 +89,19 @@
    改速率/模式必须 `cancelAndHoldAtTime` 截断旧曲线再从当前相位续排（`cancelScheduledValues`
    对正在播放的曲线无效，会导致新曲线调度被拒、改了没反应）。
 
-6. **每日推荐不新增服务端接口**：曲库没有 genre 字段，曲风靠「历史曲目 ∩ 各曲风榜」
-   的命中率推断（`computeGenreAffinity`），榜单本身当分类器用。榜单曲目走 `toplistCache`
-   两级 TTL（曲风榜 7 天、探索榜 1 天），生成结果按「当天日期 + salt」落缓存——
-   **同一天不得重复召回**，否则列表会随机跳动且上游请求翻倍。召回/重排全在渲染层，
-   改这条链路只需动 `src/lib/recommend.ts`（纯函数）+ `dailyRecommend.ts`（编排），
-   不要在 `server/music.ts` 里加推荐相关代码。并发去重必须**复用同一 Promise 并让两次调用一起 await**
-   （`useDailyRecommend` 的 `inflight`）——`src/main.tsx` 是 StrictMode，effect 双执行，
-   「看到在飞就 return」会让第二次空转、第一次结果被序号守卫丢弃，表现为永远停在「正在生成」。
+6. **每日推荐的策略层全在渲染层，服务端只允许「通用只读端点」**：
+   曲库没有 genre 字段，曲风用两条信号——①「历史曲目 ∩ 各曲风榜」的命中率
+   （`computeGenreAffinity`，榜单当分类器）；②网易云「相似歌曲」（`type=simi`，按 songId 查，
+   返回同风格**其他歌手**，是「不要只推听过的歌手」的唯一正牌信号）。
+   `simi` 是唯一为推荐新增的服务端端点，特征与 `url`/`lrc` 一致：只读、**必须校验 token**、
+   不写任何推荐逻辑。除它之外不要在 `server/music.ts` 里加推荐相关代码。
+   配额写死在 `recommend.DAILY_QUOTA`（熟悉 2 / 相似 10 / 曲风 4 / 探索 4），
+   **单歌手全局限 2 首且统计曲目里所有歌手（含 feat）**——只算第一歌手会出现
+   「合作曲里同一个人占三行」，用户视角仍是重复。榜单曲目走 `toplistCache` 两级 TTL
+   （曲风榜 7 天、探索榜 1 天），生成结果按「当天日期 + salt」落缓存——**同一天不得重复召回**。
+   并发去重必须**复用同一 Promise 并让两次调用一起 await**（`useDailyRecommend` 的 `inflight`）
+   ——`src/main.tsx` 是 StrictMode，effect 双执行，「看到在飞就 return」会让第二次空转、
+   第一次结果被序号守卫丢弃，表现为永远停在「正在生成」。
 
 ---
 
@@ -108,7 +113,7 @@
 | 应用骨架/视图路由 | `src/App.tsx` |
 | 播放核心 hook | `src/hooks/usePlayer.ts` |
 | API transport（底层） | `src/hooks/player/transport.ts` |
-| 业务 API（搜索/取源） | `src/lib/musicApi.ts` |
+| 业务 API（搜索/取源/相似） | `src/lib/musicApi.ts`（含 `fetchSimilarSongs` → 服务端 `type=simi`） |
 | 音乐 API 实现 | `server/music.ts` |
 | 主进程装配 | `electron/main.ts` |
 | 主进程↔渲染桥 | `electron/preload.ts`（`window.guaq`） |

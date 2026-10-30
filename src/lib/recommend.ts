@@ -18,20 +18,39 @@ import type { PlayStatsEntry } from './playStats'
 
 // ── 可调参数（集中在此，便于一次性调参）────────────────────────────
 
-/** 每日推荐总曲数（20 = 16 首个性化 + 4 首榜单探索） */
+/** 每日推荐总曲数 */
 export const DAILY_TOTAL = 20
-/** 探索位占比（网易云同款的口径是 20%） */
-export const EXPLORE_RATIO = 0.2
-/** 单歌手在整张日推里的最大占位数 */
-export const MAX_PER_ARTIST = 3
+
+/**
+ * 来源配额：**这才是「不像只推听过的歌手」的关键**。
+ *
+ * 旧实现是「top5 歌手各搜一批、每人最多 3 首」，结果必然是 3 首李荣浩 + 3 首霍尊 +
+ * 3 首邓紫棋——全是你已经听过的歌手。现在把「熟悉」压到 2 首，主体交给
+ * `similar`（相似歌曲接口召回的同风格**其他歌手**）。
+ *
+ * 合计必须等于 DAILY_TOTAL（`buildSlotPlan` 会按比例铺到具体位置上）。
+ */
+export const DAILY_QUOTA = { familiar: 2, similar: 10, genre: 4, explore: 4 } as const
+export type CandidateSource = keyof typeof DAILY_QUOTA
+
+/** 单歌手在整张日推里的最大占位数（2 = 最多「同一歌手两首」，不会出现三连） */
+export const MAX_PER_ARTIST = 2
 /** 同歌手最小间隔（中间至少隔几首） */
 export const MIN_ARTIST_GAP = 2
-/** 歌手通道取前 N 名（每名 1 次搜索请求） */
-export const ARTIST_SEEDS = 5
+/** 相似通道的种子曲数量：上游每个种子固定只给 5 首，取 4 个才够铺 10 个相似位 */
+export const SEED_SONGS = 4
+/** 熟悉通道取前 N 名歌手（每名 1 次搜索请求，且每人最多出 1 首） */
+export const ARTIST_SEEDS = 2
 /** 曲风通道最多取前 N 个高亲和度曲风榜 */
 export const GENRE_SEEDS = 2
 /** 完播判定阈值：本次收听段累计秒数 ≥ 时长 × 该比例即算「听完过」 */
 export const COMPLETE_RATIO = 0.8
+/**
+ * 「熟悉」位的落点：靠前但不打头。
+ * 第 1 首仍是相似歌（先给新东西），第 2 首给熟悉的，形成「新的—熟悉的」交替感；
+ * 若首位就是听过的歌，用户第一印象仍是「又是这些」。
+ */
+export const FAMILIAR_SLOTS = [1, 7, 13]
 
 // ── 基础工具 ─────────────────────────────────────────────────────
 
@@ -264,9 +283,78 @@ export function topGenres(aff: GenreAffinity[], n = GENRE_SEEDS): GenreAffinity[
     .slice(0, n)
 }
 
-// ── 候选池与重排 ─────────────────────────────────────────────────
+// ── 种子曲 ───────────────────────────────────────────────────────
 
-export type CandidateSource = 'artist' | 'genre' | 'explore'
+export interface SeedSong {
+  /** 网易云 id（相似接口只认它） */
+  id: string
+  name: string
+  artist: string
+  weight: number
+}
+
+/**
+ * 选出用于「相似召回」的种子曲。
+ *
+ * 两条规则：
+ *   1. **只取网易云曲目**——相似接口按网易云 songId 查，QQ/酷狗 id 传过去只会拿到空；
+ *   2. **同一歌手只取一首**（取权重最高的）——四个种子若都来自同一位歌手，相似结果
+ *      会高度重合，等于把「只推一个歌手」换了个形式继续。
+ */
+export function pickSeeds(entries: PlayStatsEntry[], n = SEED_SONGS): SeedSong[] {
+  const best = new Map<string, { entry: PlayStatsEntry; weight: number }>()
+  for (const e of entries) {
+    if (!e.key?.startsWith('netease:')) continue
+    const id = e.key.slice('netease:'.length)
+    if (!/^\d+$/.test(id)) continue
+    const w = entryWeight(e)
+    if (w <= 0) continue
+    const artist = primaryArtist(e.artist || '')
+    const cur = best.get(artist)
+    if (!cur || w > cur.weight) best.set(artist, { entry: e, weight: w })
+  }
+  return [...best.values()]
+    .sort((a, b) => b.weight - a.weight)
+    .slice(0, n)
+    .map(({ entry, weight }) => ({
+      id: entry.key.slice('netease:'.length),
+      name: entry.name,
+      artist: entry.artist,
+      weight,
+    }))
+}
+
+/**
+ * 从相似结果里挑出「最有代表性的没听过的歌手」。
+ *
+ * 用途：相似接口每个种子只回 5 首，四个种子去重后常常只剩 12~15 首，铺 10 个相似位
+ * 余量太薄（还要扣掉排除集与同歌手间隔）。这时拿这些新歌手再各搜一次，能一次性
+ * 补进十几首**同风格且没听过**的歌，比放宽约束去借榜单曲更贴合「相似曲风」的语义。
+ *
+ * 排序依据是该歌手在相似结果里出现的次数——出现越多说明越靠近种子的风格核心。
+ */
+export function topNeighbourArtists(songs: Song[], heard: Set<string>, n = 2): string[] {
+  const count = new Map<string, number>()
+  for (const s of songs) {
+    for (const a of splitArtists(s.artists || '')) {
+      if (!a || heard.has(a)) continue
+      count.set(a, (count.get(a) ?? 0) + 1)
+    }
+  }
+  return [...count.entries()]
+    .sort((x, y) => y[1] - x[1])
+    .slice(0, n)
+    .map(([a]) => a)
+}
+
+/** 历史里出现过的歌手集合（用于「优先没听过的歌手」排序） */
+export function heardArtists(entries: PlayStatsEntry[]): Set<string> {
+  const out = new Set<string>()
+  for (const e of entries) for (const a of splitArtists(e.artist || '')) out.add(a)
+  return out
+}
+
+// ── 候选池与重排 ─────────────────────────────────────────────────
 
 export interface Candidate {
   song: Song
@@ -280,20 +368,21 @@ export interface RankedSong {
   slot: number
 }
 
+export type CandidatePools = Partial<Record<CandidateSource, Candidate[]>>
+
 export interface RankOptions {
-  total?: number
-  exploreCount?: number
+  /** 每个位置该出哪个来源；缺省用 buildSlotPlan() */
+  plan?: CandidateSource[]
   maxPerArtist?: number
   minGap?: number
   rand?: () => number
 }
 
 /**
- * 探索位的固定落点：把探索曲**均匀撒开**，而不是堆在末尾。
+ * 探索位的固定落点：把榜单探索**均匀撒开**，而不是堆在末尾。
  *
- * 全部堆尾部的话，用户听到第 17 首才发现「换风格了」，前半段仍是熟悉口味，
+ * 全堆尾部的话，用户听到第 17 首才发现「换风格了」，前半段仍是熟悉口味，
  * 探索等于没有；均匀撒点则每 5 首就来一首新的，与网易云日推的体感一致。
- * 20 首 / 4 首探索 → 3、8、13、18。
  */
 export function exploreSlots(total: number, exploreCount: number): number[] {
   if (exploreCount <= 0) return []
@@ -305,6 +394,60 @@ export function exploreSlots(total: number, exploreCount: number): number[] {
     if (!out.includes(pos)) out.push(pos)
   }
   return out
+}
+
+/**
+ * 生成「第几位出哪个来源」的计划表。
+ *
+ * 顺序安排的目的（不是随便排的）：
+ *   - 探索位均匀撒开（3/8/13/18），让换风格有节奏；
+ *   - 熟悉曲放第 1/7/13 位而不是第 0 位，避免「一打开又是那些歌」的第一印象；
+ *   - 余下相似/曲风按比例**交替**，不出现「10 首相似连着放完再放 4 首榜单」的成块感。
+ */
+export function buildSlotPlan(total = DAILY_TOTAL, quota = DAILY_QUOTA): CandidateSource[] {
+  const plan = new Array<CandidateSource | null>(total).fill(null)
+
+  // 探索位：均匀撒开
+  const exploreCount = Math.min(quota.explore, total)
+  for (const p of exploreSlots(total, exploreCount)) plan[p] = 'explore'
+
+  // 熟悉位：靠前但不打头
+  let fam = 0
+  for (const p of FAMILIAR_SLOTS) {
+    if (fam >= quota.familiar) break
+    if (p < total && plan[p] === null) {
+      plan[p] = 'familiar'
+      fam++
+    }
+  }
+  for (let p = 0; p < total && fam < quota.familiar; p++) {
+    if (plan[p] === null) {
+      plan[p] = 'familiar'
+      fam++
+    }
+  }
+
+  // 余下：similar / genre **按比例均匀**铺。
+  // 不能写成「先塞完 genre 再补 similar」——那样 4 首曲风会全挤在前 4 位，
+  // 尾巴上出现 6 连相似（`daily:verify` 会报「最长连续同类 6」）。
+  const rest = plan.filter((x) => x === null).length
+  const similarN = Math.min(quota.similar, rest)
+  const genreN = Math.max(0, Math.min(quota.genre, rest - similarN))
+  const span = similarN + genreN
+  const genrePos = new Set<number>()
+  for (let k = 1; k <= genreN; k++) {
+    // 把 span 均分成 genreN 段，每段末尾放一首 genre（端点用 round 处理偏移）
+    genrePos.add(Math.min(span - 1, Math.max(0, Math.round((k * span) / genreN) - 1)))
+  }
+  const tail: CandidateSource[] = []
+  for (let i = 0; i < span; i++) tail.push(genrePos.has(i) ? 'genre' : 'similar')
+  while (tail.length < rest) tail.push('similar')
+
+  let ti = 0
+  for (let p = 0; p < total; p++) {
+    if (plan[p] === null) plan[p] = tail[ti++] ?? 'similar'
+  }
+  return plan as CandidateSource[]
 }
 
 /** 排除集：近 N 天完整听过的歌（key 与 titleArtistKey 双键，跨平台也能排除） */
@@ -319,55 +462,86 @@ export function buildExclusion(recent: PlayStatsEntry[]): Set<string> {
 }
 
 /**
- * 重排：去重 → 排除 → 同歌手打散 → 按 20% 比例撒入探索曲。
+ * 「优先没听过的歌手」排序：把候选池重排成「新歌手在前」。
  *
- * 贪心一次成型的理由：这是「局部最优即可」的排序问题，20 首的规模上精确求解
- * 没有收益；约束按优先级逐级放宽，保证**永远填满**（宁可破一条约束，不能少一首歌）。
+ * 为什么需要：相似接口偶尔会返回**同一歌手的其他歌**（比如种子是周杰伦，返回里也有
+ * 周杰伦的另一首），曲风榜里也可能混进你听过的歌手。若只是限制「单歌手 ≤2 首」，
+ * 20 首里仍可能有一半是熟人。这里把新歌手整体前置，让贪心选取优先吃掉新歌手。
+ */
+export function preferUnheard(pool: Candidate[], heard: Set<string>): Candidate[] {
+  const fresh: Candidate[] = []
+  const known: Candidate[] = []
+  for (const c of pool) {
+    const a = primaryArtist(c.song.artists)
+    if (a && heard.has(a)) known.push(c)
+    else fresh.push(c)
+  }
+  return [...fresh, ...known]
+}
+
+/**
+ * 按「位置计划」逐个填充，做去重 → 排除 → 同歌手打散。
  *
- * 约束放宽顺序：同歌手间隔 → 单歌手上限 → 来源归属（探索位可先用个性化曲顶上）。
+ * 每个位置的三级降级（顺序很重要）：
+ *   严格取目标来源 → 放宽本来源约束再取 → 才去借其它来源。
+ * 反过来的话，被「同歌手间隔」卡住的最后几首会被别的来源顶掉，
+ * 出现「计划 10 首相似，实际只有 6 首」这种无声的配比失真。
+ *
+ * 约束按优先级放宽：同歌手间隔 → 单歌手上限 → 来源归属，保证永远填满。
  */
 export function rankCandidates(
-  candidates: Candidate[],
+  pools: CandidatePools,
   excluded: Set<string>,
   opts: RankOptions = {},
 ): RankedSong[] {
-  const total = opts.total ?? DAILY_TOTAL
-  const exploreCount = opts.exploreCount ?? Math.round(total * EXPLORE_RATIO)
+  const plan = opts.plan ?? buildSlotPlan()
   const maxPerArtist = opts.maxPerArtist ?? MAX_PER_ARTIST
   const minGap = opts.minGap ?? MIN_ARTIST_GAP
   const rand = opts.rand ?? Math.random
+  const total = plan.length
+  const sources: CandidateSource[] = ['similar', 'genre', 'familiar', 'explore']
 
-  // ── 1. 去重 + 排除 ──
-  const seen = new Set<string>()
-  const personal: Candidate[] = []
-  const explore: Candidate[] = []
-  for (const c of shuffleWith(candidates, rand)) {
-    const id = keyOf(c.song)
-    const ta = titleArtistKey(c.song.name, c.song.artists)
-    if (seen.has(id) || seen.has(ta)) continue
-    if (excluded.has(id) || excluded.has(ta)) continue
-    seen.add(id)
-    seen.add(ta)
-    if (c.from === 'explore') explore.push(c)
-    else personal.push(c)
+  // ── 1. 复制池子 + 去重 + 排除（跨来源也要去重：同一首歌可能既在榜单又在相似里）──
+  const queue: Record<CandidateSource, Candidate[]> = {
+    similar: [],
+    genre: [],
+    familiar: [],
+    explore: [],
   }
-
-  const slots = exploreSlots(total, exploreCount)
-  const slotSet = new Set(slots)
+  const seen = new Set<string>()
+  for (const src of sources) {
+    for (const c of shuffleWith(pools[src] ?? [], rand)) {
+      const id = keyOf(c.song)
+      const ta = titleArtistKey(c.song.name, c.song.artists)
+      if (seen.has(id) || seen.has(ta)) continue
+      if (excluded.has(id) || excluded.has(ta)) continue
+      seen.add(id)
+      seen.add(ta)
+      queue[src].push({ song: c.song, from: src })
+    }
+  }
 
   // ── 2. 逐位填充 ──
   const counts = new Map<string, number>()
   const recentArtists: string[] = []
   const out: RankedSong[] = []
 
-  /** 从池中挑第一个满足约束的曲目；strict=false 时放宽约束（兜底用） */
-  const take = (pool: Candidate[], strict: boolean): Candidate | null => {
+  /**
+   * 从指定来源取第一个满足约束的曲目；strict=false 时放宽约束。
+   *
+   * 歌手上限统计**曲目里的所有歌手**（含 feat），只有「同歌手间隔」看第一歌手。
+   * 只统计第一歌手会漏掉「合作曲里堆同一人」：说唱类歌单实测出现过
+   * 连麻Swimming 以 feat 身份出现在 3 行里——用户视角仍是「三首同一个人」。
+   */
+  const take = (src: CandidateSource, strict: boolean): Candidate | null => {
+    const pool = queue[src]
     for (let i = 0; i < pool.length; i++) {
       const c = pool[i]
+      const names = splitArtists(c.song.artists || '')
       if (strict) {
         const a = primaryArtist(c.song.artists)
         if (a && recentArtists.includes(a)) continue
-        if (a && (counts.get(a) ?? 0) >= maxPerArtist) continue
+        if (names.some((n) => (counts.get(n) ?? 0) >= maxPerArtist)) continue
       }
       pool.splice(i, 1)
       return c
@@ -376,18 +550,21 @@ export function rankCandidates(
   }
 
   for (let slot = 0; slot < total; slot++) {
-    const wantExplore = slotSet.has(slot)
-    // 降级顺序很关键：**先放宽本通道自己的约束，再去借另一个通道的曲目**。
-    // 若反过来（先借探索曲），个性化池被「同歌手间隔」卡住的最后几首会被榜单曲顶掉，
-    // 结果就是「个性化位被榜单占领」——实测 20 首里有 14 首来自榜单。
-    const picked: Candidate | null = wantExplore
-      ? (take(explore, true) ?? take(personal, false))
-      : (take(personal, true) ?? take(personal, false) ?? take(explore, false))
+    const want = plan[slot]
+    const picked =
+      take(want, true) ??
+      take(want, false) ??
+      sources
+        .filter((x) => x !== want)
+        .map((x) => take(x, false))
+        .find((x) => x !== null) ??
+      null
     if (!picked) break // 候选真的不够，提前收尾（不硬凑重复曲）
 
+    const names = splitArtists(picked.song.artists || '')
+    for (const n of names) counts.set(n, (counts.get(n) ?? 0) + 1)
     const a = primaryArtist(picked.song.artists)
     if (a) {
-      counts.set(a, (counts.get(a) ?? 0) + 1)
       recentArtists.push(a)
       if (recentArtists.length > minGap) recentArtists.shift()
     }

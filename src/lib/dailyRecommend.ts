@@ -6,7 +6,7 @@
 // 为什么一定要缓存：召回要打 6 个榜 + 最多 5 次搜索，而日推的语义是
 // 「今天的这一批」。若不缓存，每次进页面都重算，用户会看到列表随机跳动，
 // 而且上游请求量直接翻几倍。
-import { searchSongs } from './musicApi'
+import { fetchSimilarSongs, searchSongs } from './musicApi'
 import type { Song } from '../hooks/player/types'
 import { localDayKey, splitArtists, statsWindow } from './playStats'
 import type { PlayStatsEntry } from './playStats'
@@ -15,17 +15,30 @@ import {
   buildExclusion,
   buildTasteProfile,
   computeGenreAffinity,
+  DAILY_QUOTA,
   DAILY_TOTAL,
   hashString,
+  heardArtists,
   mulberry32,
+  pickSeeds,
+  preferUnheard,
+  topNeighbourArtists,
   rankCandidates,
+  SEED_SONGS,
   topGenres,
 } from './recommend'
-import type { Candidate, GenreAffinity, WeightedArtist } from './recommend'
+import type {
+  Candidate,
+  CandidatePools,
+  CandidateSource,
+  GenreAffinity,
+  SeedSong,
+  WeightedArtist,
+} from './recommend'
 import { fetchExploreLists, fetchGenreLists } from './toplistCache'
 import type { CachedList } from './toplistCache'
 
-const LS_DAILY = 'guaq.daily.v1'
+const LS_DAILY = 'guaq.daily.v2'
 const LS_SALT = 'guaq.daily.salt'
 
 /** 画像摘要（随快照一起存，界面直接展示「凭什么推这些」） */
@@ -35,6 +48,8 @@ export interface DailyProfileBrief {
   zhRatio: number
   songCount: number
   favoriteCount: number
+  /** 相似召回用到的种子曲名（界面展示「因为你常听《…》」） */
+  seeds: string[]
 }
 
 export interface DailySnapshot {
@@ -48,9 +63,19 @@ export interface DailySnapshot {
   songs: Song[]
   /** 落在探索位上的曲目 key（界面打「探索」标） */
   exploreKeys: string[]
+  /** 每个来源实际出了多少首（界面用它说明「这批是怎么来的」） */
+  breakdown: Record<CandidateSource, number>
   profile: DailyProfileBrief
   /** 各通道实际召回到的候选数，排查「为什么今天难听」用 */
-  recall: { artist: number; genre: number; explore: number; excluded: number }
+  recall: {
+    similar: number
+    genre: number
+    familiar: number
+    explore: number
+    /** 相似接口原始返回条数（去重/排除前） */
+    simi: number
+    excluded: number
+  }
 }
 
 interface SaltStore {
@@ -92,8 +117,18 @@ function readCache(): DailySnapshot | null {
       origin: p.origin === 'cold' ? 'cold' : 'personalized',
       songs: p.songs,
       exploreKeys: Array.isArray(p.exploreKeys) ? p.exploreKeys : [],
-      profile: p.profile ?? { artists: [], genres: [], zhRatio: 0, songCount: 0, favoriteCount: 0 },
-      recall: p.recall ?? { artist: 0, genre: 0, explore: 0, excluded: 0 },
+      profile: p.profile
+        ? { ...p.profile, seeds: Array.isArray(p.profile.seeds) ? p.profile.seeds : [] }
+        : { artists: [], genres: [], zhRatio: 0, songCount: 0, favoriteCount: 0, seeds: [] },
+      breakdown: p.breakdown ?? { familiar: 0, similar: 0, genre: 0, explore: 0 },
+      recall: p.recall ?? {
+        similar: 0,
+        genre: 0,
+        familiar: 0,
+        explore: 0,
+        simi: 0,
+        excluded: 0,
+      },
     }
   } catch {
     return null
@@ -130,17 +165,22 @@ function fromList(list: CachedList | undefined, from: Candidate['from']): Candid
 }
 
 /**
- * 召回：歌手通道（主）+ 曲风通道（辅）+ 探索通道（20%）。
+ * 四通道召回：相似（主力）+ 曲风榜 + 熟悉歌手（保底）+ 榜单探索。
  *
- * 曲风通道**不额外发请求**：算曲风占比时已经把 4 个曲风榜的曲目拉到本地，
- * 这里直接复用同一份数据当候选池。一份数据两用，请求预算省掉一半。
+ * 配额与理由都在 `recommend.DAILY_QUOTA` 里：**相似通道是主力**，因为它返回的是
+ * 「同曲风但别的歌手」——这正是「不要只推听过的歌手」的解法。熟悉歌手只留 2 首，
+ * 一方面让用户有落点，一方面不会把整批变回「你听过的那五个人」。
  */
 async function recall(
   profile: ReturnType<typeof buildTasteProfile>,
   history: PlayStatsEntry[],
-): Promise<{ candidates: Candidate[]; genres: GenreAffinity[]; recall: DailySnapshot['recall'] }> {
-  // 曲风榜与探索榜**并行**拉：两者互不依赖，串行会让超时风险叠加
-  // （原本「4 个曲风榜 → 再 2 个探索榜」，上游慢时最坏是两倍等待）。
+): Promise<{
+  pools: CandidatePools
+  genres: GenreAffinity[]
+  seeds: SeedSong[]
+  recall: DailySnapshot['recall']
+}> {
+  // 曲风榜与探索榜并行拉（两者互不依赖，串行会让慢上游的等待叠加）
   const [genreLists, exploreLists] = await Promise.all([fetchGenreLists(), fetchExploreLists()])
 
   const affinity = computeGenreAffinity(
@@ -149,44 +189,97 @@ async function recall(
     profile.zhRatio,
   )
   const picked = topGenres(affinity)
+  const heard = heardArtists(history)
 
-  const candidates: Candidate[] = []
-  const recallStat = { artist: 0, genre: 0, explore: 0, excluded: 0 }
+  const pools: CandidatePools = { similar: [], genre: [], familiar: [], explore: [] }
+  const stat: DailySnapshot['recall'] = {
+    similar: 0,
+    genre: 0,
+    familiar: 0,
+    explore: 0,
+    simi: 0,
+    excluded: 0,
+  }
+  let seeds: SeedSong[] = []
 
   if (!profile.coldStart) {
-    // ── 歌手通道：top N 各一次搜索 ──
-    const seeds = profile.artists.slice(0, ARTIST_SEEDS)
-    const settled = await Promise.allSettled(seeds.map((a) => searchSongs(a.name)))
-    settled.forEach((r, i) => {
+    // ── 相似通道（主力）──
+    // 每个种子固定只回 5 首，所以要 4 个种子；种子按「不同歌手」挑，避免同源重合
+    seeds = pickSeeds(history, SEED_SONGS)
+    const settled = await Promise.allSettled(seeds.map((sd) => fetchSimilarSongs(sd.id)))
+    const similarSongs: Song[] = []
+    for (const r of settled) {
+      if (r.status === 'fulfilled') similarSongs.push(...r.value)
+    }
+    stat.simi = similarSongs.length
+    // 「没听过的歌手」整体前置：相似接口偶尔会回同一歌手的其他歌
+    pools.similar = preferUnheard(
+      similarSongs.map((song) => ({ song, from: 'similar' as CandidateSource })),
+      heard,
+    )
+    stat.similar = pools.similar.length
+
+    // 相似候选偏少（4 个种子 × 固定 5 首，去重后常常只剩十几首）：
+    // 用相似结果里最有代表性的 2 位新歌手再各搜一次，把量补到有余量为止。
+    // 只在不足时才发这两个请求——正常情况不额外消耗上游。
+    if (pools.similar.length < DAILY_QUOTA.similar + 2) {
+      const neighbours = topNeighbourArtists(similarSongs, heard, 2)
+      if (neighbours.length > 0) {
+        const extraSettled = await Promise.allSettled(neighbours.map((nm) => searchSongs(nm)))
+        const extra: Song[] = []
+        extraSettled.forEach((r, i) => {
+          if (r.status !== 'fulfilled') return
+          for (const song of r.value) {
+            if (artistMatches(song.artists, neighbours[i])) extra.push(song)
+          }
+        })
+        if (extra.length > 0) {
+          pools.similar = preferUnheard(
+            [
+              ...pools.similar,
+              ...extra.map((song) => ({ song, from: 'similar' as CandidateSource })),
+            ],
+            heard,
+          )
+          stat.similar = pools.similar.length
+        }
+      }
+    }
+
+    // ── 熟悉通道（保底 2 首，每人最多 1 首由位置计划天然限制）──
+    const familiarSeeds = profile.artists.slice(0, ARTIST_SEEDS)
+    const famSettled = await Promise.allSettled(familiarSeeds.map((a) => searchSongs(a.name)))
+    const famSongs: Song[] = []
+    famSettled.forEach((r, i) => {
       if (r.status !== 'fulfilled') return
-      const seedName = seeds[i].name
+      const name = familiarSeeds[i].name
       for (const song of r.value) {
-        // 搜索是按相关度混排的，可能夹带别人的歌：只收真正属于该歌手的
-        if (!artistMatches(song.artists, seedName)) continue
-        candidates.push({ song, from: 'artist' })
-        recallStat.artist++
+        // 搜索按相关度混排，可能夹带别人的歌：只收真正属于该歌手的
+        if (artistMatches(song.artists, name)) famSongs.push(song)
       }
     })
-
-    // ── 曲风通道：复用已拉取的曲风榜曲目 ──
-    for (const g of picked) {
-      const list = genreLists.find((l) => l.id === g.id)
-      const items = fromList(list, 'genre')
-      candidates.push(...items)
-      recallStat.genre += items.length
-    }
+    pools.familiar = famSongs.map((song) => ({ song, from: 'familiar' as CandidateSource }))
+    stat.familiar = pools.familiar.length
   }
+
+  // ── 曲风通道：曲风榜曲目（一份数据两用：既算占比又当候选池）──
+  const genreCands: Candidate[] = []
+  for (const g of picked) {
+    const list = genreLists.find((l) => l.id === g.id)
+    genreCands.push(...fromList(list, 'genre'))
+  }
+  pools.genre = preferUnheard(genreCands, heard)
+  stat.genre = pools.genre.length
 
   // ── 探索通道：榜单曲目，刻意**不按画像过滤** ──
   // 用画像筛探索曲会让「探索」退化成「再听一遍熟悉的歌手」，
   // 榜单的价值正是提供画像之外的外部信号（当下在流行什么）。
-  for (const l of exploreLists) {
-    const items = fromList(l, 'explore')
-    candidates.push(...items)
-    recallStat.explore += items.length
-  }
+  const exploreCands: Candidate[] = []
+  for (const l of exploreLists) exploreCands.push(...fromList(l, 'explore'))
+  pools.explore = exploreCands
+  stat.explore = exploreCands.length
 
-  return { candidates, genres: affinity, recall: recallStat }
+  return { pools, genres: affinity, seeds, recall: stat }
 }
 
 /**
@@ -223,23 +316,31 @@ export async function getDailyRecommend(
     `[dbg] 日推开始生成 ${day}#${salt}：历史 ${win.total.length} 首 / 近 7 天 ${win.recent.length} 首，歌手画像 ${profile.artists.length} 位${profile.coldStart ? '（冷启动）' : ''}`,
   )
 
-  const { candidates, genres, recall: recallStat } = await recall(profile, win.total)
+  const { pools, genres, seeds, recall: recallStat } = await recall(profile, win.total)
   recallStat.excluded = excluded.size
 
-  const ranked = rankCandidates(candidates, excluded, {
-    total: DAILY_TOTAL,
+  const ranked = rankCandidates(pools, excluded, {
     rand,
-    // 冷启动没有个性化池，全部候选都在 explore 通道里——
-    // 此时把「探索位」关掉（exploreCount: 0），否则界面会把整批都标成探索
-    exploreCount: profile.coldStart ? 0 : Math.round(DAILY_TOTAL * 0.2),
+    // 冷启动没有个性化池：把计划整条标成 explore，否则 16 个「相似/熟悉」位实际由榜单曲
+    // 填充，界面会显示成「相似 10 首」这种假构成
+    plan: profile.coldStart ? new Array<CandidateSource>(DAILY_TOTAL).fill('explore') : undefined,
   })
 
   if (ranked.length === 0) {
     // 区分「没网」与「有网但确实没得推」：两者该给的提示完全不同。
-    // 榜单与歌手搜索全空 = 上游一个都没通，属于网络/接口问题。
-    const offline = recallStat.explore === 0 && recallStat.artist === 0 && recallStat.genre === 0
+    // 榜单、相似、熟悉三条都空 = 上游一个都没通，属于网络/接口问题。
+    const offline = recallStat.explore === 0 && recallStat.simi === 0 && recallStat.familiar === 0
     throw new Error(offline ? 'daily-network' : 'daily-empty')
   }
+
+  // 各来源实际出曲数：质量排查与界面文案都靠它（配比失真时能一眼看出）
+  const breakdown: Record<CandidateSource, number> = {
+    familiar: 0,
+    similar: 0,
+    genre: 0,
+    explore: 0,
+  }
+  for (const r of ranked) breakdown[r.from]++
 
   const snap: DailySnapshot = {
     day,
@@ -253,6 +354,7 @@ export async function getDailyRecommend(
       : ranked
           .filter((r) => r.from === 'explore')
           .map((r) => `${r.song.source ?? 'netease'}:${r.song.id}`),
+    breakdown,
     profile: {
       artists: profile.artists.slice(0, 6).map((a) => ({ name: a.name, weight: a.weight })),
       genres: genres
@@ -263,13 +365,14 @@ export async function getDailyRecommend(
       zhRatio: profile.zhRatio,
       songCount: profile.songCount,
       favoriteCount: profile.favoriteCount,
+      seeds: seeds.map((sd) => sd.name).slice(0, 4),
     },
     recall: recallStat,
   }
 
   writeCache(snap)
   console.debug(
-    `[dbg] 日推已生成 ${snap.day}#${salt}：候选 歌手${recallStat.artist}/曲风${recallStat.genre}/探索${recallStat.explore}，排除 ${recallStat.excluded}，出 ${snap.songs.length} 首`,
+    `[dbg] 日推已生成 ${snap.day}#${salt}：候选 相似${recallStat.similar}(原始${recallStat.simi})/曲风${recallStat.genre}/熟悉${recallStat.familiar}/探索${recallStat.explore}，排除 ${recallStat.excluded}；出 ${snap.songs.length} 首 → 相似${breakdown.similar}/曲风${breakdown.genre}/熟悉${breakdown.familiar}/探索${breakdown.explore}`,
   )
   return snap
 }

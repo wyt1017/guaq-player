@@ -39,6 +39,36 @@ export async function fetchToplists(): Promise<Toplist[]> {
   return Array.isArray(json) ? json : []
 }
 
+/**
+ * 相似歌曲（网易云 `/api/v1/discovery/simiSong`，服务端 type=simi）。
+ *
+ * 这是「相似曲风」唯一可信的信号：按歌曲（而非歌名关键词）做相似度，返回的多是
+ * **同风格的其他歌手**。日推靠它避免「只推听过的歌手」。
+ *
+ * 注意上游行为：**每个种子固定返回 5 首**，`limit` 传多少都一样。所以要凑出足量候选，
+ * 必须由调用方提供多个种子（见 `recommend.pickSeeds`），不能指望单次拿满。
+ */
+export async function fetchSimilarSongs(id: number | string): Promise<Song[]> {
+  const json = await musicJson<
+    Array<{
+      id: number | string
+      name?: string
+      artist?: string[]
+      duration?: number
+      cover?: string
+    }>
+  >({ server: 'netease', type: 'simi', id: String(id), token: MUSIC_TOKEN })
+  if (!Array.isArray(json)) throw new Error('simi upstream error')
+  return json.map((s) => ({
+    id: s.id,
+    name: s.name || '',
+    artists: (s.artist ?? []).join(', '),
+    duration: s.duration && s.duration > 0 ? s.duration : undefined,
+    cover: s.cover || undefined,
+    source: 'netease',
+  }))
+}
+
 /** 读取某个排行榜（榜即官方歌单）的完整歌曲列表 */
 export async function fetchToplistSongs(id: number): Promise<Song[]> {
   const json = await musicJson<
