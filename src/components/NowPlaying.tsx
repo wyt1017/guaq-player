@@ -127,16 +127,6 @@ export default function NowPlaying({
               <span className="chip">GUAQ 原声</span>
               <span className="chip on">{MODE_TEXT[mode]}</span>
               {loading && <span className="chip">取源中…</span>}
-              {/* 粒子空间入口：播放页唯一可见的变化，其余 UI 不动 */}
-              <button
-                type="button"
-                className="chip chip-action"
-                title="粒子空间（P）"
-                onClick={onOpenParticle}
-              >
-                <Sparkles size={13} strokeWidth={2} />
-                粒子空间
-              </button>
             </div>
           </div>
         </div>
@@ -215,6 +205,18 @@ export default function NowPlaying({
               />
               {/* 音效引擎：EQ/重低音/混响/空间音频（音频图未接入时按钮自动禁用） */}
               <FxMenu />
+              {/* 粒子空间：从标签行移到这里，与控制条其它圆形按钮同一组。
+                  放在组尾而非最前——它切换的是整页形态，不是当前曲目的操作，
+                  混进「收藏」旁边容易被误当成点赞一类的快捷动作。 */}
+              <button
+                type="button"
+                className="icon-btn ghost"
+                title="粒子空间（P）"
+                aria-label="粒子空间"
+                onClick={onOpenParticle}
+              >
+                <Sparkles size={17} strokeWidth={2} />
+              </button>
             </div>
 
             <div className="np-transport">
