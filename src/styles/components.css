@@ -2092,10 +2092,17 @@
   box-shadow: 0 0 14px color-mix(in srgb, var(--guaq-primary) 45%, transparent);
 }
 
+/* 刻度文字行。
+   高度必须**固定**：只有 h%3===0 的列有文字，其余是空 <i>。空元素按内容撑高时高度为 0，
+   而 .hourly-col 是 justify-content:flex-end，于是「带刻度的列」的柱子会被这行文字
+   顶高 9.5px —— 实测柱底分成 97.5 / 107 两条基线，看起来就是「柱子与刻度没对齐」。
+   固定 10px 后 24 根柱子回到同一条基线。 */
 .hourly-x {
+  display: block;
+  height: 10px;
+  line-height: 10px;
   font-style: normal;
   font-size: 9.5px;
-  line-height: 1;
   font-variant-numeric: tabular-nums;
   color: var(--text-low);
 }
