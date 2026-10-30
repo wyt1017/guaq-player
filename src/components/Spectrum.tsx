@@ -66,9 +66,8 @@ export default function Spectrum() {
           if (isPlaying && levels[i] > 0.04) {
             // 不加固定包络：之前乘的正弦拱在柱值近等高时主导了形状（每首歌都像同一拱桥），
             // 现在柱高完全由该频段真实能量决定。
-            // 上限 64px：面板高 66px。旧版顶到 60 是因为柱顶圆点(::before)还要向外伸 4px，
-            // 现在圆点已去掉（见 index.css 的 .eq span 注释），柱体可以用满高度。
-            els[i].style.height = `${6 + Math.round(58 * levels[i])}px`
+            // 上限 60px：面板高 66px，柱顶圆点(::before)会伸出柱顶约 4px，60+4=64 不越界
+            els[i].style.height = `${6 + Math.round(54 * levels[i])}px`
           } else {
             els[i].style.height = `${IDLE_H}px`
           }
