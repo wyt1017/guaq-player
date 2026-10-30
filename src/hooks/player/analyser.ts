@@ -4,6 +4,7 @@
 // 本模块持有 AudioContext 及其节点（引擎只持有 <audio> 元素，通过参数传入 attachAnalyser）。
 // 与 store 的唯一耦合是「是否在播放」这一门控——读 playerState.playing，避免把 React 带进来。
 import { playerState } from './state'
+import { bandBytes } from '../../lib/audio/spectrumBands'
 import { fxChain } from '../../lib/audio/fxChain'
 import { syncFxToEngine } from '../useFxSettings'
 
@@ -249,39 +250,42 @@ export function readEnergy(): number {
 }
 
 /**
- * 读取连续簇的频谱能量（每条柱一个值，0..1）。频谱不可用/未播放时返回全低于阈值，由调用方回落。
- * 逐柱真实频段驱动：把 analyser 的 64 个 bin 映射到 count 个柱，每柱取对应频段的均值并做动态归一，
- * 使每根条跟随对应频率区的真实能量变化。
+ * 读取连续簇的频谱能量（每条柱一个值，0..1）。频谱不可用/未播放时返回全 0，由调用方回落。
+ *
+ * **频段映射见 `lib/audio/spectrumBands.bandBytes`**：对数频段 40Hz~16kHz + 粉噪补偿。
+ * 旧实现用主节点（128 FFT / 64 bin / 375Hz 每 bin）+ `pow(b/count,1.7)` 分柱，两个后果：
+ *   - 一半以上的柱子落在 10kHz 以上，流行乐在那里没有能量 → 高频柱子常年贴地不动；
+ *   - 1~8kHz 这段真正有内容的区间被压进十几根柱子，层次出不来。
+ * 现在优先读**细节节点**（1024 FFT / 512 bin / 47Hz 每 bin），低频分层与高频覆盖同时解决；
+ * 细节节点建不出来时退回主节点，映射逻辑不变（只是 bin 更粗）。
+ *
+ * AGC 仍留在本函数（快攻慢放 + 50 的下限）：`bandBytes` 只负责「倾斜后的字节值」，
+ * 归一集中在一处，避免两处 AGC 互相打架。
  */
 export function readSpectrumBars(count: number): number[] {
   const out = new Array<number>(count).fill(0)
-  if (!analyser || !freqData || !playerState.playing || count <= 0) return out
+  if (!playerState.playing || count <= 0 || !audioCtx) return out
+
+  const node = detail && detailFreq ? detail : analyser && freqData ? analyser : null
+  const buf = node === detail ? detailFreq : freqData
+  if (!node || !buf) return out
   try {
-    analyser.getByteFrequencyData(freqData as Uint8Array<ArrayBuffer>)
+    node.getByteFrequencyData(buf as Uint8Array<ArrayBuffer>)
   } catch {
     return out
   }
-  const binCount = freqData.length // fftSize=128 → 64
-  if (binCount < 2) return out
-  // 对数分布：低频段占更多柱子，视觉上更贴近人耳分布
-  let framePeak = 1
-  for (let b = 0; b < count; b++) {
-    const lo = Math.floor(Math.pow(b / count, 1.7) * binCount)
-    const hi = Math.max(lo + 1, Math.floor(Math.pow((b + 1) / count, 1.7) * binCount))
-    const end = Math.min(hi, binCount)
-    let s = 0
-    for (let i = Math.min(lo, binCount - 1); i < end; i++) s += freqData[i]
-    const avg = s / Math.max(1, end - Math.min(lo, binCount - 1))
-    out[b] = avg
-    if (avg > framePeak) framePeak = avg
-  }
+  if (buf.length < 2) return out
+
+  const raw = bandBytes(buf, audioCtx.sampleRate, node.fftSize, count)
+
   // 全局 AGC：快攻慢放。峰值保留各柱相对比例（不抹平差异），
   // 响段整体抬高、间奏缓慢回落；下限 50 避免静音段放大噪声
+  let framePeak = 1
+  for (let b = 0; b < count; b++) if (raw[b] > framePeak) framePeak = raw[b]
   if (framePeak > _spectrumRef) _spectrumRef = framePeak
   else _spectrumRef = Math.max(50, _spectrumRef + (framePeak - _spectrumRef) * 0.04)
-  // 线性归一到峰值，保留真实对比（不再开方抬高中间值）
   for (let b = 0; b < count; b++) {
-    out[b] = Math.min(1, Math.max(0, out[b] / _spectrumRef))
+    out[b] = Math.min(1, Math.max(0, raw[b] / _spectrumRef))
   }
   return out
 }

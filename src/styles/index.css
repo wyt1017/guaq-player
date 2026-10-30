@@ -584,35 +584,26 @@ input {
   width: 100%;
 }
 
+/* 柱体自带圆头，**不再单独画顶部圆点**。
+   旧版在每根柱顶上挂一个 7×5px 的发光胶囊当「灯芯」，28 根全带上之后每根都长成
+   「细颈 + 粗身」的瓶子／药瓶（柱越短越像，静止态 6px 高的柱子尤其像瓶盖）。
+   现在把圆头还给柱体：3px 圆角 + 一条 1px 内高光表达发光端，轮廓上不再出现"颈"。 */
 .eq span {
   position: relative;
   flex: 1 1 0;
   min-width: 3px;
-  border-radius: 6px;
+  border-radius: 3px;
   background: linear-gradient(
     to top,
     color-mix(in srgb, var(--guaq-primary) 88%, #0a0a14),
-    var(--guaq-accent)
+    color-mix(in srgb, var(--guaq-accent) 88%, #1a1a2e)
   );
-  box-shadow: 0 0 10px color-mix(in srgb, var(--guaq-primary) 55%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #ffffff 42%, transparent),
+    0 0 9px color-mix(in srgb, var(--guaq-primary) 30%, transparent);
   transform-origin: bottom;
   transition: height 0.09s linear;
-  min-height: 3px;
-}
-
-/* 柱子顶端的光点：随能量抬高，像霓虹灯芯一样点亮 */
-.eq span::before {
-  content: '';
-  position: absolute;
-  top: -1px;
-  left: 50%;
-  width: 7px;
-  height: 5px;
-  translate: -50% -60%;
-  border-radius: 99px;
-  background: var(--guaq-accent);
-  box-shadow: 0 0 12px 3px color-mix(in srgb, var(--guaq-accent) 90%, transparent);
-  opacity: 0.92;
+  min-height: 4px;
 }
 
 /* =========================================================================

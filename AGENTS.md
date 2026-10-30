@@ -130,6 +130,10 @@
 | 每日推荐 · 榜单缓存 | `src/lib/toplistCache.ts`（曲风榜 7 天 / 探索榜 1 天） |
 | 每日推荐 · UI | `src/components/DailyPage.tsx` + `src/hooks/useDailyRecommend.ts` |
 | 每日推荐 · 自检 | `scripts/daily-verify.mjs` → `npm run daily:verify` |
+| 频谱频段映射 | `src/lib/audio/spectrumBands.ts`（对数 40Hz~16kHz + 粉噪补偿 + 静音门控，纯函数） |
+| 频谱映射自检 | `scripts/spectrum-verify.mjs` → `npm run spectrum:verify` |
+| 频谱频段映射 | `src/lib/audio/spectrumBands.ts`（对数 40Hz~16kHz + 粉噪补偿 + 静音门控，纯函数） |
+| 频谱映射自检 | `scripts/spectrum-verify.mjs` → `npm run spectrum:verify` |
 
 ---
 
@@ -174,6 +178,14 @@ npm run diagnose -- --song "晴天|周杰伦|269"   # 自定义测试歌
 # 渲染已知信号，量化 EQ 频响 / 重低音 / 混响尾音 / limiter 峰值 / 空间通路。
 # 改动 fxChain 或 fxPresets 后必跑——Web Audio 接错线不会抛异常，只会「听起来没差」。
 npm run fx:verify
+
+# 频谱频段映射自检（约 1 秒，零网络、零音频设备）：用合成频谱量化「高频柱子有没有内容 /
+# 会不会跟音乐变化 / 静音时会不会被补偿抬起来」。改动 spectrumBands 或 readSpectrumBars 后必跑。
+npm run spectrum:verify
+
+# 频谱频段映射自检（约 1 秒，零网络、零音频设备）：用合成频谱量化「高频柱子有没有内容 /
+# 会不会跟音乐变化 / 静音时会不会被补偿抬起来」。改动 spectrumBands 或 readSpectrumBars 后必跑。
+npm run spectrum:verify
 
 # 每日推荐纯函数自检（约 2 秒，零网络）：用合成数据量化「完播判定 / 曲风占比 /
 # 同歌手打散 / 探索位落点 / 同日可复现」。改动 recommend.ts 后必跑——
