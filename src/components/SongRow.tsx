@@ -19,6 +19,11 @@ interface SongRowProps {
   liked: boolean
   /** 排行榜名次；不传则不渲染序号 */
   rank?: number
+  /**
+   * 额外的行内标记（如日推的「探索」徽章）。可选，不传时与原有行为完全一致，
+   * 因此搜索/排行/收藏三处调用不受影响。
+   */
+  tag?: string
   onToggleLike: (s: Song) => void
   onEnqueue: (s: Song) => void
   onPlay: (s: Song) => void
@@ -29,6 +34,7 @@ export default function SongRow({
   song,
   liked,
   rank,
+  tag,
   onToggleLike,
   onEnqueue,
   onPlay,
@@ -43,6 +49,7 @@ export default function SongRow({
         <span className="row-title">
           <b className="truncate">{song.name}</b>
           <SourceBadges song={song} />
+          {tag && <em className="row-tag">{tag}</em>}
         </span>
         <em className="truncate">
           {song.artists}

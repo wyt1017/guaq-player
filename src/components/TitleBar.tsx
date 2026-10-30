@@ -7,6 +7,7 @@ import {
   Search,
   SkipBack,
   SkipForward,
+  Sparkles,
   Square,
   Trophy,
   X,
@@ -17,7 +18,7 @@ import { formatTime, usePlayer } from '../hooks/usePlayer'
  * 视图。`particle` 是「正在播放」的子模式（粒子空间），不是一级导航 ——
  * TABS 里不列它，高亮时按 now 处理（见 activeView）。
  */
-export type View = 'now' | 'search' | 'rank' | 'queue' | 'likes' | 'stats' | 'particle'
+export type View = 'now' | 'daily' | 'search' | 'rank' | 'queue' | 'likes' | 'stats' | 'particle'
 
 interface TitleBarProps {
   view: View
@@ -26,6 +27,7 @@ interface TitleBarProps {
 
 const TABS: { key: View; label: string; Icon: typeof Disc3 }[] = [
   { key: 'now', label: '正在播放', Icon: Disc3 },
+  { key: 'daily', label: '日推', Icon: Sparkles },
   { key: 'search', label: '搜索', Icon: Search },
   { key: 'rank', label: '排行', Icon: Trophy },
   { key: 'queue', label: '队列', Icon: ListMusic },

@@ -83,6 +83,15 @@
    `isBuilt` 只表示能接线，判断「效果是否真的可用」要看 `healthy`（降级态为 false）。
    改动接线后必须跑 `npm run fx:verify`——接错线不会抛异常，只会「听起来没差别」。
 
+6. **每日推荐不新增服务端接口**：曲库没有 genre 字段，曲风靠「历史曲目 ∩ 各曲风榜」
+   的命中率推断（`computeGenreAffinity`），榜单本身当分类器用。榜单曲目走 `toplistCache`
+   两级 TTL（曲风榜 7 天、探索榜 1 天），生成结果按「当天日期 + salt」落缓存——
+   **同一天不得重复召回**，否则列表会随机跳动且上游请求翻倍。召回/重排全在渲染层，
+   改这条链路只需动 `src/lib/recommend.ts`（纯函数）+ `dailyRecommend.ts`（编排），
+   不要在 `server/music.ts` 里加推荐相关代码。并发去重必须**复用同一 Promise 并让两次调用一起 await**
+   （`useDailyRecommend` 的 `inflight`）——`src/main.tsx` 是 StrictMode，effect 双执行，
+   「看到在飞就 return」会让第二次空转、第一次结果被序号守卫丢弃，表现为永远停在「正在生成」。
+
 ---
 
 ## 2. 入口文件速查
@@ -105,6 +114,11 @@
 | 音效设置 store | `src/hooks/useFxSettings.ts`（模块级 + localStorage，setter 命令式驱动 FxChain） |
 | 音效菜单 UI | `src/components/FxMenu.tsx`（入口在 `NowPlaying` 的 `.np-controls`，AppearanceMenu 右侧） |
 | 音效链验证 | `scripts/fx-verify.mjs` → `npm run fx:verify` |
+| 每日推荐 · 画像/重排（纯函数） | `src/lib/recommend.ts`（完播权重、曲风占比、同歌手打散、探索位、种子 PRNG） |
+| 每日推荐 · 编排与当日缓存 | `src/lib/dailyRecommend.ts`（三通道召回 + 缓存 + salt 换一批） |
+| 每日推荐 · 榜单缓存 | `src/lib/toplistCache.ts`（曲风榜 7 天 / 探索榜 1 天） |
+| 每日推荐 · UI | `src/components/DailyPage.tsx` + `src/hooks/useDailyRecommend.ts` |
+| 每日推荐 · 自检 | `scripts/daily-verify.mjs` → `npm run daily:verify` |
 
 ---
 
@@ -149,6 +163,11 @@ npm run diagnose -- --song "晴天|周杰伦|269"   # 自定义测试歌
 # 渲染已知信号，量化 EQ 频响 / 重低音 / 混响尾音 / limiter 峰值 / 空间通路。
 # 改动 fxChain 或 fxPresets 后必跑——Web Audio 接错线不会抛异常，只会「听起来没差」。
 npm run fx:verify
+
+# 每日推荐纯函数自检（约 2 秒，零网络）：用合成数据量化「完播判定 / 曲风占比 /
+# 同歌手打散 / 探索位落点 / 同日可复现」。改动 recommend.ts 后必跑——
+# 这类问题不会抛异常，只会让推荐「看起来变差」。
+npm run daily:verify
 ```
 
 > 各命令的 npm script 定义在 `package.json`，改动脚本语义前先读对应 `scripts/*.mjs`。

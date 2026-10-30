@@ -2,7 +2,7 @@
   "name": "liquid-glass-player",
   "productName": "GUAQ",
   "private": true,
-  "version": "1.4.0",
+  "version": "1.5.0",
   "type": "module",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -20,7 +20,8 @@
     "dist:dir": "npm run build && electron-builder --dir --publish never",
     "diagnose": "node scripts/diagnose-playback.mjs",
     "stem:smoke": "node scripts/stem-smoke.mjs",
-    "fx:verify": "node scripts/fx-verify.mjs"
+    "fx:verify": "node scripts/fx-verify.mjs",
+    "daily:verify": "node scripts/daily-verify.mjs"
   },
   "dependencies": {
     "@meting/core": "^1.6.1",

@@ -412,7 +412,7 @@ function dayHasPlay(map: SongMap | undefined): boolean {
  * 否则「最常听的歌手」会被合作曲挤成一条奇怪的组合名。
  * 同一首歌里重复出现的名字只算一次（`A/A` 不会把播放数翻倍）。
  */
-function splitArtists(raw: string): string[] {
+export function splitArtists(raw: string): string[] {
   const seen = new Set<string>()
   for (const part of raw.split(/[/&、,，]/)) {
     const name = part.trim()
@@ -557,6 +557,69 @@ export interface StatsReport {
 export function getStatsReport(span = 14): StatsReport {
   const store = load()
   return { summary: summarize(store), map: mapOf(store), digest: digestOf(store, span) }
+}
+
+/**
+ * 对外暴露「本地时区的今天」。
+ *
+ * 每日推荐要用「当天日期」当刷新 key，而 `dayKey` 是模块私有函数（内部各处的
+ * 同名**参数**也叫 dayKey，直接导出会与形参混淆）。这里只包一层转出，保证
+ * 日推的「今天」与统计页的「今天」是**同一口径**——若日推自己写一份
+ * `toISOString().slice(0,10)`，东八区在 00:00–08:00 会整整差一天。
+ */
+export function localDayKey(d = new Date()): string {
+  return dayKey(d)
+}
+
+/** 每日推荐的画像输入：一次 load 出「全量 + 近 N 天」两视图 */
+export interface StatsWindow {
+  /** total 全量，按播放次数降序（打分不依赖顺序，仅便于调试阅读） */
+  total: PlayStatsEntry[]
+  /**
+   * 近 days 天出现过的曲目，**同 key 已合并**：
+   * 窗口内多次播放的 seconds 累加、plays 累加，便于判定「这段日子里是否听完过」。
+   */
+  recent: PlayStatsEntry[]
+}
+
+/**
+ * 每日推荐的口径数据源（与 `getStatsReport` 一样只读一次 localStorage）。
+ *
+ * 为什么不复用 `getStatsReport().digest`：digest 的 daily 只有「每天总秒数」，
+ * 没有「某天听了哪首」，而「排除近 7 天完整听过的歌」必须精确到曲目。
+ * 这里直接按天扫 days，窗口内按 key 合并——**不新增任何存储字段**。
+ */
+export function statsWindow(days = 7): StatsWindow {
+  const store = load()
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+
+  const merged = new Map<string, PlayStatsEntry>()
+  for (let i = 0; i < Math.max(1, days); i++) {
+    const d = new Date(today)
+    d.setDate(d.getDate() - i)
+    const map = store.days[dayKey(d)]
+    if (!map) continue
+    for (const e of Object.values(map)) {
+      if (!e || !e.key) continue
+      const cur = merged.get(e.key)
+      if (cur) {
+        cur.plays += Number.isFinite(e.plays) ? e.plays : 0
+        cur.seconds += Number.isFinite(e.seconds) ? e.seconds : 0
+        // 合并时保留首次拿到的封面/时长（同一 key 的这些字段恒等，取谁都一样）
+        if (!cur.cover && e.cover) cur.cover = e.cover
+        if (!cur.duration && e.duration) cur.duration = e.duration
+      } else {
+        merged.set(e.key, { ...e })
+      }
+    }
+  }
+
+  const recent = [...merged.values()].filter((e) => e.plays > 0 || e.seconds > 0)
+  const total = entriesOf(store.total)
+    .filter((e) => e.plays > 0 || e.seconds > 0)
+    .sort((a, b) => b.plays - a.plays || b.seconds - a.seconds)
+  return { total, recent }
 }
 
 // ── 封面补齐 ─────────────────────────────────────────────────────────

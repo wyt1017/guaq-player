@@ -2602,3 +2602,191 @@
   opacity: 0.4;
   cursor: not-allowed;
 }
+/* ── 每日推荐页 ──────────────────────────────────────────────────── */
+
+.daily-pad {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 22px;
+  padding-bottom: 40px;
+  min-height: 100%;
+}
+
+.daily-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 2px;
+}
+
+.daily-head-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.daily-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--text-hi);
+}
+
+/* 标题图标跟随主色，弱化到「点缀」的量级，不与文字抢注意力 */
+.daily-head-title svg {
+  color: var(--guaq-primary);
+}
+
+.daily-date {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+
+/* 批次号：同一天点了「换一批」会变成第 2/3 批，让用户知道确实换了内容 */
+.daily-batch {
+  margin-left: 8px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  font-style: normal;
+  font-size: 11px;
+  color: var(--text-low);
+  background: color-mix(in srgb, var(--text-mid) 12%, transparent);
+}
+
+.daily-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.daily-shuffle {
+  flex: none;
+}
+
+.daily-spin {
+  animation: spin 1s linear infinite;
+}
+
+.daily-sub {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-dim);
+}
+
+.daily-sub b {
+  font-weight: 550;
+  color: var(--text-mid);
+}
+
+/* 画像摘要：曲风命中率 + 主力歌手 + 语种，一行 chips，超出可换行 */
+.daily-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 0 6px;
+}
+
+.daily-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  color: var(--text-mid);
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+/* 曲风 chip 用主色描边，与纯歌手的灰色 chip 区分开：前者是「推断」，后者是「直读」 */
+.daily-chip.genre {
+  color: var(--text-hi);
+  background: color-mix(in srgb, var(--guaq-primary) 14%, transparent);
+  border-color: color-mix(in srgb, var(--guaq-primary) 32%, transparent);
+}
+
+.daily-chip.genre i {
+  font-style: normal;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-low);
+}
+
+.daily-chip.dim {
+  color: var(--text-low);
+  background: none;
+  border-style: dashed;
+}
+
+.daily-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: var(--text-mid);
+  background: rgba(233, 69, 96, 0.13);
+  border: 1px solid rgba(233, 69, 96, 0.28);
+}
+
+.daily-retry {
+  padding: 3px 10px;
+  border-radius: 99px;
+  border: 1px solid rgba(233, 69, 96, 0.5);
+  background: none;
+  font-size: 11.5px;
+  color: var(--text-hi);
+  cursor: pointer;
+}
+
+.daily-retry:hover {
+  background: rgba(233, 69, 96, 0.25);
+}
+
+/* 换一批进行中：旧列表保留但整体压暗，暗示「这已经是上一批」 */
+.daily-row {
+  transition: opacity 0.2s var(--ease);
+}
+
+.daily-row.busy {
+  opacity: 0.45;
+}
+
+/* 行内「探索」徽章：与来源徽章（src-badge）同尺寸但用虚线边，语义上是「标记」而非「属性」 */
+.row-tag {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-style: normal;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--guaq-accent);
+  border: 1px dashed color-mix(in srgb, var(--guaq-accent) 45%, transparent);
+}
+
+/* 7 个 tab 后的宽度兜底：900px 以下走既有的「只留图标」降级，
+   但在 900~1180 这一段文字标签仍显示，需要在溢出前先收紧一档。
+   实测 7 个 tab（4 字标签）+ 品牌 + 播放信息 ≈ 1120px，故阈值取 1180。 */
+@media (max-width: 1180px) {
+  .titlebar-tabs {
+    gap: 6px;
+  }
+
+  .tab {
+    padding: 7px 11px;
+  }
+
+  .now-text {
+    max-width: 180px;
+  }
+}

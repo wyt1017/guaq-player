@@ -16,6 +16,7 @@ import RankingPage from './components/RankingPage'
 import Sidebar from './components/Sidebar'
 import LikesPage from './components/LikesPage'
 import StatsPage from './components/StatsPage'
+import DailyPage from './components/DailyPage'
 import ParticleSpace from './components/ParticleSpace'
 
 const LS_VIEW = 'guaq.view'
@@ -25,6 +26,7 @@ function loadView(): View {
     const v = localStorage.getItem(LS_VIEW)
     if (
       v === 'now' ||
+      v === 'daily' ||
       v === 'search' ||
       v === 'rank' ||
       v === 'queue' ||
@@ -130,6 +132,7 @@ export default function App() {
             />
           )}
           {view === 'search' && <SearchPage />}
+          {view === 'daily' && <DailyPage />}
           {view === 'rank' && <RankingPage />}
           {view === 'queue' && <Sidebar />}
           {view === 'likes' && <LikesPage />}

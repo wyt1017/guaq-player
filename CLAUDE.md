@@ -12,6 +12,9 @@ GUAQ 是 Electron + React + Vite 的液态玻璃桌面播放器，包名 `liquid
 - **保持双 tsconfig 一致通过**：提交前跑 `npm run check` 和 `npm run lint`，两者都是 error 级门槛。
 - **注释风格**：新增/修改关键逻辑时，用中文写清动机与边界条件，与既有详尽注释风格一致。
 - **样式**：纯 CSS，视觉令牌走 `src/styles/index.css` 的 `--guaq-*` 变量；不要引入 Tailwind 或组件库。
+- **React 严格模式**：`src/main.tsx` 用 `StrictMode`，effect 会双执行。异步请求的并发去重必须
+  「复用同一 Promise 并让两边一起 await」，**不能**「看到进行中就 return」——否则第二次空转、
+  第一次结果被序号守卫丢弃，界面永远停在 loading（日推曾因此无限转圈）。
 
 ## 硬性禁忌（违反会破坏构建/安全模型）
 
