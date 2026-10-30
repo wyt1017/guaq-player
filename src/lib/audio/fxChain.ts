@@ -53,6 +53,21 @@ type PositionalPanner = PannerNode & {
 }
 
 /**
+ * 方位角 → 声源平面坐标（半径 1，距离衰减已关，半径只影响坐标不影响方位）。
+ *
+ * 约定：**0 = 正前方，正值往右**。PannerNode 的默认听者朝向是面向 -z、右手边为 +x，
+ * 所以正前方是 z = -1，正右方是 x = +1：
+ *   x = sin(a)、z = -cos(a)
+ *
+ * 历史 bug（本轮修）：原实现是 `x = cos(a)、z = sin(a)`，等价于把 a 当成「从 +x 轴
+ * 起算」的极角。于是「环绕」的 ±60° 实际扫的是**右前方 ↔ 右后方**，声音一直压在
+ * 右半边，与注释写的「左右扫动」完全不符——听感是「只在右边来回晃」，而不是掠过两耳。
+ */
+function azimuthToXY(a: number, radius: number): [number, number] {
+  return [Math.sin(a) * radius, -Math.cos(a) * radius]
+}
+
+/**
  * 软削波曲线：|x| ≤ knee 时**完全线性**（正常音乐一比特都不动），超过后才用 tanh
  * 平滑压顶，端点严格 < 1。
  *
@@ -72,6 +87,16 @@ function makeSoftClipCurve(len = 4097): Float32Array {
   }
   return curve
 }
+
+// ── 空间环绕的「自动化曲线」参数 ──
+/** 每段位置曲线的时长（秒）。越长越能挺过后台定时器节流（后台 setInterval 约 1 次/分钟） */
+const SPATIAL_CHUNK_SEC = 300
+/** 曲线采样率（Hz）。Panner 每 128 帧才重算一次 HRTF，50Hz 已远超其分辨率 */
+const SPATIAL_CTRL_HZ = 50
+/** 剩余不足该值时补下一段，留足余量给被节流的定时器 */
+const SPATIAL_REFILL_SEC = 120
+/** 补段检查间隔：正常前台 5 秒一次，开销可忽略 */
+const SPATIAL_CHECK_MS = 5000
 
 /**
  * 效果链。导出类本身是为了让离线渲染验证脚本（scripts/fx-verify.mjs）能对每个
@@ -122,8 +147,20 @@ export class FxChain {
   private angle = 0
   // 「环绕」模式的摆动相位（绕整圈用 angle，左右扫用 phase，两者互斥）
   private swingPhase = 0
-  private rafId: number | null = null
-  private lastTs: number | null = null
+  /**
+   * 旋转的相位锚点：记录「某时刻的相位」，其余时刻用线性推演。
+   *
+   * 能这样推演的前提：两种模式的相位推进都是 `相位 += 角速度 × Δt`（不含微分方程），
+   * 位置再由 sin/cos 求出 —— 因此任意时刻的相位都能正推，改速率时也能原地重锚，
+   * 不需要「每帧存一次状态」。
+   */
+  private anchorTime = 0
+  private anchorSwing = 0
+  private anchorAngle = 0
+  /** 曲线补段定时器。**不是**旋转驱动源，只负责「提前预约下一段」 */
+  private schedTimer: ReturnType<typeof setInterval> | null = null
+  /** 已排到的绝对音频时间（AudioContext 时钟）；0 表示未排 */
+  private schedUntil = 0
 
   // 链尾防爆音
   private limiter: DynamicsCompressorNode | null = null
@@ -345,11 +382,7 @@ export class FxChain {
   setBass(amount: number): void {
     if (!this.bassFilter || !this.ctx) return
     const a = clamp(amount, 0, 1)
-    this.bassFilter.gain.setTargetAtTime(
-      a * BASS_GAIN_MAX,
-      this.ctx.currentTime,
-      0.02,
-    )
+    this.bassFilter.gain.setTargetAtTime(a * BASS_GAIN_MAX, this.ctx.currentTime, 0.02)
   }
 
   setReverb(wet: number, decaySec?: number): void {
@@ -420,11 +453,26 @@ export class FxChain {
   }
 
   /**
-   * 只改角速度，其它状态不动。旋转中即时生效：tick 每帧读 this.spatialRate，
-   * 不需要重启 rAF（重启会重置相位，拖动滑块时听感会一跳一跳）。
+   * 只改角速度，其它状态不动。
+   *
+   * 曲线是**提前排好**的，所以改速率必须重锚 + 重排：否则要等已排的那几分钟放完
+   * 才生效（拖动滑块会像「没反应」）。重锚时先 `cancelAndHoldAtTime` 把当前值按住，
+   * 再从当前相位续排，听感上是平滑加速，不会跳。
    */
   setSpatialRate(rate: number): void {
-    this.spatialRate = clamp(rate, SPATIAL_RATE_MIN, SPATIAL_RATE_MAX)
+    const next = clamp(rate, SPATIAL_RATE_MIN, SPATIAL_RATE_MAX)
+    if (next === this.spatialRate) return
+    const ctx = this.ctx
+    if (!ctx || this.schedTimer === null) {
+      this.spatialRate = next
+      return
+    }
+    const now = ctx.currentTime
+    // 先用旧速率把相位推进到「现在」，再换新速率——顺序反了会按新速率重算过去，产生跳变
+    this.reanchor(now)
+    this.spatialRate = next
+    this.schedUntil = now + 0.03
+    this.scheduleChunk(this.schedUntil)
   }
 
   /**
@@ -443,44 +491,169 @@ export class FxChain {
     }
   }
 
-  // ── 旋转驱动（rAF 直接写 AudioParam，不进 React） ──
+  // ── 旋转驱动：AudioParam 自动化曲线，**不用 rAF** ──
+  //
+  // 为什么必须换成音频时钟（历史 bug）：原本用 requestAnimationFrame 每帧写
+  // `positionX/Z.setTargetAtTime`。窗口最小化 / 被别的窗口完全遮挡 / 锁屏时，
+  // Chromium 会暂停或节流 rAF（Electron 的 backgroundThrottling 默认开启），
+  // 于是 panner 停在最后一帧的方位——**声音还在放，但环绕不动了**，用户切回窗口
+  // 才「又继续转」。实测症状是「卡在某个地方，过一会才继续环绕」。
+  //
+  // AudioParam 自动化由音频线程按采样精度执行，与渲染帧率、窗口可见性、
+  // 定时器节流**完全无关**，因此后台播放时环绕照常转。
+  // 代价是轨迹要提前采样：按 300 秒一段、50Hz 采样（每段 15000 点 ≈ 60KB/参数），
+  // 通过 setValueCurveAtTime 交给音频线程，定时器只在快放完时补下一段。
+
+  private get spatialDir(): number {
+    return this.spatialMode === 'reverse' ? -1 : 1
+  }
+
+  /** 摆动相位在某时刻的取值 */
+  private swingAt(t: number): number {
+    return this.anchorSwing + this.spatialRate * (t - this.anchorTime)
+  }
+
+  /** 旋转角在某时刻的取值 */
+  private angleAt(t: number): number {
+    return this.anchorAngle + this.spatialDir * this.spatialRate * (t - this.anchorTime)
+  }
+
+  /**
+   * 把某个 AudioParam 在 t 时刻「按住」，并取消其后的所有自动化。
+   *
+   * 为什么不能用 `cancelScheduledValues`：它按**事件起始时间**过滤，而 setValueCurve
+   * 事件的起始时间在 t 之前，于是曲线会继续播到段末——接着再排新曲线就会因「事件重叠」
+   * 被拒（表现为改了速率/模式却完全没反应）。`cancelAndHoldAtTime` 才是按时间点截断。
+   * 老实现没有它时退化为「取消 + 显式写入当前值」。
+   */
+  private holdParam(param: AudioParam, t: number, value: number): void {
+    try {
+      if (typeof param.cancelAndHoldAtTime === 'function') {
+        param.cancelAndHoldAtTime(t)
+      } else {
+        param.cancelScheduledValues(t)
+        param.setValueAtTime(value, t)
+      }
+    } catch {
+      try {
+        param.cancelScheduledValues(t)
+        param.setValueAtTime(value, t)
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  /** 把相位锚点移到 t 时刻，并把已排的自动化「按住」在当前位置（不跳变） */
+  private reanchor(t: number): void {
+    const swing = this.swingAt(t)
+    const ang = this.angleAt(t)
+    this.anchorSwing = swing
+    this.anchorAngle = ang
+    this.anchorTime = t
+
+    const p = this.panner as PositionalPanner | null
+    if (!p?.positionX || !p.positionZ) return
+    const [hx, hz] = azimuthToXY(ang, this.radius)
+    this.holdParam(p.positionX, t, hx)
+    this.holdParam(p.positionZ, t, hz)
+  }
+
+  /** 采样并提交一段位置曲线（从 startAt 起 SPATIAL_CHUNK_SEC 秒） */
+  private scheduleChunk(startAt: number): void {
+    const ctx = this.ctx
+    const p = this.panner as PositionalPanner | null
+    if (!ctx || !p?.positionX || !p.positionZ) return
+    if (this.spatialMode === 'off') return
+
+    const n = Math.round(SPATIAL_CHUNK_SEC * SPATIAL_CTRL_HZ)
+    const dt = 1 / SPATIAL_CTRL_HZ
+    const xs = new Float32Array(n)
+    const zs = new Float32Array(n)
+    // 从锚点推演到 startAt：续段时 startAt 恰为锚点，推演量为 0
+    let swing = this.swingAt(startAt)
+    let ang = this.angleAt(startAt)
+    for (let i = 0; i < n; i++) {
+      let a: number
+      if (this.spatialMode === 'surround') {
+        swing += this.spatialRate * dt
+        // 在 ±60° 之间来回摆，不绕整圈（绕整圈会经过耳后，HRTF 定位模糊）
+        a = Math.sin(swing) * (Math.PI / 3)
+      } else {
+        ang += this.spatialDir * this.spatialRate * dt
+        a = ang
+      }
+      const [x, z] = azimuthToXY(a, this.radius)
+      xs[i] = x
+      zs[i] = z
+    }
+    // 段末相位即新锚点，下一段从这儿接着采样（错位会表现为每 5 分钟一次方位跳变）
+    this.anchorSwing = swing
+    this.anchorAngle = ang
+    this.anchorTime = startAt + SPATIAL_CHUNK_SEC
+
+    try {
+      p.positionX.setValueCurveAtTime(xs, startAt, SPATIAL_CHUNK_SEC)
+      p.positionZ.setValueCurveAtTime(zs, startAt, SPATIAL_CHUNK_SEC)
+      this.schedUntil = startAt + SPATIAL_CHUNK_SEC
+    } catch (err) {
+      console.warn('[dbg] 空间曲线调度失败（可能是上一段尚未到期）:', err)
+    }
+  }
+
+  /** 定时补段：剩余不足 SPATIAL_REFILL_SEC 就续排下一段 */
+  private refill(): void {
+    const ctx = this.ctx
+    if (!ctx || this.schedTimer === null) return
+    const now = ctx.currentTime
+    if (this.schedUntil <= now) {
+      // 断档（休眠唤醒 / 定时器被极端节流）：重锚到当下再续，避免从冻住的位置跳到计划轨道
+      console.debug('[dbg] 空间曲线断档，重新锚定')
+      this.reanchor(now)
+      this.schedUntil = now + 0.03
+      this.scheduleChunk(this.schedUntil)
+      return
+    }
+    if (this.schedUntil - now < SPATIAL_REFILL_SEC) {
+      // 留 1ms 间隙：两段曲线端点相接时部分实现会拒绝重叠事件
+      this.scheduleChunk(this.schedUntil + 0.001)
+    }
+  }
 
   private startRotation(): void {
-    if (this.rafId !== null) return
-    this.lastTs = null
-    this.rafId = requestAnimationFrame(this.tick)
+    const ctx = this.ctx
+    if (!ctx) return
+    // 已在旋转（切模式重入）：先把相位冻结在当前位置，再按新模式的规则重新起摆
+    if (this.schedTimer !== null) this.stopRotation()
+
+    const now = ctx.currentTime
+    // 从未锚定过（刚 build，还没转过）时 anchorTime 仍是 0，此时用静态的 angle 起算，
+    // 否则 `rate × 上下文已运行秒数` 会给出一个莫名其妙的起始方位
+    const liveAngle = this.anchorTime === 0 ? this.angle : this.angleAt(now)
+    this.anchorTime = now
+    // 环绕：从「左中位」重新起摆（swingPhase 已在 setSpatial 里重置为 0）
+    this.anchorSwing = this.spatialMode === 'surround' ? this.swingPhase : this.swingAt(now)
+    this.anchorAngle = this.spatialMode === 'surround' ? 0 : liveAngle
+    this.schedUntil = now + 0.03
+    this.scheduleChunk(this.schedUntil)
+    this.schedTimer = setInterval(() => this.refill(), SPATIAL_CHECK_MS)
   }
 
   private stopRotation(): void {
-    if (this.rafId !== null) cancelAnimationFrame(this.rafId)
-    this.rafId = null
-    this.lastTs = null
-  }
-
-  private tick = (ts: number): void => {
-    this.rafId = requestAnimationFrame(this.tick)
-    if (!this.ctx) return
-    // 基于真实时间差积分，帧率变化不影响旋转速度；上限 50ms 防后台切回时跳变
-    const dt = this.lastTs === null ? 0.016 : Math.min(0.05, (ts - this.lastTs) / 1000)
-    this.lastTs = ts
-    if (this.spatialMode === 'surround') {
-      // 环绕：在左右 ±60° 之间来回摆，**不绕整圈**。
-      // 绕整圈会经过耳后，HRTF 在身后的定位很模糊，听感是「声音忽然跑到脑后」；
-      // 左右扫动更像声场在耳边掠过，也正是「环绕」这个词给人的预期。
-      this.swingPhase += this.spatialRate * dt
-      this.angle = Math.sin(this.swingPhase) * (Math.PI / 3)
-    } else {
-      const dir = this.spatialMode === 'reverse' ? -1 : 1
-      this.angle += dir * this.spatialRate * dt
+    const ctx = this.ctx
+    // 先冻结相位：停止期间的「时间」不该被算进旋转，重新开启时应从停下的位置继续
+    if (ctx) this.reanchor(ctx.currentTime)
+    if (this.schedTimer !== null) {
+      clearInterval(this.schedTimer)
+      this.schedTimer = null
     }
-    this.placePanner(this.ctx.currentTime)
+    this.schedUntil = 0
   }
 
-  /** 写入声源位置（兼容新旧 Panner API） */
+  /** 写入声源位置（兼容新旧 Panner API）。仅用于「静态方位」场景（降级/减弱动效） */
   private placePanner(now: number): void {
     if (!this.panner) return
-    const x = Math.cos(this.angle) * this.radius
-    const z = Math.sin(this.angle) * this.radius
+    const [x, z] = azimuthToXY(this.angle, this.radius)
     const p = this.panner as PositionalPanner
     if (p.positionX && p.positionZ) {
       p.positionX.setTargetAtTime(x, now, 0.06)

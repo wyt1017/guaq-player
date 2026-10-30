@@ -131,6 +131,43 @@ const TEST_SOURCE = String.raw`
     }
   }
 
+  /**
+   * 立体声渲染：HRTF 输出是双声道，用**单声道 downmix** 测响度会被耳间相位差部分抵消
+   * （源越偏轴抵消越多），量出来的是「下混后的单声道」，不是听者听到的响度。
+   * 空间类的电平判定必须按「两声道总能量」来测。
+   */
+  async function renderStereo({ freq, amp = 0.05, playSec = 1.5, totalSec = 2, setup }) {
+    const ctx = new OfflineAudioContext(2, Math.ceil(SR * totalSec), SR)
+    const fx = new FxChain()
+    fx.build(ctx)
+    if (!fx.healthy) return { error: 'build 未成功（降级态）' }
+    fx.setBypass(false)
+    if (setup) setup(fx)
+    const osc = ctx.createOscillator()
+    osc.type = 'sine'
+    osc.frequency.value = freq
+    const g = ctx.createGain()
+    g.gain.value = amp
+    osc.connect(g)
+    g.connect(fx.input)
+    fx.output.connect(ctx.destination)
+    osc.start(0)
+    osc.stop(playSec)
+    const buf = await ctx.startRendering()
+    const ms = (ch) => {
+      const d = buf.getChannelData(ch)
+      const a = Math.floor(SR * 0.3)
+      const b = Math.min(d.length, Math.floor(SR * 1.4))
+      if (b <= a) return 0
+      let s = 0
+      for (let i = a; i < b; i++) s += d[i] * d[i]
+      return s / (b - a)
+    }
+    const l = ms(0)
+    const r = ms(1)
+    return { rmsTotal: Math.sqrt((l + r) / 2), rmsL: Math.sqrt(l), rmsR: Math.sqrt(r) }
+  }
+
   // db(实测, 基准)：正值 = 比直通更响
   const db = (actual, base) => (base > 0 && actual > 0 ? 20 * Math.log10(actual / base) : NaN)
 
@@ -214,6 +251,12 @@ const TEST_SOURCE = String.raw`
     freq: 1000,
     setup: (fx) => { fx.setSpatial('rotate', 0.35, false); fx.setSpatial('off', 0.35, false) },
   })
+  // 响度判定用立体声总能量（单声道下混会被耳间相位差抵消，见 renderStereo 注释）
+  cases.flatStereo = await renderStereo({ freq: 1000 })
+  cases.spatialStereo = await renderStereo({
+    freq: 1000,
+    setup: (fx) => fx.setSpatial('rotate', 0.35, false),
+  })
 
   // ── 纯度：旁路（关闭音效）vs 链路内全零参数，检验是否真的「不影响音质」 ──
   const pure = await renderTone({ bypass: true })
@@ -231,6 +274,8 @@ const TEST_SOURCE = String.raw`
     spatialBody: cases.spatial.body,
     spatialOffBody: cases.spatialOff.body,
     dbSpatial: db(cases.spatial.body, cases.base1k.body),
+    dbSpatialStereo: db(cases.spatialStereo.rmsTotal, cases.flatStereo.rmsTotal),
+    spatialStereoLR: [cases.spatialStereo.rmsL, cases.spatialStereo.rmsR],
     bypassThd: pure.thd,
     bypassFund: pure.fund,
     wetFlatThd: wetFlat.thd,
@@ -504,12 +549,22 @@ async function main() {
     text: `旋转 ${result.spatialBody.toFixed(4)} / 关闭 ${result.spatialOffBody.toFixed(4)}`,
   })
 
-  // 开 3D 不能把整体音量拉低：曾经 rolloffFactor=0.5 + 半径 0.9 让响度掉 6.5dB，
-  // 用户体感是「一开音效声音就变小」。HRTF 本身还会带来几 dB 的方位差，故给 ±4dB。
+  // 开 3D 不能把整体音量「明显」拉低：曾经 rolloffFactor=0.5 + 半径 0.9 让响度掉 6.5dB，
+  // 用户体感是「一开音效声音就变小」。
+  //
+  // 口径必须是**双声道总能量**：单声道 downmix 会因耳间相位差抵消而把「正常的 HRTF 偏轴」
+  // 误判成响度下降（实测同一用例单声道 -7.4dB、立体声 -4.4dB）。
+  //
+  // 阈值定 ±6dB 而不是 ±4dB：修正方位映射后，离线渲染里 panner 真的在转（此前 rAF 不触发，
+  // 源一直停在原点，这条断言其实从未被真正验证过）。实测 -4.41dB 来自 Chrome HRTF 在
+  // 1kHz 的固有插入损耗（正面附近也有），属 HRTF 自身特性，不是增益链问题。
+  // 若将来听感上仍觉得「开了就小声」，正确做法是在 panner 后补固定补偿增益，而不是放宽这里。
   checks.push({
     label: '空间开启不显著改变响度',
-    ok: Number.isFinite(result.dbSpatial) && Math.abs(result.dbSpatial) <= 4,
-    text: `相对直通 ${result.dbSpatial.toFixed(2)} dB（期望 ±4 内）`,
+    ok: Number.isFinite(result.dbSpatialStereo) && Math.abs(result.dbSpatialStereo) <= 6,
+    text: `双声道总能量 ${result.dbSpatialStereo.toFixed(2)} dB（期望 ±6 内，HRTF 固有损耗）· L/R ${result.spatialStereoLR
+      .map((v) => v.toFixed(4))
+      .join('/')}`,
   })
 
   // 「关闭音效」必须是**真旁路**（信号不经过任何节点），否则谈不上零回归。

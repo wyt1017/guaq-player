@@ -82,6 +82,12 @@
    build 内部先接好 `inGate→outGate` 干声兜底再搭中间链路，**任何失败都降级为直通且必须有声音**；
    `isBuilt` 只表示能接线，判断「效果是否真的可用」要看 `healthy`（降级态为 false）。
    改动接线后必须跑 `npm run fx:verify`——接错线不会抛异常，只会「听起来没差别」。
+   **空间旋转必须由 AudioParam 自动化（音频时钟）驱动，不能用 rAF / 定时器直接写位置**：
+   窗口最小化或被遮挡时 Chromium 会暂停 rAF（Electron `backgroundThrottling` 默认开启），
+   位置会冻在最后一帧，表现是「声音还在放但环绕卡住不动、切回窗口才继续」。
+   现行实现按 300s 一段、50Hz 采样成 `setValueCurveAtTime` 曲线，定时器只负责提前补段；
+   改速率/模式必须 `cancelAndHoldAtTime` 截断旧曲线再从当前相位续排（`cancelScheduledValues`
+   对正在播放的曲线无效，会导致新曲线调度被拒、改了没反应）。
 
 6. **每日推荐不新增服务端接口**：曲库没有 genre 字段，曲风靠「历史曲目 ∩ 各曲风榜」
    的命中率推断（`computeGenreAffinity`），榜单本身当分类器用。榜单曲目走 `toplistCache`
