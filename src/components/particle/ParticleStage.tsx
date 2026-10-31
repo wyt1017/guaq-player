@@ -26,7 +26,7 @@ import {
   trackFling,
 } from '../../lib/particle/pose'
 import { ParticleRenderer } from '../../lib/particle/renderer'
-import { DEFAULT_PARAMS, type ParticleAudio, type ParticleParams } from '../../lib/particle/types'
+import { DEFAULT_PARAMS, CLOUD_FLOATS, type CoverCloud, type ParticleAudio, type ParticleParams } from '../../lib/particle/types'
 
 /** 默认采样网格边长（high 档）。画质档位由调用方经 grid prop 传入 */
 const DEFAULT_GRID = 220
@@ -44,6 +44,14 @@ const ZOOM_MAX = 1.8
  * 没有这道阈值时，随手点一下画布也会被当成拖动，把封面碰歪。
  */
 const DRAG_THRESHOLD = 4
+
+/**
+ * 换歌/换画质的轻量入口：只重建点云并重新上传，绝不触碰 GL 管线
+ * （program / FBO / 星空 VBO 都是一次性建的，见主 effect 里的 reload 注释）。
+ */
+interface StageHandle {
+  reload(cover: string | undefined, primary: string, accent: string, grid: number): void
+}
 
 interface ParticleStageProps {
   /**
@@ -64,7 +72,7 @@ interface ParticleStageProps {
   lyricRef?: RefObject<HTMLElement | null>
   /** 渲染参数。变化时只 setParams，不重建 GL 资源 */
   params?: ParticleParams
-  /** 采样网格边长。变化会重建点云与 GL 资源（画质档位切换） */
+  /** 采样网格边长。变化只重建点云并重传（画质档位切换），GL 管线不受影响 */
   grid?: number
 }
 
@@ -78,6 +86,7 @@ export default function ParticleStage({
   grid = DEFAULT_GRID,
 }: ParticleStageProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const stageRef = useRef<StageHandle | null>(null)
   const paramsRef = useRef(params)
   // 渲染期间不能写 ref，放到 effect 里同步（React 的规则）
   useEffect(() => {
@@ -104,7 +113,6 @@ export default function ParticleStage({
 
     // 姿态：整个视图只有这一份 yaw/pitch（M3 会把同一帧的值再写给歌词的 CSS 变量）
     const pose = createPose()
-    let coverSeq = 0
     // 「变化超过 0.01° 才写」的节流哨兵。初值必须是有限数：用 NaN 的话
     // `Math.abs(x - NaN) > 0.01` 恒为 false，变量永远写不进去、歌词完全不动。
     let lastCssYaw = -9999
@@ -230,27 +238,66 @@ export default function ParticleStage({
     const ro = new ResizeObserver(applySize)
     ro.observe(canvas)
 
-    // 封面点云：先占位一个渐变，再异步换成真实封面。
-    // 这样即使封面加载慢或失败，画面里也立刻有东西，不会先黑一下再出图。
-    renderer.setCloud(buildFallbackCloud(primary, accent, grid, paramsRef.current.coverSize))
-    // 注意走 coverUrl()：桌面端会转成 guaq-media://proxy（带 ACAO:*），
-    // 只有这样才能 getImageData；直接用 CDN 直链会被跨域污染，只能退到渐变兜底。
-    const src = coverUrl(cover)
-    const load = async () => {
-      const my = ++token
-      const cloud = src ? await buildCoverCloud(src, grid, paramsRef.current.coverSize) : null
-      // 卸载了、或已经有更新的请求 —— 直接丢弃，不要上传
-      if (cancelled || my !== token) return
-      renderer.setCloud(
-        cloud ?? buildFallbackCloud(primary, accent, grid, paramsRef.current.coverSize),
-      )
-      // 切歌转场：新封面从侧倾姿态入场，弹簧自然拉回目标角（左右交替）
-      kickPose(pose, ++coverSeq)
-      // 若之前停在 free（拖过），kick 会把角度卡在侧倾位、惯性又不会把它拉回；
-      // 交回 idle 让弹簧弹回（正在拖拽时不打断）。
-      if (!drag.active) mode = 'idle'
+    // ── 封面点云：reload 轻量路径 ──
+    // cover/primary/accent 每切一首歌都变（primary/accent 来自封面取色），所以它们
+    // **不在**本 effect 的依赖里 —— 否则每首歌都要 dispose 整条 GL 管线（8 个 program
+    // 重编译 + 12 张 FBO 重建 + 星空 VBO 重传）。换歌只走 reload：重建点云 →
+    // setCloud 重传，GL 资源一字不动。最新值由下方的小 effect 传入。
+    let coverSeq = 0
+    let hasInitialCloud = false
+    // 兜底云按 primary|accent|grid|coverSize 缓存。颜色每首歌都变，不设上限会
+    // 无限涨（colorEngine 的 cache Map 就是前车之鉴），这里 FIFO 上限 4 条。
+    const fallbackCache = new Map<string, CoverCloud>()
+    // 顶点缓冲复用：仅供封面点云路径（上传 GPU——bufferData 拷贝——后即弃，安全复用）；
+    // 兜底云会被缓存长期持有，不能共用 scratch，否则下次构建会把缓存条目原地写花。
+    let scratch: Float32Array | null = null
+    const getFallback = (p: string, a: string, g: number, size: number): CoverCloud => {
+      const key = `${p}|${a}|${g}|${size}`
+      const hit = fallbackCache.get(key)
+      if (hit) return hit
+      const cloud = buildFallbackCloud(p, a, g, size)
+      fallbackCache.set(key, cloud)
+      if (fallbackCache.size > 4) {
+        // Map 迭代按插入序，队头即最旧
+        const oldest = fallbackCache.keys().next().value
+        if (oldest !== undefined) fallbackCache.delete(oldest)
+      }
+      return cloud
     }
-    void load()
+    stageRef.current = {
+      reload(newCover, newPrimary, newAccent, newGrid) {
+        // 注意走 coverUrl()：桌面端会转成 guaq-media://proxy（带 ACAO:*），
+        // 只有这样才能 getImageData；直接用 CDN 直链会被跨域污染，只能退到渐变兜底。
+        const src = coverUrl(newCover)
+        // 首次进入（挂载）没有旧点云，先同步铺一层渐变兜底，避免封面加载期间黑屏；
+        // 之后切歌保留旧点云当占位 —— 不闪渐变，也省一次 2.13MB 的同步构建。
+        if (!hasInitialCloud) {
+          hasInitialCloud = true
+          renderer.setCloud(
+            getFallback(newPrimary, newAccent, newGrid, paramsRef.current.coverSize),
+          )
+        }
+        const load = async () => {
+          const my = ++token
+          const size = newGrid * newGrid * CLOUD_FLOATS
+          if (!scratch || scratch.length !== size) scratch = new Float32Array(size)
+          const cloud = src
+            ? await buildCoverCloud(src, newGrid, paramsRef.current.coverSize, scratch)
+            : null
+          // 卸载了、或已经有更新的请求 —— 直接丢弃，不要上传
+          if (cancelled || my !== token) return
+          renderer.setCloud(
+            cloud ?? getFallback(newPrimary, newAccent, newGrid, paramsRef.current.coverSize),
+          )
+          // 切歌转场：新封面从侧倾姿态入场，弹簧自然拉回目标角（左右交替）
+          kickPose(pose, ++coverSeq)
+          // 若之前停在 free（拖过），kick 会把角度卡在侧倾位、惯性又不会把它拉回；
+          // 交回 idle 让弹簧弹回（正在拖拽时不打断）。
+          if (!drag.active) mode = 'idle'
+        }
+        void load()
+      },
+    }
 
     const loop = (now: number) => {
       // dt 夹到 [0, 0.1]：时间基准回退（休眠唤醒）时负 dt 会让画面倒退一帧
@@ -329,6 +376,8 @@ export default function ParticleStage({
 
     return () => {
       cancelled = true
+      // 先摘 reload 句柄再 dispose：卸载/重建期间小 effect 不会摸到旧 renderer
+      stageRef.current = null
       cancelAnimationFrame(raf)
       ro.disconnect()
       window.removeEventListener('pointermove', onPointerMove)
@@ -339,7 +388,16 @@ export default function ParticleStage({
       canvas.removeEventListener('dblclick', onDblClick)
       renderer.dispose()
     }
-  }, [cover, primary, accent, lyricRef, grid])
+    // lyricRef 是父组件的 useRef，身份稳定 —— 把它列进来只是满足 hooks 规则，
+    // 实际不会触发重建。cover/primary/accent/grid 走下面的 reload effect。
+  }, [lyricRef])
+
+  // 点云重建入口：cover/primary/accent/grid 任何一项变化都只走 reload 轻量路径
+  // （重建点云 → setCloud 重传），绝不重启上面的 GL effect。挂载时本 effect 在
+  // 主 effect 之后执行，stageRef 已就绪；StrictMode 双执行由 token + 卸载守卫兜住。
+  useEffect(() => {
+    stageRef.current?.reload(cover, primary, accent, grid)
+  }, [cover, primary, accent, grid])
 
   return (
     <canvas

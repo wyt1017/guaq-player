@@ -6,6 +6,14 @@ import { onReducedMotionChange, prefersReducedMotion } from '../lib/a11y'
 const POINTS = 64
 
 /**
+ * 采样点复用缓冲（x/y 分开存）：draw 在 rAF 里每帧跑，原来的
+ * `pts.push({x, y})` 每帧造 65 个对象字面量，纯属 GC churn。
+ * px/py 是模块级 Float64Array，每帧就地覆写；只在本文件 draw 内当帧消费。
+ */
+const px = new Float64Array(POINTS + 1)
+const py = new Float64Array(POINTS + 1)
+
+/**
  * 频谱波形背景：把真实频谱能量画成一条平滑的流动曲线，铺在整页底部。
  *
  * 与 Spectrum.tsx（28 根柱子）的分工：那个是播放页里的「仪表」，
@@ -43,6 +51,11 @@ export default function SpectrumWave() {
     let reduced = prefersReducedMotion()
     const levels = levelsRef.current
     const colorState = colorRef.current
+    // 填充渐变缓存：createLinearGradient 每帧新建也是分配 churn，
+    // 且渐变只由 color / 视口尺寸决定（baseY、amp 都是 h 的派生量），按需重建即可
+    let grad: CanvasGradient | null = null
+    let gradColor = ''
+    let gradH = -1
 
     /** 按设备像素比设置画布尺寸，避免高分屏发虚 */
     const resize = () => {
@@ -93,7 +106,7 @@ export default function SpectrumWave() {
       const phase = phaseRef.current
 
       // 采样点先算好，填充与描边复用同一组点，避免两套循环算出不同形状
-      const pts: Array<{ x: number; y: number }> = []
+      // （px/py 是模块级复用缓冲，见文件顶部注释）
       for (let i = 0; i <= POINTS; i++) {
         const idx = Math.min(POINTS - 1, i)
         // 两端渐隐：让波形自然消失在画面边缘，而不是硬切
@@ -101,19 +114,22 @@ export default function SpectrumWave() {
         // 叠加一层缓慢流动的正弦，让静止段也有轻微波动
         const ripple = Math.sin(phase + i * 0.28) * 0.045
         const v = Math.max(0, levels[idx] + ripple) * edge
-        pts.push({ x: (i / POINTS) * w, y: baseY - v * amp })
+        px[i] = (i / POINTS) * w
+        py[i] = baseY - v * amp
       }
 
       /** 用二次贝塞尔把折线画成平滑曲线（控制点取相邻点中点） */
       const traceCurve = () => {
-        ctx.moveTo(pts[0].x, pts[0].y)
-        for (let i = 1; i < pts.length; i++) {
-          const p = pts[i]
-          const prev = pts[i - 1]
-          ctx.quadraticCurveTo(prev.x, prev.y, (prev.x + p.x) / 2, (prev.y + p.y) / 2)
+        ctx.moveTo(px[0], py[0])
+        for (let i = 1; i <= POINTS; i++) {
+          ctx.quadraticCurveTo(
+            px[i - 1],
+            py[i - 1],
+            (px[i - 1] + px[i]) / 2,
+            (py[i - 1] + py[i]) / 2,
+          )
         }
-        const last = pts[pts.length - 1]
-        ctx.lineTo(last.x, last.y)
+        ctx.lineTo(px[POINTS], py[POINTS])
       }
 
       // ① 填充：曲线 → 右下 → 左下 闭合，只用于填充
@@ -122,9 +138,13 @@ export default function SpectrumWave() {
       ctx.lineTo(w, h)
       ctx.lineTo(0, h)
       ctx.closePath()
-      const grad = ctx.createLinearGradient(0, baseY - amp, 0, h)
-      grad.addColorStop(0, color)
-      grad.addColorStop(1, 'transparent')
+      if (!grad || color !== gradColor || h !== gradH) {
+        gradColor = color
+        gradH = h
+        grad = ctx.createLinearGradient(0, baseY - amp, 0, h)
+        grad.addColorStop(0, color)
+        grad.addColorStop(1, 'transparent')
+      }
       ctx.globalAlpha = 0.2
       ctx.fillStyle = grad
       ctx.fill()

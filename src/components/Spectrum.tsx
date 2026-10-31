@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { readSpectrumBars } from '../hooks/usePlayer'
-import { playerState } from '../hooks/player/state'
+import { onDirty, playerState } from '../hooks/player/state'
 import { onReducedMotionChange, prefersReducedMotion } from '../lib/a11y'
 
 const BARS = 28
@@ -90,9 +90,11 @@ export default function Spectrum() {
     if (reduced) flatten()
     else raf = requestAnimationFrame(tick)
 
-    // 收帧后没有 rAF 在跑，也就没人「发现」播放已恢复。用一个低频轮询（250ms）
-    // 在空闲期兜底重启循环；一旦循环在跑就跳过，不产生额外开销。
-    const idle = window.setInterval(resumeIfPlaying, 250)
+    // 收帧后没有 rAF 在跑，也就没人「发现」播放已恢复。改用事件驱动兜底：
+    // engine 对 playing 的每一次写入都伴随 markDirty()（见 usePulse.ts 同款注释），
+    // 订阅即可即时重启循环，替代原来的 250ms setInterval 空闲期轮询。
+    // resumeIfPlaying 自带守卫，无关的 markDirty 开销只是一次布尔判断。
+    const offDirty = onDirty(resumeIfPlaying)
 
     const off = onReducedMotionChange((v) => {
       reduced = v
@@ -102,7 +104,7 @@ export default function Spectrum() {
 
     return () => {
       off()
-      window.clearInterval(idle)
+      offDirty()
       cancelAnimationFrame(raf)
     }
   }, [])

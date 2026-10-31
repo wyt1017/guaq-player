@@ -7,7 +7,7 @@
 // 落地为文件后 <audio> 走本地流式读取，渲染层永远不碰大对象。
 import { app, net } from 'electron'
 import { createWriteStream, existsSync } from 'node:fs'
-import { mkdir, readdir, rename, stat, unlink } from 'node:fs/promises'
+import { mkdir, readdir, rename, stat, unlink, utimes } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -45,14 +45,24 @@ export function getAudioCacheDir(): string {
   return join(app.getPath('userData'), 'audio-cache')
 }
 /** 单个音频的体积上限，超过视为异常响应而非音频，避免写盘被超大响应拖垮 */
-const MAX_AUDIO_BYTES = 60 * 1024 * 1024
-const DOWNLOAD_TIMEOUT_MS = 60_000
+const MAX_AUDIO_BYTES = 150 * 1024 * 1024
+const DOWNLOAD_TIMEOUT_MS = 120_000
 
-// 缓存体积上限：每首约 3~10MB，1GB 约可存一两百首。超过后按最旧优先清理，
-// 否则 audio-cache 只增不减，长期使用会吃满磁盘。
-const AUDIO_CACHE_LIMIT_BYTES = 1024 * 1024 * 1024
+// 缓存体积上限：标准档每首 3~10MB、320k 档约 12MB、无损档 50~80MB。
+// 1GB 在无损档只存得下十几首（每次播放都重新下载，体验倒退），提到 4GB——
+// 无损约 60 首、320k 约 340 首，超出仍按最旧优先清理，磁盘占用有界。
+const AUDIO_CACHE_LIMIT_BYTES = 4 * 1024 * 1024 * 1024
 
-export function audioCachePath(id: string | number, source: string = 'netease'): string {
+/**
+ * 缓存文件路径。`quality` 必须编进文件名：同一个 id 在不同音质档下是**不同的音频**
+ * （128k 与无损差十几倍体积），共用一个文件会让「切到无损」永远命中旧的 128k 缓存。
+ * 标准档不加后缀以兼容历史缓存；无损档换 .flac 扩展名只是可读性，解码按内容嗅探。
+ */
+export function audioCachePath(
+  id: string | number,
+  source: string = 'netease',
+  quality: string = 'standard',
+): string {
   // 腾讯/酷狗的平台 id 是字母数字串（mid / hash），网易云是纯数字，
   // 统一清洗为「小写字母 + 数字」，既保证跨 id 不冲突，也杜绝路径逃逸。
   const safe =
@@ -60,7 +70,10 @@ export function audioCachePath(id: string | number, source: string = 'netease'):
       .toLowerCase()
       .replace(/[^a-z0-9]/g, '') || '0'
   const src = source.replace(/[^a-z0-9]/gi, '').toLowerCase() || 'netease'
-  return join(getAudioCacheDir(), `${src}-${safe}.mp3`)
+  // 后缀只认白名单两档，其余值（含非法输入）一律当标准档，杜绝路径段注入
+  const tag = quality === 'high' ? '-hi320' : quality === 'lossless' ? '-flac' : ''
+  const ext = quality === 'lossless' ? '.flac' : '.mp3'
+  return join(getAudioCacheDir(), `${src}-${safe}${tag}${ext}`)
 }
 
 /** 缓存文件是否可用：存在且非空才算命中，避免上次写一半的残留被当成有效缓存 */
@@ -70,6 +83,29 @@ export async function validCached(file: string): Promise<number | null> {
     return st.size > 0 && st.size <= MAX_AUDIO_BYTES ? st.size : null
   } catch {
     return null
+  }
+}
+
+/**
+ * 命中缓存时把 mtime 顶到「现在」——回收策略的 LRU 保活。
+ *
+ * 为什么必须有：`enforceCacheLimit` 按 `mtime` 从旧到新淘汰（见下方 sort），
+ * 而文件 mtime 是**首次下载**的时刻，播放本身不会改它。于是「每天听的老歌」
+ * 的 mtime 永远停在很久以前，一超限就被优先删掉，下次再听还得重新下载几十兆；
+ * 反过来「只点过一次的新歌」mtime 很新，始终存活。这是 LRU 退化成了「FIFO 反序」。
+ *
+ * 只在命中时打一次 utimes（一首歌一次 syscall），不做定时批量刷新——
+ * 刷新频率不需要高于「每次实际使用」。
+ *
+ * 失败静默：文件可能刚被并发清理掉，此时刷新失败不影响本次播放（<audio> 已经
+ * 打开句柄），下一次取源会重新下载。
+ */
+export async function touchCacheFile(file: string): Promise<void> {
+  try {
+    const now = new Date()
+    await utimes(file, now, now)
+  } catch {
+    /* 文件已被回收 / 权限异常：不影响播放 */
   }
 }
 

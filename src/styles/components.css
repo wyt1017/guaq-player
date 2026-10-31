@@ -2502,7 +2502,7 @@
      省下一整行高度——菜单内容已经排到「开关+预设+EQ+两个滑块+空间+速度」，
      300px 时预设换行会把底部的环绕速度挤出滚动区。 */
   width: min(360px, 86vw);
-  max-height: min(78vh, 560px);
+  max-height: min(82vh, 600px);
   overflow-y: auto;
   padding: 10px;
   display: flex;
@@ -2561,6 +2561,14 @@
   gap: 3px;
 }
 
+/* 低音/混响并排行：两个互不相关的短滑块占一行而不是两行 */
+.fx-sliders-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  min-width: 0;
+}
+
 /* 当前增益数值：只在非 0 时显示内容。固定 10px 行高让 10 列推子顶点始终对齐
    （内容为空也占位），否则一列有数字、一列没有时推子会参差不齐。
    颜色不直接用 --guaq-primary：它是封面取色，深色封面上 9px 小字会糊掉，
@@ -2576,12 +2584,12 @@
 
 /* 垂直滑块：writing-mode 让 range 竖排，direction:rtl 让最大值在顶部（向上推=增益）。
    依赖 Chromium 现代实现，Electron 与桌面端满足；accent-color 与水平滑块保持一致。
-   高度 96px 是为顶部数值行让出的空间（原 104px），整体高度基本不变。 */
+   高度 84px 是为顶部数值行让出的空间（原 104px），整体高度基本不变。 */
 .fx-eq-col input[type='range'] {
   writing-mode: vertical-lr;
   direction: rtl;
   width: 16px;
-  height: 96px;
+  height: 84px;
   margin: 0;
   accent-color: var(--guaq-primary);
   background: transparent;

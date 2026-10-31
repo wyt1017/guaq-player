@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { SlidersHorizontal, X } from 'lucide-react'
 import { useFxSettings } from '../hooks/useFxSettings'
+import { AUDIO_QUALITY_META, useAudioQuality } from '../hooks/useAudioQuality'
 import {
   EQ_FREQS,
   EQ_GAIN_MAX,
@@ -41,15 +42,20 @@ function speedLabel(rate: number, mode: SpatialMode): string {
 }
 
 /**
- * 音效设置菜单：总开关 + 预设 + 10 段垂直 EQ + 超重低音/混响滑块 + 空间模式。
+ * 声音设置菜单：音质档位 + 音效（总开关/预设/EQ/重低音/混响/空间）。
+ *
+ * 「音质」和「音效」是两个独立维度——音质决定取哪份音频文件（128k/320k/FLAC），
+ * 音效决定拿到音频之后怎么处理（EQ/混响/空间）。放同一个菜单是因为对用户来说
+ * 都是「声音怎么听」，拆两个入口反而难找。
  *
  * 弹层交互与 AppearanceMenu 完全一致（左键开合、Esc、点外部关闭，不用 fixed 遮罩）。
- * 当音频图未接入（available=false，如 Web 跨域直链）时，入口按钮禁用并在面板内
- * 说明，而不是假装生效。桌面端始终可用。
+ * 当音频图未接入（available=false，如 Web 跨域直链）时，音效区禁用并在面板内
+ * 说明，而不是假装生效；音质档位不受影响（它只改请求参数，任何环境都有效）。
  */
 export default function FxMenu() {
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
+  const { quality, setAudioQuality } = useAudioQuality()
   const {
     fx,
     available,
@@ -84,6 +90,7 @@ export default function FxMenu() {
     fx.preset === 'custom'
       ? '自定义'
       : (FX_PRESET_META.find((p) => p.id === fx.preset)?.label ?? '自定义')
+  const qualityLabel = AUDIO_QUALITY_META.find((q) => q.id === quality)?.label ?? '标准'
 
   return (
     <div className="fx-btn" ref={rootRef}>
@@ -92,8 +99,8 @@ export default function FxMenu() {
         className={`icon-btn ghost${active ? ' on' : ''}`}
         // 入口不做 disabled：不可用时也要能点开，否则面板里那段「为什么不可用」
         // 的说明永远没人看得见（写了解释却被按钮挡在门外）。
-        title={available ? `音效：${presetLabel}` : '音效不可用（未接入音频图）'}
-        aria-label="音效设置"
+        title={available ? `声音：音质${qualityLabel} · 音效${presetLabel}` : `音质${qualityLabel} · 音效不可用（未接入音频图）`}
+        aria-label="声音设置"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
@@ -104,11 +111,11 @@ export default function FxMenu() {
         <div
           className="fx-menu glass-soft"
           role="dialog"
-          aria-label="音效设置"
+          aria-label="声音设置"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="lyric-menu-head">
-            <span>音效</span>
+            <span>声音</span>
             <button
               type="button"
               className="icon-btn ghost"
@@ -117,6 +124,29 @@ export default function FxMenu() {
             >
               <X size={14} />
             </button>
+          </div>
+
+          {/* 音质档位：决定取哪份音频文件（128k / 320k / FLAC），与下方音效互相独立。
+              只改请求参数，任何环境（含 Web 预览）都有效，所以放在 available 判断之外。
+              改动对**下一首**生效——当前在播的文件已经落地，不重新取源打断播放。 */}
+          <div className="lyric-field">
+            <label>
+              音质 <em className="fx-speed-hint">下一首生效</em>
+            </label>
+            <div className="lyric-btnrow wrap">
+              {AUDIO_QUALITY_META.map((q) => (
+                <button
+                  key={q.id}
+                  type="button"
+                  className={`seg${quality === q.id ? ' on' : ''}`}
+                  aria-pressed={quality === q.id}
+                  title={q.hint}
+                  onClick={() => setAudioQuality(q.id)}
+                >
+                  {q.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {!available ? (
@@ -185,34 +215,35 @@ export default function FxMenu() {
                 </div>
               </fieldset>
 
-              {/* 超重低音 */}
-              <div className="lyric-field">
-                <label>超重低音 {Math.round(fx.bass * 100)}%</label>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={fx.bass}
-                  aria-label="超重低音"
-                  disabled={controlsDisabled}
-                  onChange={(e) => setFxBass(Number(e.target.value))}
-                />
-              </div>
-
-              {/* 混响 */}
-              <div className="lyric-field">
-                <label>混响 {Math.round(fx.reverb * 100)}%</label>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={fx.reverb}
-                  aria-label="混响"
-                  disabled={controlsDisabled}
-                  onChange={(e) => setFxReverb(Number(e.target.value))}
-                />
+              {/* 低音 / 混响并排：菜单内容排到第九行后，纵向空间告急，
+                  两个互不相关的短滑块并排正好省出一整行（约 50px）。 */}
+              <div className="fx-sliders-row">
+                <div className="lyric-field">
+                  <label>超重低音 {Math.round(fx.bass * 100)}%</label>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={fx.bass}
+                    aria-label="超重低音"
+                    disabled={controlsDisabled}
+                    onChange={(e) => setFxBass(Number(e.target.value))}
+                  />
+                </div>
+                <div className="lyric-field">
+                  <label>混响 {Math.round(fx.reverb * 100)}%</label>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={fx.reverb}
+                    aria-label="混响"
+                    disabled={controlsDisabled}
+                    onChange={(e) => setFxReverb(Number(e.target.value))}
+                  />
+                </div>
               </div>
 
               {/* 空间音频 */}

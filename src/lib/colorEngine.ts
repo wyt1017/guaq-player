@@ -166,7 +166,15 @@ function getCtx(): CanvasRenderingContext2D | null {
   return ctx
 }
 
-/** 全局缓存：同一封面重复取色（如封面同时出现在播放页与队列）只解析一次。 */
+/**
+ * 全局缓存：同一封面重复取色（如封面同时出现在播放页与队列）只解析一次。
+ *
+ * FIFO 上限 32 条：调色板对象本身很小，但键是封面 URL——每首歌一个新键，
+ * 长会话（连续听几百首）不设上限会无限涨。32 张封面足够覆盖同时可见的
+ * 消费面（播放页 / 队列 / 每日推荐）；被淘汰的键下次遇到只是重新取色一次，
+ * 无正确性代价。与 ParticleStage 的兜底云缓存同一套 FIFO 模式。
+ */
+const CACHE_CAP = 32
 const cache = new Map<string, Palette>()
 
 const FALLBACK: Palette = {
@@ -243,7 +251,14 @@ export async function extractPalette(url: string | undefined): Promise<Palette> 
     // 封面跨域时部分 CDN 不返回 CORS 头，onerror 会触发；超时兜底避免永久挂起。
     // 这里不用同源 /media 代理：走代理需要额外的服务端改动，而取色失败时
     // FALLBACK 已经能保证界面可用，代理的收益不足以抵消复杂度。
-    const timer = setTimeout(() => resolve(null), 4000)
+    const timer = setTimeout(() => {
+      // 光 resolve 不够：慢图会在后台继续下载/解码。先摘 handler 再置空 src
+      // （置空本身会触发一次 error，摘掉就不会误走 resolve(im) 分支）
+      im.onload = null
+      im.onerror = null
+      im.src = ''
+      resolve(null)
+    }, 4000)
     im.onload = () => {
       clearTimeout(timer)
       resolve(im)
@@ -342,5 +357,10 @@ export async function extractPalette(url: string | undefined): Promise<Palette> 
     s,
   )
   cache.set(url, palette)
+  if (cache.size > CACHE_CAP) {
+    // Map 迭代按插入序，队头即最旧
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
   return palette
 }

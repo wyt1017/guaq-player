@@ -49,9 +49,11 @@ export async function musicJson<T>(params: Record<string, string>): Promise<T> {
   const guaq = typeof window !== 'undefined' ? window.guaq : undefined
   if (guaq?.isDesktop) {
     const payload = await withTimeout(guaq.music(params))
-    // 主进程把响应体降成逐字节数组跨进程传递（音频级大对象才致命，JSON 很小），
-    // 这里还原成字符串再解析。
-    return JSON.parse(new TextDecoder().decode(new Uint8Array(payload.body))) as T
+    // 主进程按 Uint8Array 传响应体（结构化克隆按字节复制，不膨胀）。
+    // 这里保留一层「非 Uint8Array 就用它构造」的兜底：旧版主进程或某些
+    // 序列化路径下仍可能拿到数字数组，直接 TextDecoder.decode 会抛类型错误。
+    const bytes = payload.body instanceof Uint8Array ? payload.body : new Uint8Array(payload.body)
+    return JSON.parse(new TextDecoder().decode(bytes)) as T
   }
   const qs = new URLSearchParams(params)
   const res = await withTimeout(fetch(`/api/music?${qs.toString()}`))

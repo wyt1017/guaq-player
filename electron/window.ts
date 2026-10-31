@@ -60,13 +60,16 @@ export function createWindow(): void {
   })
   // 兜底：若 1.5s 内未 ready-to-show（页面渲染异常/首帧未就绪等），强制显示，
   // 避免窗口永久隐藏导致看起来「没启动」。
-  setTimeout(() => {
+  // 定时器要在窗口 closed 时清掉：秒开秒关的会话里留着它只是空跑一次回调
+  //（isDestroyed 守卫能防崩溃，但清掉更干净）。
+  const showTimer = setTimeout(() => {
     const w = mainWindow
     if (w && !w.isDestroyed() && !w.isVisible()) {
       w.show()
       dlog('[win] 超时兜底显示窗口')
     }
   }, 1500)
+  mainWindow.once('closed', () => clearTimeout(showTimer))
 
   // 调试「没声音」：把渲染层 console 转发到主进程终端，方便一起排障。
   //

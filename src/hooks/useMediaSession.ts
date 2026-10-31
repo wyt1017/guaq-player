@@ -77,7 +77,9 @@ export function useMediaSession({ currentSong, playing, play, pause, prev, next 
       .fetchMedia(sizedCoverUrl(raw))
       .then((p: { ok: boolean; mime: string; body: Uint8Array }) => {
         if (!alive || !p.ok || p.body.length === 0) return
-        const bytes = new Uint8Array(p.body)
+        // body 已是 Uint8Array（media:fetch 走结构化克隆），直接复用；
+        // 这里 new Uint8Array(p.body) 会把几 MB 的封面整份再拷一次，纯浪费
+        const bytes = p.body instanceof Uint8Array ? p.body : new Uint8Array(p.body)
         let bin = ''
         for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
         const dataUrl = `data:${p.mime || 'image/jpeg'};base64,${btoa(bin)}`

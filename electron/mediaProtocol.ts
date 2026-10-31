@@ -110,6 +110,12 @@ export function isPrivateHost(hostname: string): boolean {
  * 先 await resp.arrayBuffer() 再比对上限的写法会放过 chunked（无 content-length）
  * 的响应：整个响应已被读进主进程内存才判超限。改为逐块累计，一旦超阈值立即
  * cancel 上游流并放弃，避免代理成为把任意大响应读进内存的入口。
+ *
+ * 内存峰值：上游给了可信 `content-length` 时**预分配精确大小、按偏移就地写入**，
+ * 峰值 1× body，结束时用 `subarray` 交出视图（零拷贝）。
+ * 原实现把每块 push 进 chunks 再 `new Uint8Array(total)` 拷一遍，峰值 2×
+ * （封面代理上限 8MB → 16MB 瞬态），且 N 个 chunk 全是独立小对象会被计入 GC。
+ *
  * @returns 未超限时返回完整字节；超限返回 null。
  */
 export async function readBodyCapped(resp: Response, max: number): Promise<Uint8Array | null> {
@@ -123,30 +129,48 @@ export async function readBodyCapped(resp: Response, max: number): Promise<Uint8
     const buf = new Uint8Array(await resp.arrayBuffer())
     return buf.byteLength > max ? null : buf
   }
-  const chunks: Uint8Array[] = []
-  let total = 0
+
+  // 主缓冲：长度可信时预分配。declared 为 0（chunked）时退化为追加模式。
+  const out = declared > 0 ? new Uint8Array(declared) : null
+  let off = 0
+  // content-length **少报**时溢出的块。正常路径恒为空，只在撒谎的上游上出现。
+  const overflow: Uint8Array[] = []
+  let overflowLen = 0
+
   try {
     for (;;) {
       const { done, value } = await reader.read()
       if (done) break
-      total += value.byteLength
-      if (total > max) {
+      // 上限判定要算上两条路径已写入的字节，缺一项都会让 chunked 响应绕过限制
+      if (off + overflowLen + value.byteLength > max) {
         await reader.cancel().catch(() => {})
         return null
       }
-      chunks.push(value)
+      if (out && off + value.byteLength <= out.length) {
+        out.set(value, off)
+        off += value.byteLength
+      } else {
+        overflow.push(value)
+        overflowLen += value.byteLength
+      }
     }
   } catch {
     await reader.cancel().catch(() => {})
     return null
   }
-  const out = new Uint8Array(total)
-  let off = 0
-  for (const c of chunks) {
-    out.set(c, off)
-    off += c.byteLength
+
+  // 常见路径：完全命中声明长度 → 直接交出（末尾不足时用视图裁掉尾部）
+  if (out && overflowLen === 0) return off === out.length ? out : out.subarray(0, off)
+
+  // 无 declared / 少报：合并一次。这条路径本来就没有更优解（长度未知无法预分配）
+  const merged = new Uint8Array(off + overflowLen)
+  if (out && off > 0) merged.set(out.subarray(0, off), 0)
+  let w = off
+  for (const c of overflow) {
+    merged.set(c, w)
+    w += c.byteLength
   }
-  return out
+  return merged
 }
 
 /**
@@ -167,6 +191,108 @@ export function isAllowedMediaTarget(raw: string): boolean {
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
   if (isPrivateHost(u.hostname)) return false
   return true
+}
+
+// ── 封面共享缓存（guaq-media://proxy 与 media:fetch IPC 两条路径共用）────────
+//
+// 同一张封面此前会被两条路径各下载一遍：proxy 服务 <img>/取色/点云，
+// media:fetch 服务 MediaSession artwork（useMediaSession.ts）。统一走
+// fetchCoverCapped 后，主进程对同一 URL 只真正发一次网络请求。
+//
+// LRU 双上限：条数 32 + 字节预算 24MB；单条 >2MB 不缓存（封面常态几十~几百
+// KB，2MB 已远超常态，防单条异常响应挤占整个预算）。body 是共享 Uint8Array：
+// protocol Response 与结构化克隆都只读不写，命中缓存零网络零额外拷贝。
+
+/** 封面/媒体代理的统一返回结构，与 preload 的 MediaPayload 同形 */
+export interface CoverFetchResult {
+  ok: boolean
+  status: number
+  mime: string
+  body: Uint8Array
+  error?: string
+}
+
+const COVER_CACHE_CAP = 32
+const COVER_CACHE_BYTES = 24 * 1024 * 1024
+const COVER_CACHE_MAX_ENTRY = 2 * 1024 * 1024
+
+const coverCache = new Map<string, { mime: string; body: Uint8Array }>()
+let coverCacheBytes = 0
+/** 同 URL 并发请求去重：共享同一次下载的 Promise */
+const coverInflight = new Map<string, Promise<CoverFetchResult>>()
+
+function coverCachePut(url: string, mime: string, body: Uint8Array): void {
+  if (body.byteLength > COVER_CACHE_MAX_ENTRY) return
+  const prev = coverCache.get(url)
+  if (prev) {
+    coverCacheBytes -= prev.body.byteLength
+    coverCache.delete(url)
+  }
+  coverCache.set(url, { mime, body })
+  coverCacheBytes += body.byteLength
+  while (coverCache.size > COVER_CACHE_CAP || coverCacheBytes > COVER_CACHE_BYTES) {
+    const oldest = coverCache.keys().next().value
+    if (oldest === undefined) break
+    const v = coverCache.get(oldest)
+    coverCacheBytes -= v ? v.body.byteLength : 0
+    coverCache.delete(oldest)
+  }
+}
+
+async function doFetchCover(url: string): Promise<CoverFetchResult> {
+  // 只放行公网 http/https：这条入口由渲染层用任意 url 参数驱动，不加校验就等于
+  // 把主进程的网络读取能力交给页面（file:// 读本地文件、探测内网/云元数据）。
+  if (!isAllowedMediaTarget(url)) {
+    return { ok: false, status: 403, mime: '', body: new Uint8Array(), error: '媒体地址不受支持' }
+  }
+  // 入口校验只看字面量，这里再做一次「解析后地址」复检：`127.0.0.1.nip.io`
+  // 这类通配 DNS 会把公网域名解析到内网 IP，仅凭字符串判段挡不住（DNS rebinding）。
+  if (!(await assertPublicTarget(url))) {
+    dlog('[stream] proxy 拒绝(解析后指向内网) url=%s', url.slice(0, 120))
+    return { ok: false, status: 403, mime: '', body: new Uint8Array(), error: '媒体地址不受支持' }
+  }
+  // 显式 manual：默认 follow 会在跳转后落到未复检的目标上，302 → 内网即可绕过
+  // 上面所有校验。这里只接受 3xx 之外的最终响应，重定向一律不跟随。
+  const resp = await net.fetch(url, { redirect: 'manual' })
+  if (resp.status >= 300 && resp.status < 400) {
+    dlog('[stream] proxy 拒绝(上游重定向) url=%s status=%s', url.slice(0, 120), resp.status)
+    await resp.body?.cancel().catch(() => {})
+    return { ok: false, status: 403, mime: '', body: new Uint8Array(), error: '上游重定向' }
+  }
+  // 体积上限走流式累计（见 readBodyCapped），chunked 响应也不会被全量读入后才判超限
+  const body = await readBodyCapped(resp, MAX_PROXY_BYTES)
+  if (body === null) {
+    dlog('[stream] proxy 拒绝(响应过大) url=%s', url.slice(0, 120))
+    return { ok: false, status: 413, mime: '', body: new Uint8Array(), error: '响应过大' }
+  }
+  const mime = resp.headers.get('content-type') ?? 'application/octet-stream'
+  if (resp.ok) coverCachePut(url, mime, body)
+  return { ok: resp.ok, status: resp.status, mime, body }
+}
+
+/**
+ * 取远端封面/媒体：SSRF 校验 + 重定向拦截 + 体积上限 + LRU 缓存 + inflight 去重，
+ * 两条消费路径（protocol.handle 的 proxy 分支、musicHost 的 media:fetch IPC）
+ * 都必须走这里——校验清单只维护一份，不会漂移。
+ *
+ * 网络异常（DNS 失败等）会抛出，由调用方的 try/catch 兜底（proxy → 502，
+ * media:fetch → status 0 + error）。
+ */
+export function fetchCoverCapped(url: string): Promise<CoverFetchResult> {
+  const hit = coverCache.get(url)
+  if (hit) {
+    // LRU touch：删了重插，让命中项移到队尾
+    coverCache.delete(url)
+    coverCache.set(url, hit)
+    return Promise.resolve({ ok: true, status: 200, mime: hit.mime, body: hit.body })
+  }
+  const inflight = coverInflight.get(url)
+  if (inflight) return inflight
+  const p = doFetchCover(url).finally(() => {
+    coverInflight.delete(url)
+  })
+  coverInflight.set(url, p)
+  return p
 }
 
 /** 把 Node 的 Readable 适配成 web ReadableStream，供 protocol.handle 返回 */
@@ -268,39 +394,24 @@ export function registerMediaProtocol(): void {
       }
 
       // 远端封面代理：取色需要 CORS 头。
-      // 安全：这条代理由渲染层用任意 url 参数驱动，若不加校验就等于把主进程的
-      // 网络与文件读取能力交给页面 —— 可代理 file:// 读本地文件、可探测内网/云元数据
-      // （SSRF）。故只放行 http/https，并限定到实际会用到封面的 CDN 主机。
+      // 校验（SSRF/重定向/体积）与缓存统一在 fetchCoverCapped 内完成，
+      // 与 media:fetch IPC 共用同一套清单（原先两处各自维护，已经漂移出差距）。
       const target = searchParams.get('url') ?? ''
-      if (!isAllowedMediaTarget(target)) {
-        dlog('[stream] proxy 拒绝(非法或非白名单地址) url=%s', target.slice(0, 120))
-        return new Response('', { status: 403 })
+      const r = await fetchCoverCapped(target)
+      if (!r.ok) {
+        dlog(
+          '[stream] proxy 上游不可用 url=%s status=%s err=%s',
+          target.slice(0, 120),
+          r.status,
+          r.error ?? '',
+        )
+        // 校验类拒绝（403/413）没有可透传的 body，回空体 + 对应状态码
+        return new Response('', { status: r.status > 0 ? r.status : 502 })
       }
-      // 入口校验只看字面量，这里再做一次「解析后地址」复检：`127.0.0.1.nip.io`
-      // 这类通配 DNS 会把公网域名解析到内网 IP，仅凭字符串判段挡不住（DNS rebinding）。
-      if (!(await assertPublicTarget(target))) {
-        dlog('[stream] proxy 拒绝(解析后指向内网) url=%s', target.slice(0, 120))
-        return new Response('', { status: 403 })
-      }
-      // 显式 manual：默认 follow 会在跳转后落到未复检的目标上，302 → 内网即可绕过
-      // 上面所有校验。这里只接受 3xx 之外的最终响应，重定向一律不跟随。
-      const resp = await net.fetch(target, { redirect: 'manual' })
-      if (resp.status >= 300 && resp.status < 400) {
-        dlog('[stream] proxy 拒绝(上游重定向) url=%s status=%s', target.slice(0, 120), resp.status)
-        await resp.body?.cancel().catch(() => {})
-        return new Response('', { status: 403 })
-      }
-      // 封面体积上限：代理不应成为把任意大响应读进主进程内存的入口。
-      // 走流式累计（见 readBodyCapped），chunked 响应也不会被全量读入后才判超限。
-      const body = await readBodyCapped(resp, MAX_PROXY_BYTES)
-      if (body === null) {
-        dlog('[stream] proxy 拒绝(响应过大) url=%s', target.slice(0, 120))
-        return new Response('', { status: 413 })
-      }
-      return new Response(body, {
-        status: resp.status,
+      return new Response(r.body, {
+        status: r.status,
         headers: {
-          'content-type': resp.headers.get('content-type') ?? 'application/octet-stream',
+          'content-type': r.mime,
           // 自定义协议默认是不透明源，取色时 img.crossOrigin='anonymous' 的
           // CORS 校验会失败，必须显式放行，否则 getImageData 抛 SecurityError
           'access-control-allow-origin': '*',

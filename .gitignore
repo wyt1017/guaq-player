@@ -24,5 +24,8 @@ _*.mjs
 # AI 助手的项目记忆（本地工作产物，不进版本库）
 .workbuddy/memory/
 
+# 用户数据备份（听歌历史/收藏/歌单的 LevelDB 快照，属个人数据，绝不入库）
+.userdata-backup/
+
 # 实施自检截图（本地验证用；仓库惯例是不收图，结论以文字记录在 docs/*.md）
 docs/*.png

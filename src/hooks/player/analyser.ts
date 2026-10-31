@@ -221,6 +221,28 @@ function resetOnsetState(): void {
   lastFrameAt = 0
 }
 
+// ── 每帧复用的输出缓冲 ────────────────────────────────────────────
+// readSpectrumBars / readAudioFrame 在 rAF 里每帧被调，每次 new 一套输出对象
+// 是纯 GC churn（60fps × 2 个消费方）。按柱数分档复用，上限 4 档兜底
+// （现役消费方只有 28 / 64 两档；万一未来出现更多档位，清空重来即可）。
+//
+// ⚠️ 返回的是**共享数组**：调用方必须在当帧内就地消费（拷进自己的 levels），
+// 不许跨帧持有引用 —— 下一帧会覆写。现役两个消费方（Spectrum.tsx:57、
+// SpectrumWave.tsx:68）都是 tick 内同步消费，符合约定。
+const SCRATCH_CAP = 4
+const barsScratch = new Map<number, number[]>()
+const bandScratch = new Map<number, Float32Array>()
+
+function takeScratch<T>(m: Map<number, T>, key: number, make: (n: number) => T): T {
+  let v = m.get(key)
+  if (!v) {
+    if (m.size >= SCRATCH_CAP) m.clear()
+    v = make(key)
+    m.set(key, v)
+  }
+  return v
+}
+
 /**
  * 读取当前频谱能量（0~1）。播放中返回真实音频数据，暂停或频谱不可用时返回 0。
  * 已改为按当前帧的峰值做动态归一化，能量会随音乐起伏而不是固定饱和。
@@ -263,7 +285,9 @@ export function readEnergy(): number {
  * 归一集中在一处，避免两处 AGC 互相打架。
  */
 export function readSpectrumBars(count: number): number[] {
-  const out = new Array<number>(count).fill(0)
+  // 共享输出缓冲（见上方 SCRATCH_CAP 注释）：零填充后即使提前 return 也安全
+  const out = takeScratch(barsScratch, count, (n) => new Array<number>(n).fill(0))
+  out.fill(0)
   if (!playerState.playing || count <= 0 || !audioCtx) return out
 
   const node = detail && detailFreq ? detail : analyser && freqData ? analyser : null
@@ -276,16 +300,17 @@ export function readSpectrumBars(count: number): number[] {
   }
   if (buf.length < 2) return out
 
-  const raw = bandBytes(buf, audioCtx.sampleRate, node.fftSize, count)
+  const raw = takeScratch(bandScratch, count, (n) => new Float32Array(n))
+  const tilted = bandBytes(buf, audioCtx.sampleRate, node.fftSize, count, undefined, raw)
 
   // 全局 AGC：快攻慢放。峰值保留各柱相对比例（不抹平差异），
   // 响段整体抬高、间奏缓慢回落；下限 50 避免静音段放大噪声
   let framePeak = 1
-  for (let b = 0; b < count; b++) if (raw[b] > framePeak) framePeak = raw[b]
+  for (let b = 0; b < count; b++) if (tilted[b] > framePeak) framePeak = tilted[b]
   if (framePeak > _spectrumRef) _spectrumRef = framePeak
   else _spectrumRef = Math.max(50, _spectrumRef + (framePeak - _spectrumRef) * 0.04)
   for (let b = 0; b < count; b++) {
-    out[b] = Math.min(1, Math.max(0, raw[b] / _spectrumRef))
+    out[b] = Math.min(1, Math.max(0, tilted[b] / _spectrumRef))
   }
   return out
 }
@@ -312,6 +337,13 @@ export interface AudioFrame {
 const BAND_LOW_HZ = 250
 const BAND_MID_HZ = 2000
 const BAND_HIGH_HZ = 8000
+
+/**
+ * readAudioFrame 的共享返回对象：60fps 下每次 new 一个 5 字段对象是纯 GC churn。
+ * ⚠️ 共享引用：调用方必须**当帧就地逐字段消费**（ParticleStage 即刻拷进自己的
+ * audio 对象），不许跨帧持有 —— 下一帧会覆写。
+ */
+const sharedFrame: AudioFrame = { low: 0, mid: 0, high: 0, rms: 0, onset: 0 }
 
 function meanBand(data: Uint8Array, from: number, to: number): number {
   if (to <= from) return 0
@@ -392,5 +424,10 @@ export function readAudioFrame(now: number = performance.now()): AudioFrame | nu
   const release = 1 - Math.exp(-dt * 6)
   onsetEnv += (target - onsetEnv) * (target > onsetEnv ? attack : release)
 
-  return { low, mid, high, rms, onset: Math.min(1, onsetEnv) }
+  sharedFrame.low = low
+  sharedFrame.mid = mid
+  sharedFrame.high = high
+  sharedFrame.rms = rms
+  sharedFrame.onset = Math.min(1, onsetEnv)
+  return sharedFrame
 }

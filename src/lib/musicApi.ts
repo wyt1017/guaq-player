@@ -6,6 +6,7 @@
 // 怎么把上游结构规整成 Song / UrlResult」。
 import { MUSIC_TOKEN, musicJson } from '../hooks/player/transport'
 import type { MusicSource, Song, Toplist, UrlResult } from '../hooks/player/types'
+import { getAudioQuality } from '../hooks/useAudioQuality'
 
 export async function searchSongs(
   keyword: string,
@@ -101,6 +102,8 @@ export async function fetchToplistSongs(id: number): Promise<Song[]> {
  */
 export async function fetchSongUrl(song: Song): Promise<UrlResult> {
   const guaq = typeof window !== 'undefined' ? window.guaq : undefined
+  // 音质档位在取源时才读取：改设置后下一首生效（当前在播的文件已经落地，不动它）
+  const quality = getAudioQuality()
 
   if (guaq?.isDesktop) {
     try {
@@ -110,6 +113,7 @@ export async function fetchSongUrl(song: Song): Promise<UrlResult> {
         artist: song.artists,
         duration: song.duration ?? 0,
         source: song.source ?? 'netease',
+        quality,
       })
       console.debug(
         `[dbg] resolveAudio 返回 ok=${r.ok} reason=${r.reason ?? 'n/a'} path=${r.path ?? '(无)'}`,
@@ -135,6 +139,8 @@ export async function fetchSongUrl(song: Song): Promise<UrlResult> {
       artist: song.artists,
       // 携带 duration 供服务端做完整性体检（判断直链是完整歌曲还是十几秒试听片段）
       duration: String(song.duration || 0),
+      // 音质档位：服务端据此调整 gdstudio 请求档位与候选通道顺序（见 server/music.ts）
+      quality,
       token: MUSIC_TOKEN,
     })
     if (json.url) {

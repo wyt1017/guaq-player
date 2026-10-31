@@ -43,8 +43,17 @@ const SORT_BUCKETS = 128
  * 独立导出（而不是塞在 buildCoverCloud 里）有两个理由：
  *  · 它是纯计算，不依赖 DOM，可以直接在 Node 里跑探针验证数学；
  *  · 兜底点云（渐变）也走这条路径，保证两条来源的顶点布局永远一致。
+ *
+ * `out`：调用方可传入复用的顶点缓冲（48,400 × 11 ≈ 2.13MB，切歌频繁时省掉反复大分配）。
+ *  只适用于「上传 GPU 后即弃」的场景——要把云缓存起来就必须各自分配，
+ *  否则下一次构建会把缓存条目的数据原地写花。不传则行为与纯分配版完全一致。
  */
-export function packCloud(pixels: Uint8ClampedArray, grid: number, coverSize: number): CoverCloud {
+export function packCloud(
+  pixels: Uint8ClampedArray,
+  grid: number,
+  coverSize: number,
+  out?: Float32Array,
+): CoverCloud {
   if (grid < 2) throw new Error(`[粒子] 网格边长至少为 2，收到 ${grid}`)
   const n = grid * grid
   if (pixels.length < n * 4) {
@@ -80,7 +89,7 @@ export function packCloud(pixels: Uint8ClampedArray, grid: number, coverSize: nu
   }
 
   // ── 3. 按排好的顺序写顶点缓冲 ──
-  const data = new Float32Array(n * CLOUD_FLOATS)
+  const data = out && out.length === n * CLOUD_FLOATS ? out : new Float32Array(n * CLOUD_FLOATS)
   const step = coverSize / (grid - 1)
   const half = coverSize / 2
   let w = 0
@@ -148,7 +157,14 @@ function loadImage(url: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
     const img = new Image()
     img.crossOrigin = 'anonymous'
-    const timer = setTimeout(() => resolve(null), IMAGE_TIMEOUT_MS)
+    const timer = setTimeout(() => {
+      // 光 resolve 不够：慢图会在后台继续下载/解码，白占带宽与内存。
+      // 先摘掉 handler 再置空 src（置空本身会触发一次 error，摘掉就不会误 resolve）
+      img.onload = null
+      img.onerror = null
+      img.src = ''
+      resolve(null)
+    }, IMAGE_TIMEOUT_MS)
     img.onload = () => {
       clearTimeout(timer)
       resolve(img)
@@ -164,11 +180,14 @@ function loadImage(url: string): Promise<HTMLImageElement | null> {
 /**
  * 从封面地址构建点云。失败（加载不到 / canvas 被跨域污染）时返回 null，
  * 由调用方退到 buildFallbackCloud —— 粒子空间不能因为一张封面挂掉就白屏。
+ *
+ * `out`：透传给 packCloud 的复用缓冲，语义约束见 packCloud 注释。
  */
 export async function buildCoverCloud(
   url: string,
   grid: number,
   coverSize: number,
+  out?: Float32Array,
 ): Promise<CoverCloud | null> {
   if (!url) return null
   const img = await loadImage(url)
@@ -202,7 +221,7 @@ export async function buildCoverCloud(
     console.warn('[dbg] 粒子点云取色失败（画布被污染），改用渐变兜底:', err)
     return null
   }
-  return packCloud(pixels, grid, coverSize)
+  return packCloud(pixels, grid, coverSize, out)
 }
 
 /**

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { readEnergy } from './usePlayer'
-import { playerState } from './player/state'
+import { onDirty, playerState } from './player/state'
 import { onReducedMotionChange, prefersReducedMotion } from '../lib/a11y'
 
 /**
@@ -60,8 +60,13 @@ export function usePulse() {
     if (reduced) stop()
     else raf = requestAnimationFrame(tick)
 
-    // 收帧后没有 rAF 在跑，也就没人「发现」播放已恢复。用低频轮询兜底重启循环。
-    const idle = window.setInterval(resumeIfPlaying, 250)
+    // 收帧后没有 rAF 在跑，也就没人「发现」播放已恢复。改用事件驱动兜底：
+    // engine 对 playing 的每一次写入都伴随 markDirty()（engine.ts :319/:416/:467/
+    // :525/:574/:586/:767，含 <audio> play/pause 事件路径），订阅即可**即时**重启
+    // 循环——原来的 250ms setInterval 在空闲期会持续唤醒渲染进程。resumeIfPlaying
+    // 自带 raf===0 && playing 守卫，markDirty 因无关原因（队列变更等）触发时
+    // 开销只是一次布尔判断，不会误起循环。
+    const offDirty = onDirty(resumeIfPlaying)
 
     // 用户在系统设置里切换时即时生效，无需重启应用
     const off = onReducedMotionChange((v) => {
@@ -72,7 +77,7 @@ export function usePulse() {
 
     return () => {
       off()
-      window.clearInterval(idle)
+      offDirty()
       cancelAnimationFrame(raf)
     }
   }, [])

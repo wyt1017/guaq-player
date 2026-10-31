@@ -9,11 +9,12 @@
 //   npm run diagnose -- --song "晴天|周杰伦|269"            # 自定义测试歌
 import { build } from 'esbuild'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const outDir = await mkdtemp(join(tmpdir(), 'guaq-diag-'))
+// 临时目录放在项目 logs/ 下而不是系统 tmpdir：受限环境里 esbuild 的子进程写
+// %TEMP% 会 "Access is denied"（fx-verify.mjs 踩过同一个坑），项目内目录稳定可写。
+const outDir = await mkdtemp(join(process.cwd(), 'logs', 'guaq-diag-'))
 const bundlePath = join(outDir, 'bundle.mjs')
 try {
   await build({

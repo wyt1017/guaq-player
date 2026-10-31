@@ -14,7 +14,8 @@ interface GuaqMediaPayload {
 interface GuaqMusicPayload {
   status: number
   headers: Record<string, string>
-  body: number[]
+  /** 与 preload 的 MusicPayload.body 一致：Uint8Array（P0 已从 number[] 迁移） */
+  body: Uint8Array
   error?: string
 }
 
@@ -69,6 +70,7 @@ interface GuaqApi {
     artist: string
     duration: number
     source?: string
+    quality?: string
   }) => Promise<GuaqAudioResolvePayload>
   /** 把本地缓存音频路径包成可走 Range 的协议地址 */
   audioUrl: (path: string) => string

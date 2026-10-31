@@ -1,10 +1,15 @@
 // 本地听歌统计：播放次数 + 累计收听时长 + 时段分布。
 // 纯前端 localStorage 实现，无任何后端依赖。
 // 数据结构：
-//   - days : { [day]: { [songKey]: Entry } }  按天拆分，可算「今天/本周」
-//   - total: { [songKey]: Entry }             累计总量
-//   - hours: { [day]: number[24] }            按小时分桶的收听秒数（时段地图的唯一来源）
-// Entry = { key, name, artist, plays, seconds }
+//   - days : { [day]: { [songKey]: { plays, seconds } } }  按天拆分，只存两个数字
+//   - total: { [songKey]: { key,name,artist,plays,seconds,duration?,cover? } } 累计全集
+//   - hours: { [day]: number[24] }                         按小时分桶的收听秒数
+//
+// 为什么 days 只存两个数字：曲目身份在 total 里已有全集，每天再存一份 name/artist/
+// cover 是这份存档唯一的膨胀源（cover 是 80~120 字符的图床直链，180 天 × 50 首
+// ≈ 9000 条重复）。展示时由 hydrateDay() 从 total 补齐，**一条记录都不丢**。
+// 旧存档的 days 仍带完整字段，读取时兼容；首次进统计页会由 compactDays() 剥掉冗余
+// （只剥字段，不删条目，见该函数注释）。
 //
 // 为什么 hours 不能从 days 推导：days 只存「某天某歌」的聚合秒数，
 // 没有任何「这段收听发生在几点」的信息，24h×7d 的时段地图必须另存这份小时级数据。
@@ -31,11 +36,36 @@ export interface PlayStatsEntry {
 
 type SongMap = Record<string, PlayStatsEntry>
 
+/**
+ * 天记录（`days[日期][曲目主键]`）。
+ *
+ * **只存两个数字**。曲目身份（name / artist / cover / duration）在 `total` 里已有
+ * 全集副本，每天再存一遍是这份存档最主要的空间浪费：cover 是 80~120 字符的图床
+ * 直链，180 天 × 50 首 ≈ 9000 条，光 cover 就占几百 KB，而且每天都在涨。
+ *
+ * 旧存档里的天记录仍带完整字段，读取时由 `hydrateDay()` 从 `total` 补齐 /
+ * 兜底旧值 —— **一条记录都不会因为这次精简而丢失**，丢失的只是重复的副本。
+ * 新写入只产生 `{plays, seconds}`；下面几个可选字段只为读旧存档保留。
+ */
+interface DayEntry {
+  plays: number
+  seconds: number
+  /** ↓ 旧存档遗留字段：只读兼容，新写入不再产生 */
+  key?: string
+  name?: string
+  artist?: string
+  cover?: string
+  duration?: number
+}
+
+/** 一天的记录表 */
+type DayMap = Record<string, DayEntry>
+
 /** 时段桶：hours[YYYY-MM-DD] = 长度 24 的数组，每格是该小时内的收听秒数 */
 type HourMap = Record<string, number[]>
 
 interface StatsStore {
-  days: Record<string, SongMap>
+  days: Record<string, DayMap>
   total: SongMap
   hours: HourMap
 }
@@ -101,12 +131,59 @@ function load(): StatsStore {
   }
 }
 
+/**
+ * 配额写满时只告警一次，不删任何历史。
+ *
+ * 为什么不再「静默忽略」：写失败意味着**这一段收听记录直接丢掉**，而界面毫无
+ * 提示——用户会以为统计坏了。这里不改数据（听歌历史是用户资产，任何裁剪都要
+ * 用户明确同意），只把失败暴露到控制台，让「统计不涨」有据可查。
+ */
+let quotaWarned = false
+
 function save(store: StatsStore): void {
   try {
     localStorage.setItem(LS_STATS, JSON.stringify(store))
-  } catch {
-    /* 隐私模式等忽略 */
+  } catch (e) {
+    if (!quotaWarned) {
+      quotaWarned = true
+      console.warn('[dbg] 听歌统计写入失败（可能是 localStorage 配额已满），本次记录未落盘:', e)
+    }
   }
+}
+
+/**
+ * 把一条天记录补成完整的 `PlayStatsEntry`（展示层要 name/artist/cover）。
+ *
+ * 补齐顺序：**天记录自己的旧字段优先，其次 total**。
+ * 为什么不是反过来：旧存档里某天的 name 是「那天播放时拿到的」，比 total 里
+ * 后来被 `bump` 覆盖过的更贴近当天的实际（例如歌名被上游改过）。
+ * 新存档的天记录只有 `{plays, seconds}`，两个可选字段都是 undefined，
+ * 于是自然全部落到 total —— 这正是精简后仍能完整展示的原因。
+ */
+function hydrateDay(day: DayMap, key: string, total: SongMap): PlayStatsEntry {
+  const d = day[key]
+  const t = total[key]
+  return {
+    key,
+    name: d?.name ?? t?.name ?? '',
+    artist: d?.artist ?? t?.artist ?? '',
+    plays: d?.plays ?? 0,
+    seconds: d?.seconds ?? 0,
+    duration: d?.duration ?? t?.duration,
+    cover: d?.cover ?? t?.cover,
+  }
+}
+
+/** 取某一天的全部记录（已从 total 补齐身份字段），按需过滤掉空记录 */
+function dayEntriesOf(store: StatsStore, day: string): PlayStatsEntry[] {
+  const map = store.days[day]
+  if (!map) return []
+  const out: PlayStatsEntry[] = []
+  for (const key of Object.keys(map)) {
+    if (!map[key]) continue
+    out.push(hydrateDay(map, key, store.total))
+  }
+  return out
 }
 
 function bump(
@@ -114,7 +191,9 @@ function bump(
   dayKey: string,
   song: { key: string; name: string; artist: string; duration?: number; cover?: string },
 ): void {
-  const mk = (prev?: PlayStatsEntry): PlayStatsEntry => ({
+  // total 保留完整身份（它是全集，只存一份，代价可忽略）
+  const prev = store.total[song.key]
+  store.total[song.key] = {
     key: song.key,
     name: song.name,
     artist: song.artist,
@@ -124,21 +203,26 @@ function bump(
     duration: song.duration ?? prev?.duration,
     // 同 duration：本次拿到封面就更新，拿不到则沿用存档里的（避免被空值抹掉）
     cover: song.cover ?? prev?.cover,
-  })
+  }
+
+  // 天记录只记两个数字，曲目身份去 total 取（见 DayEntry 注释）。
+  // 注意用 `prev?.plays` 而不是先建完整对象再赋值：这里刻意不让 name/cover
+  // 混进 days，否则每次播放都会把冗余字段重新写回去，精简就白做了。
   const days = store.days[dayKey] ?? {}
-  days[song.key] = mk(days[song.key])
+  days[song.key] = {
+    plays: (days[song.key]?.plays ?? 0) + 1,
+    seconds: days[song.key]?.seconds ?? 0,
+  }
   store.days[dayKey] = days
-  store.total[song.key] = mk(store.total[song.key])
 }
 
 function addSeconds(store: StatsStore, dayKey: string, key: string, seconds: number): void {
-  const add = (m?: PlayStatsEntry): PlayStatsEntry | undefined => {
-    if (!m) return undefined
-    return { ...m, seconds: m.seconds + seconds }
-  }
   const days = store.days[dayKey]
-  if (days && days[key]) days[key] = add(days[key])!
-  if (store.total[key]) store.total[key] = add(store.total[key])!
+  const d = days?.[key]
+  // 只改数字，保持精简结构；用展开保留旧存档可能残留的字段，便于 hydrate 时优先取用
+  if (d) days[key] = { ...d, seconds: d.seconds + seconds }
+  const t = store.total[key]
+  if (t) store.total[key] = { ...t, seconds: t.seconds + seconds }
 }
 
 /**
@@ -246,14 +330,17 @@ export interface StatsSummary {
   topAll: PlayStatsEntry[]
 }
 
-/** 把记录平铺成数组 */
+/** 把记录平铺成数组（total 用；那本身就是完整 Entry） */
 function entriesOf(map: SongMap): PlayStatsEntry[] {
   return Object.values(map).filter((e) => e && e.key)
 }
 
 export function summarize(store: StatsStore): StatsSummary {
-  const todayMap = store.days[dayKey()] ?? {}
-  const todayEntries = entriesOf(todayMap).filter((e) => e.seconds > 0 || e.plays > 0)
+  // 「今日」必须走 dayEntriesOf：天记录只有 plays/seconds，
+  // 曲目名与封面要从 total 补齐，否则统计页今日榜首会变成空白行
+  const todayEntries = dayEntriesOf(store, dayKey()).filter(
+    (e) => e.seconds > 0 || e.plays > 0,
+  )
 
   const topToday = [...todayEntries]
     .sort((a, b) => b.plays - a.plays || b.seconds - a.seconds)
@@ -398,11 +485,18 @@ export interface StatsDigest {
   longest: PlayStatsEntry | null
 }
 
-/** 某天是否算「听过」：至少有一次播放或一秒时长 */
-function dayHasPlay(map: SongMap | undefined): boolean {
+/**
+ * 某天是否算「听过」：至少有一次播放或一秒时长。
+ *
+ * ⚠️ 不能再用 `e.key` 判断有效性：天记录精简后只有 `{plays, seconds}`，
+ * 曲目主键是**对象键**而不是字段。曾经这里是 `if (e && e.key && …)`，
+ * 精简后会让所有历史日期被判成「没听过」——连续天数、覆盖天数、活跃日均
+ * 全部归零，而统计数字看起来还在，是最难发现的一类回归。
+ */
+function dayHasPlay(map: DayMap | undefined): boolean {
   if (!map) return false
   for (const e of Object.values(map)) {
-    if (e && e.key && (e.plays > 0 || e.seconds > 0)) return true
+    if (e && (e.plays > 0 || e.seconds > 0)) return true
   }
   return false
 }
@@ -445,7 +539,8 @@ export function digestOf(store: StatsStore, span = 14): StatsDigest {
     let seconds = 0
     let plays = 0
     for (const e of Object.values(store.days[k] ?? {})) {
-      if (!e || !e.key) continue
+      // 只需要两个数字：天记录精简后没有 key 字段，不能再用 `!e.key` 过滤
+      if (!e) continue
       seconds += Number.isFinite(e.seconds) ? e.seconds : 0
       plays += Number.isFinite(e.plays) ? e.plays : 0
     }
@@ -549,6 +644,51 @@ export interface StatsReport {
 }
 
 /**
+ * 精简旧存档里 `days` 的冗余字段（**只剥字段，不删任何记录**）。
+ *
+ * 背景：这份存档每天都在长，而 `days` 里每条记录都重复存了一份 name / artist /
+ * cover / duration —— 而这些在 `total` 里已有全集。cover 是 80~120 字符的图床
+ * 直链，180 天 × 50 首 ≈ 9000 条重复，是膨胀的唯一大头。
+ *
+ * 三条硬约束（改这个函数前务必守住）：
+ *  1. **不删除任何条目**：不 `delete`、不 `splice`、不按日期/条数淘汰。
+ *     用户明确要求「不可以删用户听歌历史」—— 这里剥离的是**重复副本**，
+ *     曲目身份在 total 里仍然完整，`hydrateDay()` 能原样还原展示。
+ *  2. **total 里查不到就不动**：万一某条天记录在 total 里没有对应（手改存档、
+ *     极早期版本），保持原样，宁可多占几十字节也不冒丢身份的风险。
+ *  3. **`hours` 完全不动**：它每天只有 24 个数字，是时段地图的唯一来源，
+ *     体积可忽略（365 天 ≈ 55KB），没有任何精简必要。
+ *
+ * @returns 被精简的条数（0 表示存档本来就是新格式，无需写盘）
+ */
+function compactDays(store: StatsStore): number {
+  let stripped = 0
+  for (const map of Object.values(store.days)) {
+    if (!map) continue
+    for (const key of Object.keys(map)) {
+      const e = map[key]
+      if (!e) continue
+      // total 没有这个 key：不碰
+      if (!store.total[key]) continue
+      // 已经是精简格式（只剩两个数字）：跳过，避免每次都重写
+      const hasLegacy =
+        e.key !== undefined ||
+        e.name !== undefined ||
+        e.artist !== undefined ||
+        e.cover !== undefined ||
+        e.duration !== undefined
+      if (!hasLegacy) continue
+      map[key] = { plays: e.plays ?? 0, seconds: e.seconds ?? 0 }
+      stripped++
+    }
+  }
+  return stripped
+}
+
+/** 精简只跑一次（模块级标志）：首次进统计页/首次取报表时把旧存档收干净 */
+let compacted = false
+
+/**
  * 统计页的唯一数据入口：**只读一次 localStorage**，算齐三份视图数据。
  *
  * 三者必须同源同刻，否则会出现「今日已听已经涨了、趋势柱还停在上一版」
@@ -556,6 +696,12 @@ export interface StatsReport {
  */
 export function getStatsReport(span = 14): StatsReport {
   const store = load()
+  // 首次调用顺手把旧存档的冗余字段剥掉（与用户主动「清理」无关，纯 schema 归一）。
+  // 无变化时不写盘，所以第二亿次调用也不会产生 IO。
+  if (!compacted) {
+    compacted = true
+    if (compactDays(store) > 0) save(store)
+  }
   return { summary: summarize(store), map: mapOf(store), digest: digestOf(store, span) }
 }
 
@@ -600,17 +746,20 @@ export function statsWindow(days = 7): StatsWindow {
     d.setDate(d.getDate() - i)
     const map = store.days[dayKey(d)]
     if (!map) continue
-    for (const e of Object.values(map)) {
-      if (!e || !e.key) continue
-      const cur = merged.get(e.key)
+    for (const key of Object.keys(map)) {
+      const e = map[key]
+      // 天记录精简后没有 key/name/cover，身份全部由 hydrateDay 从 total 补齐
+      if (!e) continue
+      const h = hydrateDay(map, key, store.total)
+      const cur = merged.get(key)
       if (cur) {
-        cur.plays += Number.isFinite(e.plays) ? e.plays : 0
-        cur.seconds += Number.isFinite(e.seconds) ? e.seconds : 0
+        cur.plays += Number.isFinite(h.plays) ? h.plays : 0
+        cur.seconds += Number.isFinite(h.seconds) ? h.seconds : 0
         // 合并时保留首次拿到的封面/时长（同一 key 的这些字段恒等，取谁都一样）
-        if (!cur.cover && e.cover) cur.cover = e.cover
-        if (!cur.duration && e.duration) cur.duration = e.duration
+        if (!cur.cover && h.cover) cur.cover = h.cover
+        if (!cur.duration && h.duration) cur.duration = h.duration
       } else {
-        merged.set(e.key, { ...e })
+        merged.set(key, h)
       }
     }
   }
@@ -664,7 +813,7 @@ export interface CoverGap {
  * 列出「有收听记录但没有封面」的曲目，按播放次数降序。
  *
  * 只从 `total` 里取：同一首歌在 total 与各天里是两份独立对象，total 覆盖全集，
- * 且写回时 `setCover` 会同时更新两者。
+ * 且写回时 `setCovers` 会同时更新两者。
  */
 export function listMissingCovers(limit = 24): CoverGap[] {
   const store = load()
@@ -679,32 +828,63 @@ export function listMissingCovers(limit = 24): CoverGap[] {
 }
 
 /**
- * 把补到的封面写回存档（total + 所有天）。
- * 只在原本没有封面时写，绝不覆盖已有值——已有值是当时播放时拿到的，
- * 比事后按名字重搜的更可信（重搜可能匹配到翻唱/同名异曲）。
+ * 批量写回补到的封面，**一次 load + 一次 save**。
+ *
+ * 为什么必须有批量版本：`save()` 会把整份存档（days + total + hours）重新
+ * `JSON.stringify` 一遍，而 `load()` 每次都要把整份存档 `JSON.parse` 回来。
+ * 补封面是「一屏 24 条」的批量场景，逐条调 `setCover` 就是 24 轮
+ * 「全量反序列化 → 改一个字段 → 全量序列化」——歌多了以后完全是无谓开销，
+ * 而且中间任何一次写失败都会让已有结果与存档不一致。
+ *
+ * 语义与 setCover 完全一致：只在原本没有封面时写，绝不覆盖已有值
+ * （已有值是当时播放时拿到的，比事后按名字重搜的更可信）。
+ *
+ * @returns 实际写入的条数（原本已有封面 / 存档里没有该 key 的不计）
+ */
+export function setCovers(entries: ReadonlyArray<{ key: string; cover: string }>): number {
+  if (entries.length === 0) return 0
+  const store = load()
+  let changed = 0
+  for (const { key, cover } of entries) {
+    if (!key || !cover) continue
+    const e = store.total[key]
+    // total 是全集，它没有封面才值得写
+    if (!e || e.cover) continue
+    e.cover = cover
+    // **只写 total，不再往每个天记录里灌一份 cover**：
+    // 天记录展示时由 hydrateDay 从 total 取，rep 一份只会让精简白做
+    // （24 条补封面 × 180 天 ≈ 4300 份重复 URL，正是要消灭的膨胀来源）。
+    changed++
+  }
+  if (changed > 0) save(store)
+  return changed
+}
+
+/**
+ * 把补到的封面写回存档。
+ * 单条场景的便捷包装，内部走批量接口——避免出现两套写盘语义。
+ * 只写 `total`（全集），天记录展示时从 total 取，不重复存。
  */
 export function setCover(key: string, cover: string): boolean {
-  if (!key || !cover) return false
-  const store = load()
-  let changed = false
-  const apply = (map: SongMap) => {
-    const e = map[key]
-    if (e && !e.cover) {
-      e.cover = cover
-      changed = true
-    }
-  }
-  apply(store.total)
-  for (const day of Object.values(store.days)) apply(day)
-  if (changed) save(store)
-  return changed
+  return setCovers([{ key, cover }]) > 0
+}
+
+/**
+ * 批量记下「这些歌补不到封面」，**一次 load + 一次 save**。
+ * 与 setCovers 同一理由：补封面是批量场景，逐条写会把这份存档重复读写 N 遍。
+ * @returns 本次新增的条数（已存在的不计）
+ */
+export function markCoverMisses(keys: readonly string[]): number {
+  if (keys.length === 0) return 0
+  const missed = loadMissedCovers()
+  const before = missed.size
+  for (const k of keys) if (k) missed.add(k)
+  const added = missed.size - before
+  if (added > 0) saveMissedCovers(missed)
+  return added
 }
 
 /** 记下「这首歌补不到封面」，下次不再重搜 */
 export function markCoverMiss(key: string): void {
-  if (!key) return
-  const missed = loadMissedCovers()
-  if (missed.has(key)) return
-  missed.add(key)
-  saveMissedCovers(missed)
+  markCoverMisses([key])
 }

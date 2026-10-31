@@ -12,6 +12,7 @@ import {
   getCacheUsage,
   markInUse,
   releaseAudioCache,
+  touchCacheFile,
   validCached,
 } from './audioCache'
 import type { AudioResolveResult } from './audioCache'
@@ -28,8 +29,11 @@ async function resolveAudio(
   artist: string,
   duration: number,
   source: string = 'netease',
+  quality: string = 'standard',
 ): Promise<AudioResolveResult> {
-  const file = audioCachePath(id, source)
+  // 音质档位必须进缓存路径：同一首歌不同档位是不同的音频，共用文件名
+  // 会让「切到无损」永远命中旧的 128k 缓存（见 audioCachePath 注释）。
+  const file = audioCachePath(id, source, quality)
   dlog(
     '[resolve] id=%s source=%s name=%j duration=%ss acceptRanges? 走缓存即回到本地文件',
     id,
@@ -40,6 +44,9 @@ async function resolveAudio(
 
   const cached = await validCached(file)
   if (cached !== null) {
+    // 命中即刷新 mtime：回收按 mtime 淘汰，不刷新会让「常听的老歌」先被删（LRU 退化）。
+    // 与 markInUse 一起构成「在播保护 + 使用保活」两条独立的防误删机制。
+    await touchCacheFile(file)
     dlog('[resolve] id=%s 命中缓存 %s 字节，直接返回本地文件', id, cached)
     markInUse(file)
     return { ok: true, path: file, size: cached }
@@ -59,6 +66,7 @@ async function resolveAudio(
       name,
       artist,
       duration: String(duration || 0),
+      quality,
       token: MUSIC_TOKEN,
     })
     // 分段计时：取源（走完整回退链）与落地（全量下载）是「取源中…」的两段耗时，
@@ -138,6 +146,7 @@ export function registerAudioResolveIpc(): void {
         artist?: string
         duration?: number
         source?: string
+        quality?: string
       },
     ) => {
       dlog('[audio:resolve] 收到请求 args=%o', args)
@@ -154,6 +163,10 @@ export function registerAudioResolveIpc(): void {
           String(args?.artist ?? ''),
           Number(args?.duration ?? 0),
           String(args?.source ?? 'netease'),
+          // 白名单校验：非三档值一律当 standard，避免任意字符串流入路径/上游参数
+          ['standard', 'high', 'lossless'].includes(String(args?.quality))
+            ? String(args?.quality)
+            : 'standard',
         )
         dlog(
           '[audio:resolve] 返回 ok=%s reason=%s via=%s path=%s 端到端 %sms',

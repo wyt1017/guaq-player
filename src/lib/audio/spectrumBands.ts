@@ -69,6 +69,11 @@ function sampleAt(data: Uint8Array | number[], pos: number): number {
  * @param sampleRate AudioContext.sampleRate（48k 下 1024FFT → 46.9Hz/bin）
  * @param fftSize    产生 data 的那个节点的 fftSize
  * @param count      柱子数（Spectrum 28 / SpectrumWave 64）
+ * @param opts       频段与倾斜参数（缺省用 SPECTRUM_* 常量）
+ * @param out        可选的复用输出缓冲。本函数在 rAF 里每帧被调，
+ *                   传入复用缓冲可省掉每次 new Float32Array(count) 的 GC churn；
+ *                   不传则行为与纯分配版完全一致（探针脚本不受影响）。
+ *                   ⚠️ 复用时调用方必须在本帧内消费完毕——缓冲会被下一帧覆写。
  * @returns 每根柱子的「倾斜后字节值」0..255，**未做全局归一**——归一交给调用方的 AGC，
  *          这样才能与既有的 `_spectrumRef` 快攻慢放逻辑保持同一套；
  *          在这里归一会让两处 AGC 互相打架。
@@ -79,9 +84,10 @@ export function bandBytes(
   fftSize: number,
   count: number,
   opts: BandOptions = {},
+  out?: Float32Array,
 ): Float32Array {
-  const out = new Float32Array(Math.max(0, count))
-  if (count <= 0 || data.length < 2) return out
+  const res = out && out.length === count ? out : new Float32Array(Math.max(0, count))
+  if (count <= 0 || data.length < 2) return res
 
   const fMin = opts.fMin ?? SPECTRUM_FMIN
   const fMax = opts.fMax ?? SPECTRUM_FMAX
@@ -118,7 +124,7 @@ export function bandBytes(
       0,
       Math.min(1, (byte - SPECTRUM_GATE_LOW) / (SPECTRUM_GATE_HIGH - SPECTRUM_GATE_LOW)),
     )
-    out[b] = byte + (dbToByte(byteToDb(byte) + gainDb) - byte) * gate
+    res[b] = byte + (dbToByte(byteToDb(byte) + gainDb) - byte) * gate
   }
-  return out
+  return res
 }

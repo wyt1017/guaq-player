@@ -13,7 +13,12 @@ export interface MediaPayload {
 export interface MusicPayload {
   status: number
   headers: Record<string, string>
-  body: number[]
+  /**
+   * 响应体字节。必须是 Uint8Array 而不是 number[]：
+   * 结构化克隆对 Uint8Array 按字节复制，转成 number[] 会把 N 字节展开成
+   * N 个 JS number（≈8× 常驻）后再复制一遍。日推一次读 6 个榜，代价可观。
+   */
+  body: Uint8Array
   error?: string
 }
 
@@ -60,6 +65,7 @@ const api = {
     artist: string
     duration: number
     source?: string
+    quality?: string
   }): Promise<AudioResolvePayload> => ipcRenderer.invoke('audio:resolve', args),
 
   /** 把本地缓存音频路径包成可走 Range 的协议地址，供 <audio> 拖拽播放 */

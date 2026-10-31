@@ -190,15 +190,23 @@ function cacheSet(key: string, url: string, via: string) {
 // gdstudio / injahow 由国内服务器取源并返回可直连的 CDN 地址，作为主要回退。
 const GDSTUDIO = 'https://music-api.gdstudio.xyz/api.php'
 
-// gdstudio 请求码率。必须用 320，**绝不能用 128**：
+// gdstudio 请求码率必须 ≥320，**绝不能用 128**：
 // 实测（2026-10）该接口对 br=128 的请求几乎必然被 Cloudflare 以 503 拦截，
 // 而 br=320 稳定返回完整音频（~13MB）。这正是此前「很大一部分音乐显示试听」
 // 的根因——旧实现写死 br=128，等于每次都在用最容易被拦的参数取源，失败后
 // 走完整回退链仍拿不到 url，最终被前端呈现为「只有试听片段」。
 // 官方文档的默认值也是 999（无损），网页版即用高码率，故稳定可听。
-// 不取 740/999 的原因：无损单曲 30MB+，下载慢且挤占 1GB 缓存限额，
-// 320 是「完整音频 + 体积合理」的最佳平衡点。
+// 不取 740 的原因：它和无损（999）返回的是同一个 FLAC（实测同为 ~1600kbps），
+// 白白多一个无效档位。
+//
+// 音质档位（由渲染层设置下发，handleMusicRequest 按 query.quality 选择）：
+//   standard → 320：现状。gdstudio 只作回退，官方 eapi / 酷我的 128k 先行，
+//              请求档位保持 320（128 会被 Cloudflare 拦，见上）。
+//   high     → 320：与 standard 同请求档位，但 **lanes 顺序反转**——gdstudio
+//              排到最前，eapi/酷我的 128k 降为兜底。
+//   lossless → 999：上游返回 FLAC（实测 ~1600kbps、50~80MB/首）。
 const GDSTUDIO_BR = 320
+const GDSTUDIO_BR_LOSSLESS = 999
 
 // gdstudio 5xx 重试：次数与退避间隔。
 // 间隔取 300ms —— Cloudflare 的 503 多是瞬时限流窗口，短暂退避即可通过；
@@ -268,15 +276,15 @@ async function gdJson(path: string): Promise<Json | null> {
 /** gdstudio 的空结果（非 netease 平台、或上游未给出 url 时使用），避免各处重复字面量 */
 const EMPTY_GD = { url: '', br: 0, size: 0 }
 
-async function gdstudioUrl(id: string): Promise<{ url: string; br: number; size: number }> {
-  const j = await gdJson(`?types=url&id=${encodeURIComponent(id)}&source=netease&br=${GDSTUDIO_BR}`)
+async function gdstudioUrl(id: string, br = GDSTUDIO_BR): Promise<{ url: string; br: number; size: number }> {
+  const j = await gdJson(`?types=url&id=${encodeURIComponent(id)}&source=netease&br=${br}`)
   if (!j?.url) return EMPTY_GD
-  const br = Number(j.br)
+  const real = Number(j.br)
   const size = Number(j.size)
   return {
     url: String(j.url),
     // 字段缺失/异常时回落到请求档位，绝不留 0（0 会让体检走「码率未知」的宽松分支）
-    br: Number.isFinite(br) && br > 0 ? br : GDSTUDIO_BR,
+    br: Number.isFinite(real) && real > 0 ? real : br,
     size: Number.isFinite(size) && size > 0 ? size : 0,
   }
 }
@@ -991,7 +999,10 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
   // 取源结果短缓存：命中直接返回（跳过整条上游链路）。
   // cacheKey 必须纳入 duration：时长决定 isPreviewClip 的判定（完整曲/试听片段），
   // 仅按 server:id:name:artist 归键会让不同时长请求命中同一缓存而互相污染。
-  const cacheKey = `${server}:${id}:${name}:${artist}:${query.get('duration') || '0'}`
+  // 也必须纳入 quality：同一首歌在不同音质档下是**不同的音频文件**，
+  // 不分键会让「切到无损」永远命中之前缓存的 128k 直链，档位形同虚设。
+  const quality = query.get('quality') || 'standard'
+  const cacheKey = `${server}:${id}:${quality}:${name}:${artist}:${query.get('duration') || '0'}`
   if (type === 'url') {
     const cached = cacheGet(cacheKey)
     // 命中也要带上 via：音源体检/日志依赖它，缺了会让命中缓存的曲目丢失来源信息
@@ -1133,7 +1144,10 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
           ? kugouUrl(id)
           : Promise.resolve('')
     ).catch(() => '')
-    const gdPromise = server === 'netease' ? gdstudioUrl(id) : Promise.resolve(EMPTY_GD)
+    // gdstudio 请求档位由音质设置决定（见 GDSTUDIO_BR 注释）：
+    // standard/high 都是 320（128 会被 Cloudflare 拦），lossless 要 FLAC（999）
+    const gdBr = quality === 'lossless' ? GDSTUDIO_BR_LOSSLESS : GDSTUDIO_BR
+    const gdPromise = server === 'netease' ? gdstudioUrl(id, gdBr) : Promise.resolve(EMPTY_GD)
     const injahowPromise = server === 'netease' ? injahowUrl(id) : Promise.resolve('')
 
     // duration 缺失时补取（体检必需）：与候选直链**同时**发起，避免串行叠加
@@ -1193,6 +1207,15 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
       { promise: kuwoPromise, via: 'kuwo' },
     ]
 
+    // 音质档位重排：high / lossless 时把 gdstudio 提到**最前**。
+    // 它是链上唯一能给 320k/无损的通道；官方 eapi 与酷我的 128k 降为兜底——
+    // 「顺序语义」从先到先得变成音质优先，这正是音质档位存在的意义。
+    // gdstudio 失败（503/无源）时后面的 128k 候选照常兜底，不会比标准档更差。
+    if (quality !== 'standard' && server === 'netease') {
+      const idx = lanes.findIndex((l) => l.via === 'gdstudio')
+      if (idx > 0) lanes.unshift(...lanes.splice(idx, 1))
+    }
+
     // 第一轮：用已到手的候选体检。命中即返回——绝大多数正常曲目到此结束，
     // 完全不必再触发昂贵的「同名重搜」。
     let fast: { url: string; via: string } | null = null
@@ -1229,7 +1252,9 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
       for (let i = 0; i < altIds.length; i += ALT_URL_CONCURRENCY) {
         const batch = altIds.slice(i, i + ALT_URL_CONCURRENCY)
         // catch 兜底：任一候选异常不应拖垮整条回退链，只当它是空候选
-        const got = await Promise.all(batch.map((nid) => gdstudioUrl(nid).catch(() => EMPTY_GD)))
+        const got = await Promise.all(
+          batch.map((nid) => gdstudioUrl(nid, gdBr).catch(() => EMPTY_GD)),
+        )
         // 码率与字节数都带上游响应值（见 gdstudioUrl 说明），体检因此不必发 HEAD
         const alts: Candidate[] = got
           .filter((g) => g.url)
