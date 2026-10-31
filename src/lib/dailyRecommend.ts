@@ -20,8 +20,10 @@ import {
   hashString,
   heardArtists,
   mulberry32,
+  pickFamiliarArtists,
   pickSeeds,
   preferUnheard,
+  titleArtistKey,
   topNeighbourArtists,
   rankCandidates,
   SEED_SONGS,
@@ -174,6 +176,7 @@ function fromList(list: CachedList | undefined, from: Candidate['from']): Candid
 async function recall(
   profile: ReturnType<typeof buildTasteProfile>,
   history: PlayStatsEntry[],
+  rand: () => number,
 ): Promise<{
   pools: CandidatePools
   genres: GenreAffinity[]
@@ -204,8 +207,10 @@ async function recall(
 
   if (!profile.coldStart) {
     // ── 相似通道（主力）──
-    // 每个种子固定只回 5 首，所以要 4 个种子；种子按「不同歌手」挑，避免同源重合
-    seeds = pickSeeds(history, SEED_SONGS)
+    // 每个种子固定只回 5 首，所以取 5 个种子；种子按「不同歌手」挑，避免同源重合。
+    // 种子用 recallRand 从加权 top 池里**抽样**而不是确定性 top-N：上游对同一首歌
+    // 永远返回同样 5 首，种子不变则相似候选池恒定，「换一批」就只是换顺序。
+    seeds = pickSeeds(history, SEED_SONGS, rand)
     const settled = await Promise.allSettled(seeds.map((sd) => fetchSimilarSongs(sd.id)))
     const similarSongs: Song[] = []
     for (const r of settled) {
@@ -247,7 +252,8 @@ async function recall(
     }
 
     // ── 熟悉通道（保底 2 首，每人最多 1 首由位置计划天然限制）──
-    const familiarSeeds = profile.artists.slice(0, ARTIST_SEEDS)
+    // 与种子同理：从画像 top 池里按 recallRand 抽样，不同批换不同的熟悉歌手
+    const familiarSeeds = pickFamiliarArtists(profile.artists, ARTIST_SEEDS, rand)
     const famSettled = await Promise.allSettled(familiarSeeds.map((a) => searchSongs(a.name)))
     const famSongs: Song[] = []
     famSettled.forEach((r, i) => {
@@ -308,15 +314,31 @@ export async function getDailyRecommend(
   }
 
   const rand = mulberry32(hashString(`${day}#${salt}#guaq-daily`))
+  // 召回抽样用独立种子：与重排互不干扰——调重排逻辑不会改变种子/歌手的选择，
+  // 反之亦然。两把钥匙都从 day#salt 派生，同 salt 仍完全可复现。
+  const recallRand = mulberry32(hashString(`${day}#${salt}#guaq-recall`))
   const win = statsWindow(7)
   const profile = buildTasteProfile(win, favorites)
   const excluded = buildExclusion(win.recent)
+  // 换一批：把上一批出过的歌也排除。只排「紧邻上一批」——缓存会被本批覆盖，
+  // 更早的批次已不可查；相邻两批不重复已足以让用户感知「换了」。
+  // 若把历史批次全部累计排除，相似通道（每批只有 ~25 首）几个来回就会被排空，
+  // 到时候 10 个相似位只能靠曲风/榜单填，「相似曲风」就名存实亡了。
+  if (force) {
+    const prev = readCache()
+    if (prev && prev.day === day) {
+      for (const s of prev.songs) {
+        excluded.add(`${s.source ?? 'netease'}:${s.id}`)
+        excluded.add(titleArtistKey(s.name, s.artists))
+      }
+    }
+  }
   // 入口日志：出问题时能一眼看出「卡在召回」还是「压根没进来」
   console.debug(
     `[dbg] 日推开始生成 ${day}#${salt}：历史 ${win.total.length} 首 / 近 7 天 ${win.recent.length} 首，歌手画像 ${profile.artists.length} 位${profile.coldStart ? '（冷启动）' : ''}`,
   )
 
-  const { pools, genres, seeds, recall: recallStat } = await recall(profile, win.total)
+  const { pools, genres, seeds, recall: recallStat } = await recall(profile, win.total, recallRand)
   recallStat.excluded = excluded.size
 
   const ranked = rankCandidates(pools, excluded, {

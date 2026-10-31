@@ -57,7 +57,8 @@
 ├─ package.json             name=liquid-glass-player, type=module, main=dist-electron/main.js
 ├─ index.html               渲染层 HTML 入口（base 由 vite 设为相对路径，勿改）
 ├─ docs/                    设计/方案/记录（DESIGN.md、PLAN.md、修复方案.md、实施记录.md 等）
-├─ tools/                   诊断工具分发包（GUAQ播放诊断工具.zip）与 诊断播放.bat（双击启动器）
+├─ tools/                   用户数据备份/恢复（备份恢复用户数据.bat）+ 诊断工具分发包（GUAQ播放诊断工具.zip）与 诊断播放.bat（双击启动器）
+├─ .userdata-backup/        用户数据快照（听歌历史/收藏/歌单的 LevelDB），已 gitignore，个人数据绝不入库
 └─ logs/                    dist-out.log 等构建日志
 ```
 
@@ -99,9 +100,26 @@
    **单歌手全局限 2 首且统计曲目里所有歌手（含 feat）**——只算第一歌手会出现
    「合作曲里同一个人占三行」，用户视角仍是重复。榜单曲目走 `toplistCache` 两级 TTL
    （曲风榜 7 天、探索榜 1 天），生成结果按「当天日期 + salt」落缓存——**同一天不得重复召回**。
+   「换一批」必须在**召回层换血**，不是只洗牌：种子从加权 top10 抽 5、熟悉歌手从 top6 抽 2
+   （`weightedSample`，由独立的 `recallRand = day#salt#guaq-recall` 驱动），且生成新批前把
+   上一批 20 首并入排除集（只排紧邻上一批，累计排除会把相似通道排空）。只改重排的话
+   相似候选池恒为 ~15 首，用户看到的就是「换一批大多数相同」。
    并发去重必须**复用同一 Promise 并让两次调用一起 await**（`useDailyRecommend` 的 `inflight`）
    ——`src/main.tsx` 是 StrictMode，effect 双执行，「看到在飞就 return」会让第二次空转、
    第一次结果被序号守卫丢弃，表现为永远停在「正在生成」。
+
+7. **`guaq.stats` 是用户资产：只许「剥冗余」，不许删记录**。
+   用户明确要求过「不可以删用户听歌历史」——`playStats.ts` 里**不存在任何按日期或条数
+   淘汰的逻辑**，加之前先确认这是不是用户要的。
+   体积治理只走一条路：`days` 里每条不再重复存 name/artist/cover/duration（身份在 `total`
+   里已有一份全集），展示时由 `hydrateDay()` 补齐。`compactDays()` 只剥字段，
+   且 **`total` 里查不到的记录原样保留**（宁可多占几十字节也不冒丢身份的风险），
+   `total` / `hours` 一字不动。
+   三条最容易踩的回归（`npm run stats:verify` 全部覆盖）：
+   ① 任何地方用 `e.key` 判断天记录是否有效都会让历史日期被判成「没听过」→ 连续天数静默归零
+   （天记录的曲目主键是**对象键**，不是字段）；
+   ② 展示层忘了 `hydrateDay` → 统计页今日榜首、日推的「最近听过」变空白行；
+   ③ `setCovers` 又往每天灌一份 cover → 精简白做（24 条 × 180 天 ≈ 4300 份重复 URL）。
 
 ---
 
@@ -132,8 +150,8 @@
 | 每日推荐 · 自检 | `scripts/daily-verify.mjs` → `npm run daily:verify` |
 | 频谱频段映射 | `src/lib/audio/spectrumBands.ts`（对数 40Hz~16kHz + 粉噪补偿 + 静音门控，纯函数） |
 | 频谱映射自检 | `scripts/spectrum-verify.mjs` → `npm run spectrum:verify` |
-| 频谱频段映射 | `src/lib/audio/spectrumBands.ts`（对数 40Hz~16kHz + 粉噪补偿 + 静音门控，纯函数） |
-| 频谱映射自检 | `scripts/spectrum-verify.mjs` → `npm run spectrum:verify` |
+| 听歌统计存档 | `src/lib/playStats.ts`（`days` 只存 plays+seconds，曲目身份由 `total` 经 `hydrateDay()` 补齐） |
+| 统计存档自检 | `scripts/stats-verify.mjs` → `npm run stats:verify` |
 
 ---
 
@@ -183,9 +201,10 @@ npm run fx:verify
 # 会不会跟音乐变化 / 静音时会不会被补偿抬起来」。改动 spectrumBands 或 readSpectrumBars 后必跑。
 npm run spectrum:verify
 
-# 频谱频段映射自检（约 1 秒，零网络、零音频设备）：用合成频谱量化「高频柱子有没有内容 /
-# 会不会跟音乐变化 / 静音时会不会被补偿抬起来」。改动 spectrumBands 或 readSpectrumBars 后必跑。
-npm run spectrum:verify
+# 听歌统计存档自检（约 1 秒，零网络、零 DOM）：用合成旧格式存档验证精简逻辑——
+# 「不删任何记录 / total 与 hours 一字不动 / 精简后展示仍能补齐曲名封面 /
+# 连续天数不归零 / 重复调用不重复写盘」。改动 playStats 的结构或 compactDays 后必跑。
+npm run stats:verify
 
 # 每日推荐纯函数自检（约 2 秒，零网络）：用合成数据量化「完播判定 / 曲风占比 /
 # 同歌手打散 / 探索位落点 / 同日可复现」。改动 recommend.ts 后必跑——
@@ -291,6 +310,27 @@ npm run daily:verify
 - `tools/诊断播放.bat` 是双击启动器，已指向 `..\scripts\diagnose-playback.mjs`；`tools/GUAQ播放诊断工具.zip`
   是历史分发包（含独立 bat 副本），仅作归档，**不参与开发**，不要依赖它里面的逻辑。
 - 修改诊断逻辑只改 `scripts/diagnose-standalone.mjs`（开发与 zip 共用同一份源码，避免漂移）。
+
+### 6.7.1 用户数据备份 / 恢复（`tools/备份恢复用户数据.bat`）
+- 改代码前先跑它选「1」备份，改完选「2」导入。备份落在 `.userdata-backup/<YYYYMMDD-HHMMSS>/`，
+  已在 `.gitignore`（个人数据绝不入库）。
+- **两级数据源必须都覆盖**：打包版 `%APPDATA%\GUAQ`，开发版 `<项目>\.electron-data`。
+  注意开发版的 localStorage 不在 `.electron-data\Local Storage`，而在 **`.electron-data\session\Local Storage`**
+  ——`main.ts` 把 `sessionData` 单独指到了 `.electron-data/session`。脚本按整目录镜像 + 同层级写回，不区分。
+- **只备份不可重生成的**：`/XD` 排除 `audio-cache`、`Cache`、`Code Cache`、`GPUCache`、`Dawn*`、
+  `ShaderCache`、`blob_storage`、`logs`。打包版实测 571MB 里 523MB 是 `Cache`，不排除会让备份失去可用性。
+- **恢复不删任何东西**：把将被覆盖的 `Local Storage` / `Session Storage` / `Preferences` /
+  `Local State` / `Network` 改名成 `*.before-restore-<时间戳>` 后再覆盖；`robocopy /E` 只覆盖不删除。
+  这样做而不是 `/MIR`，是为了让 leveldb 目录保持「干净还原」同时留退路。
+- 脚本里有三条必须守住的实现约束（都踩过）：
+  1. **文件存 GBK + `chcp 936`**。UTF-8 + `chcp 65001` 时 cmd 会在 `rem`/`echo` 行上按字节切断中文，
+     表现为中文注释后半截被当命令执行（`'开备份目录' is not recognized`）。
+  2. **`find.exe` / `tasklist.exe` 写 `%SystemRoot%\System32\` 绝对路径**。裸 `find` 会被 Git Bash 的
+     POSIX find 劫持，进程检测静默失效 → 应用开着也照备份/照恢复。
+  3. **`echo` 里的 `<` `>` 必须转义成 `^<` `^>`**，否则被当成重定向（`echo <名称>…` 直接报错中断恢复）。
+  4. 备份列表**不要用 `for /f in ('dir …')`**（子 cmd 会抢 stdin，把用户的编号输入吃掉），
+     改为 `dir > 临时文件` + `for /f "usebackq"`；排序用 `/o-d`（按时间）而非 `/o-n`（按名称，
+     中文命名的旧备份会挤到最新位置）。
 
 ### 6.8 单实例 / 多窗口竞态
 - `electron/main.ts` 在 `whenReady` 前判定单实例锁，且排在 `setPath('userData')` 之后（锁依赖 userData 目录）。

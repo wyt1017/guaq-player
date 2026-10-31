@@ -37,10 +37,19 @@ export type CandidateSource = keyof typeof DAILY_QUOTA
 export const MAX_PER_ARTIST = 2
 /** 同歌手最小间隔（中间至少隔几首） */
 export const MIN_ARTIST_GAP = 2
-/** 相似通道的种子曲数量：上游每个种子固定只给 5 首，取 4 个才够铺 10 个相似位 */
-export const SEED_SONGS = 4
-/** 熟悉通道取前 N 名歌手（每名 1 次搜索请求，且每人最多出 1 首） */
+/**
+ * 相似通道的种子曲数量：上游每个种子固定只给 5 首，取 5 个才够铺 10 个相似位。
+ *
+ * 注意「取」的方式不是确定性 top-N：见 `pickSeeds`——种子还要参与「换一批」轮换，
+ * 否则每批的相似候选池恒定不变，洗牌只能换顺序。
+ */
+export const SEED_SONGS = 5
+/** 种子候选池：真正下发请求前，从加权 top 这么多首里按 salt 抽 SEED_SONGS 个 */
+export const SEED_POOL = 10
+/** 熟悉通道取 N 名歌手（每名 1 次搜索请求，且每人最多出 1 首） */
 export const ARTIST_SEEDS = 2
+/** 熟悉歌手候选池：从画像 top 这么多位里按 salt 抽 ARTIST_SEEDS 位 */
+export const FAMILIAR_POOL = 6
 /** 曲风通道最多取前 N 个高亲和度曲风榜 */
 export const GENRE_SEEDS = 2
 /** 完播判定阈值：本次收听段累计秒数 ≥ 时长 × 该比例即算「听完过」 */
@@ -294,14 +303,57 @@ export interface SeedSong {
 }
 
 /**
+ * 按权重无放回抽样：权重越大的元素越可能被抽中，但每个都有机会。
+ *
+ * 「换一批」的核心机制。如果种子/歌手取确定性 top-N，无论 salt 怎么变，
+ * 候选永远是同样几个——上游相似接口对同一首歌固定返回同样 5 首，
+ * 10 个相似位的候选池就恒定不变，重排的洗牌只能换顺序、换不了曲目。
+ *
+ * 权重开平方：压低头部的支配力，让高分项「大概率入选」而不是「必然入选」。
+ * 权重 ≤0 的项不参与（它们本来就不该被召回）。
+ */
+export function weightedSample<T>(
+  items: readonly T[],
+  weightOf: (item: T) => number,
+  n: number,
+  rand: () => number,
+): T[] {
+  const pool = items
+    .map((item) => ({ item, w: Math.sqrt(Math.max(0, weightOf(item))) }))
+    .filter((x) => x.w > 0)
+  const out: T[] = []
+  while (out.length < n && pool.length > 0) {
+    const total = pool.reduce((s, x) => s + x.w, 0)
+    let r = rand() * total
+    let idx = pool.length - 1
+    for (let i = 0; i < pool.length; i++) {
+      r -= pool[i].w
+      if (r <= 0) {
+        idx = i
+        break
+      }
+    }
+    out.push(pool[idx].item)
+    pool.splice(idx, 1)
+  }
+  return out
+}
+
+/**
  * 选出用于「相似召回」的种子曲。
  *
- * 两条规则：
+ * 三条规则：
  *   1. **只取网易云曲目**——相似接口按网易云 songId 查，QQ/酷狗 id 传过去只会拿到空；
- *   2. **同一歌手只取一首**（取权重最高的）——四个种子若都来自同一位歌手，相似结果
- *      会高度重合，等于把「只推一个歌手」换了个形式继续。
+ *   2. **同一歌手只取一首**（取权重最高的）——多个种子若来自同一位歌手，相似结果
+ *      会高度重合，等于把「只推一个歌手」换了个形式继续；
+ *   3. **带 rand 时从加权 top `SEED_POOL` 里抽样**而不是确定性 top n——这是
+ *      「换一批能换到不同歌」的前提；无 rand（首屏/自检）保持旧的确定性 top n。
  */
-export function pickSeeds(entries: PlayStatsEntry[], n = SEED_SONGS): SeedSong[] {
+export function pickSeeds(
+  entries: PlayStatsEntry[],
+  n = SEED_SONGS,
+  rand?: () => number,
+): SeedSong[] {
   const best = new Map<string, { entry: PlayStatsEntry; weight: number }>()
   for (const e of entries) {
     if (!e.key?.startsWith('netease:')) continue
@@ -313,15 +365,31 @@ export function pickSeeds(entries: PlayStatsEntry[], n = SEED_SONGS): SeedSong[]
     const cur = best.get(artist)
     if (!cur || w > cur.weight) best.set(artist, { entry: e, weight: w })
   }
-  return [...best.values()]
-    .sort((a, b) => b.weight - a.weight)
-    .slice(0, n)
-    .map(({ entry, weight }) => ({
-      id: entry.key.slice('netease:'.length),
-      name: entry.name,
-      artist: entry.artist,
-      weight,
-    }))
+  const ranked = [...best.values()].sort((a, b) => b.weight - a.weight)
+  const chosen = rand
+    ? weightedSample(ranked.slice(0, SEED_POOL), (c) => c.weight, n, rand)
+    : ranked.slice(0, n)
+  return chosen.map(({ entry, weight }) => ({
+    id: entry.key.slice('netease:'.length),
+    name: entry.name,
+    artist: entry.artist,
+    weight,
+  }))
+}
+
+/**
+ * 熟悉通道的歌手选择：从画像 top `FAMILIAR_POOL` 里加权抽 n 位。
+ *
+ * 与 `pickSeeds` 同理——确定性 top-N 会让每批的熟悉歌手恒定不变。
+ * 无 rand（首屏/自检）保持旧的确定性 top n。
+ */
+export function pickFamiliarArtists(
+  artists: WeightedArtist[],
+  n = ARTIST_SEEDS,
+  rand?: () => number,
+): WeightedArtist[] {
+  if (!rand) return artists.slice(0, n)
+  return weightedSample(artists.slice(0, FAMILIAR_POOL), (a) => a.weight, n, rand)
 }
 
 /**

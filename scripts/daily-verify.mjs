@@ -341,6 +341,97 @@ check('优先没听过的歌手：新歌手整体前置', () => {
   assert.equal(R.primaryArtist(ordered[0].song.artists), '新C')
 })
 
+console.log('\n[10] 换一批的抽样（不同 salt 要能换到不同候选）')
+check('weightedSample：同种子完全可复现', () => {
+  const items = [1, 2, 3, 4, 5, 6, 7, 8]
+  const w = (x) => x
+  const a = R.weightedSample(items, w, 4, R.mulberry32(42))
+  const b = R.weightedSample(items, w, 4, R.mulberry32(42))
+  assert.deepEqual(a, b)
+})
+check('weightedSample：无重复、数量正确', () => {
+  const got = R.weightedSample([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], (x) => x, 5, R.mulberry32(7))
+  assert.equal(got.length, 5)
+  assert.equal(new Set(got).size, 5)
+})
+check('weightedSample：n 超过池子时返回全部（不硬凑）', () => {
+  const got = R.weightedSample([1, 2, 3], (x) => x, 8, R.mulberry32(1))
+  assert.equal(got.length, 3)
+})
+check('weightedSample：权重 0 的项不被抽到', () => {
+  const got = R.weightedSample([1, 2, 3, 4], (x) => (x === 3 ? 0 : x), 3, R.mulberry32(99))
+  assert.ok(!got.includes(3))
+})
+check('weightedSample：低权重项也有机会（不是变相 top-N）', () => {
+  // 10 高权重 + 2 低权重，抽 1000 次，低权重至少出现过几次
+  const items = Array.from({ length: 12 }, (_, i) => i + 1)
+  const seen = new Set()
+  for (let k = 0; k < 1000; k++) {
+    for (const x of R.weightedSample(items, (v) => (v <= 10 ? 9 : 1), 4, R.mulberry32(k))) {
+      seen.add(x)
+    }
+  }
+  assert.ok(seen.has(11) && seen.has(12), `低权重项从未被抽到：${[...seen]}`)
+})
+
+// 一份「有梯度」的历史：12 位歌手各一首，权重递减
+const poolHist = Array.from({ length: 12 }, (_, i) => ({
+  key: `netease:${100 + i}`,
+  name: `歌${i}`,
+  artist: `手${i}`,
+  plays: 12 - i,
+  seconds: (240 - i * 8) * (12 - i),
+  duration: 240 - i * 8,
+}))
+check('pickSeeds 带 rand：不同 salt 产出不同种子组合', () => {
+  const combos = new Set()
+  for (let s = 0; s < 40; s++) {
+    const seeds = R.pickSeeds(poolHist, 5, R.mulberry32(R.hashString(`day#${s}#guaq-recall`)))
+    combos.add(seeds.map((x) => x.id).join(','))
+  }
+  // 40 次换批若全是同一组合，「换一批」就是假的
+  assert.ok(combos.size >= 10, `40 次换批只有 ${combos.size} 种组合`)
+})
+check('pickSeeds 带 rand：仍然只取网易云 id 且不重复', () => {
+  for (let s = 0; s < 20; s++) {
+    const seeds = R.pickSeeds(poolHist, 5, R.mulberry32(s))
+    assert.ok(seeds.every((x) => /^\d+$/.test(x.id)))
+    assert.equal(new Set(seeds.map((x) => x.id)).size, seeds.length)
+  }
+})
+check('pickSeeds 无 rand：保持确定性 top-N（向后兼容）', () => {
+  const a = R.pickSeeds(poolHist, 5)
+  const b = R.pickSeeds(poolHist, 5)
+  assert.deepEqual(a, b)
+  assert.deepEqual(
+    a.map((x) => x.id),
+    ['100', '101', '102', '103', '104'],
+  )
+})
+check('pickFamiliarArtists 带 rand：6 位池里能换出不同歌手', () => {
+  const artists = Array.from({ length: 6 }, (_, i) => ({ name: `P${i}`, weight: 6 - i }))
+  const combos = new Set()
+  for (let s = 0; s < 30; s++) {
+    combos.add(
+      R.pickFamiliarArtists(artists, 2, R.mulberry32(s))
+        .map((x) => x.name)
+        .join(','),
+    )
+  }
+  assert.ok(combos.size >= 5, `30 次只有 ${combos.size} 种组合`)
+})
+check('pickFamiliarArtists 无 rand：确定性 top-N', () => {
+  const artists = [
+    { name: 'A', weight: 5 },
+    { name: 'B', weight: 3 },
+    { name: 'C', weight: 1 },
+  ]
+  assert.deepEqual(
+    R.pickFamiliarArtists(artists, 2).map((x) => x.name),
+    ['A', 'B'],
+  )
+})
+
 await rm(dir, { recursive: true, force: true })
 
 if (process.exitCode === 1) {
