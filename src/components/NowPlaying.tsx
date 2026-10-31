@@ -203,8 +203,6 @@ export default function NowPlaying({
                 onLyricTheme={onLyricTheme}
                 onBgMode={onBgMode}
               />
-              {/* 音效引擎：EQ/重低音/混响/空间音频（音频图未接入时按钮自动禁用） */}
-              <FxMenu />
               {/* 粒子空间：从标签行移到这里，与控制条其它圆形按钮同一组。
                   放在组尾而非最前——它切换的是整页形态，不是当前曲目的操作，
                   混进「收藏」旁边容易被误当成点赞一类的快捷动作。 */}
@@ -255,6 +253,11 @@ export default function NowPlaying({
             </div>
 
             <div className="np-side end">
+              {/* 声音设置（音质档位 + EQ/重低音/混响/空间音频）：
+                  从左侧组移到「播放顺序」旁——音质是播放输出属性，与循环模式同侧；
+                  左侧组保留「针对这首歌」的操作（收藏 / 外观 / 粒子空间）。
+                  音频图未接入时按钮仍可点开，面板里会说明原因。 */}
+              <FxMenu />
               <button
                 type="button"
                 className="icon-btn"
