@@ -2,7 +2,7 @@
   "name": "liquid-glass-player",
   "productName": "GUAQ",
   "private": true,
-  "version": "1.6.6",
+  "version": "1.8.0",
   "type": "module",
   "main": "dist-electron/main.js",
   "scripts": {
