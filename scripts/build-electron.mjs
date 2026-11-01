@@ -9,7 +9,7 @@
 //   dist-electron/main.js     主进程入口（package.json 的 main 指向这里）
 //   dist-electron/preload.cjs  preload，必须是 .cjs 以确保按 CommonJS 加载
 import { build } from 'esbuild'
-import { cpSync, mkdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -18,10 +18,25 @@ const outDir = join(root, 'dist-electron')
 
 mkdirSync(outDir, { recursive: true })
 
-// 把 electron/assets 下的静态资源（窗口/托盘图标等）拷贝到产物目录，
+// 把 electron/assets 下的静态资源（窗口/托盘图标 + 背景预设视频）拷贝到产物目录，
 // 让 ICON 路径在 dev（__dirname=dist-electron）与打包（files 含 dist-electron）下都可用。
-const assetsDir = join(root, 'electron/assets')
-cpSync(assetsDir, join(outDir, 'assets'), { recursive: true, force: true })
+//
+// 为什么手写递归而不用 fs.cpSync：
+// 本机（Windows + 安全软件）上，`cpSync(src, dest, { recursive: true })` 处理
+// electron/assets 里约 185MB 的 bg-presets 时，node 进程会被**静默终止**
+// （退出码 0xC0000409，无任何 stderr），导致 `npm run dist` 卡在「主进程构建」这一步；
+// 同样的文件改成逐个 copyFileSync 则完全正常。故这里显式遍历，逐文件拷贝。
+function copyDir(srcDir, destDir) {
+  mkdirSync(destDir, { recursive: true })
+  for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
+    const from = join(srcDir, entry.name)
+    const to = join(destDir, entry.name)
+    if (entry.isDirectory()) copyDir(from, to)
+    else copyFileSync(from, to)
+  }
+}
+
+copyDir(join(root, 'electron/assets'), join(outDir, 'assets'))
 
 const common = {
   bundle: true,

@@ -5,8 +5,10 @@
 import { app, BrowserWindow, nativeImage } from 'electron'
 import { join } from 'node:path'
 import { registerMediaProtocol } from './mediaProtocol'
+import { registerBackgroundIpc } from './background'
 import { registerAudioResolveIpc } from './audioResolve'
 import { registerMusicHostIpc } from './musicHost'
+import { registerCloudIpc } from './cloudHost'
 import { cleanupPartFiles, enforceCacheLimit } from './audioCache'
 import {
   APP_ICON,
@@ -53,7 +55,9 @@ app.whenReady().then(() => {
   void enforceCacheLimit()
   registerMediaProtocol()
   registerAudioResolveIpc()
+  registerBackgroundIpc()
   registerMusicHostIpc()
+  registerCloudIpc()
   registerWindowControlIpc()
   // 主窗关闭时把桌面歌词浮窗一并关掉；否则只剩浮窗这一个独立置顶窗口存在，
   // window-all-closed 不会触发，音乐随主窗渲染层销毁而停、歌词却还浮在桌面上。

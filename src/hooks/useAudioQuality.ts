@@ -10,6 +10,7 @@
 // 毫无交集（一个进 transport 请求参数，一个进 AudioContext 节点），硬塞一起只会
 // 让 commit 相互触发无意义的重渲染。
 import { useSyncExternalStore } from 'react'
+import { scopedKey } from '../lib/accountScope'
 
 export type AudioQuality = 'standard' | 'high' | 'lossless'
 
@@ -28,7 +29,7 @@ export const AUDIO_QUALITY_META: {
 
 function load(): AudioQuality {
   try {
-    const raw = localStorage.getItem(KEY)
+    const raw = localStorage.getItem(scopedKey(KEY))
     return VALID.includes(raw as AudioQuality) ? (raw as AudioQuality) : 'high'
   } catch {
     return 'high'
@@ -53,7 +54,7 @@ export function setAudioQuality(q: AudioQuality): void {
   if (!VALID.includes(q) || q === quality) return
   quality = q
   try {
-    localStorage.setItem(KEY, q)
+    localStorage.setItem(scopedKey(KEY), q)
   } catch {
     /* 隐私模式等仅保留内存态 */
   }

@@ -44,8 +44,16 @@ interface Props {
   lyricTheme: LyricTheme
   /** 当前背景模式，仅用于设置面板回显 */
   bgMode: BgMode
+  /** custom 模式的背景图文件名（设置面板回显/操作用） */
+  customBg: string
+  /** 玻璃透明度乘数（0.2~2） */
+  bgGlass: number
   onLyricTheme: (v: LyricTheme) => void
   onBgMode: (v: BgMode) => void
+  /** 设置/清空自定义背景图文件名 */
+  onCustomBg: (file: string) => void
+  /** 调玻璃透明度 */
+  onBgGlass: (v: number) => void
   /** 进入粒子空间（沉浸式点云视图） */
   onOpenParticle: () => void
 }
@@ -54,8 +62,12 @@ interface Props {
 export default function NowPlaying({
   lyricTheme,
   bgMode,
+  customBg,
+  bgGlass,
   onLyricTheme,
   onBgMode,
+  onCustomBg,
+  onBgGlass,
   onOpenParticle,
 }: Props) {
   const {
@@ -200,8 +212,12 @@ export default function NowPlaying({
               <AppearanceMenu
                 lyricTheme={lyricTheme}
                 bgMode={bgMode}
+                customBg={customBg}
+                bgGlass={bgGlass}
                 onLyricTheme={onLyricTheme}
                 onBgMode={onBgMode}
+                onCustomBg={onCustomBg}
+                onBgGlass={onBgGlass}
               />
               {/* 粒子空间：从标签行移到这里，与控制条其它圆形按钮同一组。
                   放在组尾而非最前——它切换的是整页形态，不是当前曲目的操作，

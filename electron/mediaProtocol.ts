@@ -9,10 +9,12 @@ import { net, protocol } from 'electron'
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { isIP } from 'node:net'
-import { extname, resolve as resolvePath, sep } from 'node:path'
+import { extname, join, resolve as resolvePath, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web'
+import { readFile } from 'node:fs/promises'
 import { getAudioCacheDir } from './audioCache'
+import { bgFilenameAllowed, bgTypeInfo, getBackgroundsDir } from './background'
 import { dlog } from './log'
 import { assertPublicTarget } from '../server/music'
 
@@ -29,6 +31,11 @@ protocol.registerSchemesAsPrivileged([
       secure: true,
       supportFetchAPI: true,
       stream: true,
+      // 允许该协议参与 CORS 检查：渲染层要把背景素材画进 canvas 采样亮度
+      // （见 src/lib/bgLuma.ts）。没有它，跨源 canvas 会被污染、getImageData
+      // 直接抛 SecurityError。只有明确带 ACAO 头的响应（见 bg 分支）才会被放行，
+      // 音频/封面代理仍保持原有行为。
+      corsEnabled: true,
       bypassCSP: false,
     },
   },
@@ -83,7 +90,10 @@ export function isPrivateHost(hostname: string): boolean {
   // FQDN 绝对形式原样保留（尾点表示「根域」），若不清掉，下面的 `ip === 'localhost'`
   // 与 `endsWith('.localhost')` 前缀匹配都会被 `localhost.` 反向绕过，导致本机/内网
   // 地址被当成公网放行（SSRF）。末尾点对 DNS 解析无实质影响，剥掉不影响可达性。
-  const ip = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  const ip = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '')
   const mapped = mappedV4(ip)
   if (mapped) return isPrivateHost(mapped)
   if (ip === 'localhost' || ip.endsWith('.localhost') || ip === '::1' || ip === '0.0.0.0')
@@ -390,6 +400,66 @@ export function registerMediaProtocol(): void {
         return new Response(toWebStream(stream), {
           status: 200,
           headers: { ...headers, 'content-length': String(size) },
+        })
+      }
+
+      // 自定义背景素材：userData/backgrounds 里的白名单图片/视频。
+      // 图片整读返回；视频与 local 音频同理走流式 + Range（<video> 依赖
+      // Range 才能高效起播，几十 MB 也不能整读进主进程内存）。
+      if (hostname === 'bg') {
+        const file = searchParams.get('file') ?? ''
+        // 文件名校验复用 bg:import 侧的同一份规则（background.ts 导出），
+        // 防目录穿越；目录本身每次现取（dev setPath 时机问题，同 local 分支）
+        const info = bgTypeInfo(file)
+        if (!bgFilenameAllowed(file) || !info) {
+          dlog('[stream] bg 拒绝(非法文件名) file=%s', file.slice(0, 80))
+          return new Response('', { status: 403 })
+        }
+        const path = join(getBackgroundsDir(), file)
+        // stat 抛错（ENOENT 等）就地转 404，不能落进外层 catch 被吞成 502
+        let st
+        try {
+          st = await stat(path)
+        } catch {
+          dlog('[stream] bg 文件不存在 file=%s', file.slice(0, 80))
+          return new Response('', { status: 404 })
+        }
+        if (!st.isFile()) return new Response('', { status: 404 })
+        const headers: Record<string, string> = {
+          'content-type': info.mime,
+          // 亮度采样需要在渲染层把素材画进 canvas 读像素（bgLuma.ts）。
+          // 跨源 canvas 必须由响应头放行，否则 getImageData 抛 SecurityError；
+          // 不带凭证的 * 足够，且只暴露用户自己导入/内置的背景文件。
+          'access-control-allow-origin': '*',
+        }
+
+        if (info.type === 'video') {
+          const size = st.size
+          const range = parseRange(req.headers.get('Range'), size)
+          headers['accept-ranges'] = 'bytes'
+          if (range) {
+            const stream = createReadStream(path, { start: range.start, end: range.end })
+            return new Response(toWebStream(stream), {
+              status: 206,
+              headers: {
+                ...headers,
+                'content-length': String(range.end - range.start + 1),
+                'content-range': `bytes ${range.start}-${range.end}/${size}`,
+              },
+            })
+          }
+          const stream = createReadStream(path)
+          return new Response(toWebStream(stream), {
+            status: 200,
+            headers: { ...headers, 'content-length': String(size) },
+          })
+        }
+
+        // 图片：几 MB 量级整读即可
+        const body = await readFile(path)
+        return new Response(body, {
+          status: 200,
+          headers: { ...headers, 'cache-control': 'no-cache' },
         })
       }
 

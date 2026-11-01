@@ -4,6 +4,7 @@ import { formatTime, keyOf, sameSong, usePlayer } from '../hooks/usePlayer'
 import type { Song } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
 import PlaylistMenu from './PlaylistMenu'
+import { useConfirm } from '../hooks/useConfirm'
 
 /** 「我的收藏」的虚拟 id：收藏列表(favorites)即默认歌单 */
 const FAV_ID = '__fav'
@@ -43,6 +44,7 @@ export default function LikesPage() {
   const [ctxMenu, setCtxMenu] = useState<CtxMenu | null>(null)
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
   const ctxRef = useRef<HTMLDivElement>(null)
+  const { confirm, dialog } = useConfirm()
 
   // 右键菜单：点外部或按 Esc 关闭（菜单自身区域内的 mousedown 不关，保证点击可达）
   useEffect(() => {
@@ -79,10 +81,16 @@ export default function LikesPage() {
     setRenaming(null)
   }
 
-  const deletePl = (pid: string) => {
+  const deletePl = async (pid: string) => {
     const p = playlists.find((pl) => pl.id === pid)
     if (!p) return
-    if (!window.confirm(`删除歌单「${p.name}」？歌曲不会从收藏或其他歌单消失`)) return
+    const sure = await confirm({
+      title: `删除歌单「${p.name}」？`,
+      lines: ['歌单里的歌曲不会从「我的收藏」或其他歌单消失。', '删除后无法恢复。'],
+      confirmText: '删除',
+      danger: true,
+    })
+    if (!sure) return
     deletePlaylist(pid)
     if (activeId === pid) setActiveId(FAV_ID)
   }
@@ -309,7 +317,7 @@ export default function LikesPage() {
             role="menuitem"
             className="pl-pop-item"
             onClick={() => {
-              deletePl(ctxMenu.pid)
+              void deletePl(ctxMenu.pid)
               setCtxMenu(null)
             }}
           >
@@ -318,6 +326,8 @@ export default function LikesPage() {
           </button>
         </div>
       )}
+
+      {dialog}
     </aside>
   )
 }

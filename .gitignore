@@ -11,6 +11,8 @@ build/
 logs/
 .dbg/
 *.local
+# 根目录散落的运行日志（debug.log 等），非构建产物，不入库
+*.log
 .DS_Store
 tsconfig.tsbuildinfo
 

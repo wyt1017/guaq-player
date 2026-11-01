@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react'
+import { scopedKey } from '../lib/accountScope'
 
 /**
  * 粒子空间偏好：画质档位 + 三个强度倍率 + 歌词开关。
@@ -48,7 +49,7 @@ function clampNum(v: unknown, lo: number, hi: number, fallback: number): number 
 function load(): ParticlePrefs {
   const d = defaults()
   try {
-    const raw = localStorage.getItem(PREFS_KEY)
+    const raw = localStorage.getItem(scopedKey(PREFS_KEY))
     if (!raw) return d
     // 旧版可能残留 tilt 字段，这里忽略即可（悬停跟随已移除）
     const o = JSON.parse(raw) as Partial<ParticlePrefs>
@@ -68,7 +69,7 @@ function load(): ParticlePrefs {
 
 function persist(p: ParticlePrefs): void {
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(p))
+    localStorage.setItem(scopedKey(PREFS_KEY), JSON.stringify(p))
   } catch {
     /* 隐私模式等场景：仅保留内存态 */
   }

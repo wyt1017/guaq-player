@@ -57,6 +57,22 @@
   --glass-stroke: rgba(255, 255, 255, 0.11);
   --glass-stroke-hi: rgba(255, 255, 255, 0.2);
   --glass-blur: 28px;
+  /* 轻玻璃 / 悬浮玻璃的填充色单独变量化：默认值与原先写死的白色半透明一致，
+     自定义背景时整套换成深色（见「自定义背景 · 可读性保护」）——
+     白 2.8% 的填充压在亮图上等于没有底板，文字会「浮」进去。 */
+  --glass-soft-fill: rgba(255, 255, 255, 0.028);
+  --glass-float-fill: rgba(16, 16, 28, 0.56);
+  /* 裸文字的「接触阴影」：默认完全透明（深色基底上不产生任何视觉变化），
+     只有自定义背景才写成真实阴影。写成变量是为了让每处文字只写一次
+     text-shadow，切换背景模式时不用逐条改规则。 */
+  --fg-scrim: 0 0 0 rgba(0, 0, 0, 0);
+
+  /* 自定义背景的「玻璃程度」乘数（默认 1），由外观菜单滑杆写入 <html>。
+     主要控制素材的模糊半径（0 = 清晰，2 = 重度磨砂），压暗遮罩只在
+     0.9~1.0 之间微调 —— 亮度不再完全交给这个滑杆，否则滑到最左端
+     浅色文字就会压在亮图上读不出（见 .bg-custom-scrim 的说明）。
+     不影响任何 UI 玻璃面板：<1 背景更清晰，>1 更磨砂。 */
+  --bg-glass: 1;
 
   /* 字体 */
   --font-ui:
@@ -379,6 +395,177 @@ input {
 }
 
 /* =========================================================================
+   背景模式 4：自定义图片铺底
+   =========================================================================
+   用户自选图铺底（guaq-media://bg 读 userData/backgrounds）。
+   与封面模式同款手法：轻微模糊放大防羽化边缘 + 复用 .bg-cover-scrim
+   压暗遮罩（其对比度已按纯白图实测达标，用户自选图亮度同样不可控）。
+   模糊半径刻意比封面（40px）小：用户选图就是想看清它，糊到认不出构图
+   违背选择它的初衷；24px 下正文对比度仍由遮罩兜底。
+   ========================================================================= */
+.bg-custom {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* 模糊半径随 --bg-glass 缩放（外观菜单「背景玻璃」滑杆）：0 = 原图清晰，
+     1 = 默认 24px，2 = 重度磨砂 48px。饱和度固定，避免拉满时色彩失真。 */
+  filter: blur(calc(24px * var(--bg-glass))) saturate(130%);
+  /* 模糊后边缘透明羽化，放大一点点盖住 */
+  transform: scale(1.05);
+  /* 素材自身不透明度：0.78 / 0.89 / 1.0。此前 0 档只有 0.55，
+     叠在深色底上等于「把图洗淡」，用户要的「看清素材」自然做不到 ——
+     压暗交给下面按亮度自适应的遮罩，素材层本身保持接近原图。 */
+  opacity: calc(0.78 + 0.11 * var(--bg-glass));
+  animation: bg-cover-in 0.9s var(--ease) both;
+}
+
+/* custom 模式的压暗遮罩：下限由**素材亮度**决定（--bg-scrim-min，
+   由 GuaqBackground 采样后写入，映射见 src/lib/bgLuma.ts）：
+     · 暗素材（线性亮度 <0.07）→ 0.35，几乎不压，图原样可见；
+     · 中灰（≈0.22）→ 0.9；
+     · 纯白 → 0.95。
+   滑杆只在此基础上小幅加严（0→+0，2→+0.16），所以「磨砂」依然更暗，
+   但不会再出现「暗素材被无差别压死」或「亮素材压不住」两种极端。
+   采样失败时 var 回落 0.9（等同修复前的保守值），显示不受影响。 */
+.bg-custom-scrim {
+  opacity: clamp(
+    var(--bg-scrim-min, 0.9),
+    calc(var(--bg-scrim-min, 0.9) + 0.08 * var(--bg-glass)),
+    1
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bg-custom {
+    animation: none;
+  }
+}
+
+/* =========================================================================
+   自定义背景 · 可读性保护
+   =========================================================================
+   自定义素材的亮度完全不可控（可以是雪地、圣诞树灯海，也可以是深夜路灯），
+   而整套视觉的语言是「深色底 + 浅字」：
+     · 歌词区 .np-lyrics 刻意不设玻璃层（让光影穿过），文字是裸的；
+     · 页眉 .titlebar 干脆没有背景；
+     · 玻璃面板只有 4.5% 的白色填充，在亮底上等于没有承托。
+   于是「背景一偏亮，歌词/UI 就和背景同色，看不清」。
+
+   只靠压暗滑杆治不了：滑杆左端本意是让图更明显，而白字要可读需要把背景
+   压到 ~30% 亮度，两者直接冲突。所以分三层，各管一段：
+     ① 裸文字加接触阴影（--fg-scrim）：字形外圈一道暗边，
+        不靠背景变暗，也不改字号/配色；
+     ② 玻璃面板换深色底（--glass-*-fill）：无论图多亮，
+        面板自身给出能读的底板；
+     ③ 压暗遮罩留 50% 下限（见 .bg-custom-scrim）。
+   全部只挂在 html[data-bg-mode='custom'] 上：深色素材的用户看到的
+   仍是原来的通透感，没有任何多余阴影。
+   ========================================================================= */
+html[data-bg-mode='custom'] {
+  --fg-scrim: 0 1px 2px rgba(0, 0, 0, 0.55), 0 0 14px rgba(0, 0, 0, 0.4);
+  /* 文字层级整体抬一档：素材亮度不可控，--text-low/dim 在偏亮的图上
+     会先糊掉（它们是「暗底上的弱化」，亮底上等于消失）。
+     只抬这两档，--text-hi 保持不动，层级顺序不变。 */
+  --text-mid: #d2d2e2;
+  --text-low: #b3b3c9;
+  --text-dim: #a3a3bb;
+  /* 面板填充从「白色半透明」换成「深色半透明」：白 4.5% 在亮底上不提供任何
+     承托力，换成深色后才是一块底板；描边同时提一档，避免亮底上边框整条消失。 */
+  --glass-fill: rgba(8, 8, 14, 0.35);
+  --glass-fill-hi: rgba(8, 8, 14, 0.5);
+  --glass-soft-fill: rgba(8, 8, 14, 0.3);
+  --glass-float-fill: rgba(8, 8, 14, 0.55);
+  --glass-stroke: rgba(255, 255, 255, 0.16);
+}
+
+/* 小徽章同样是白色半透明底，亮图上一并换深色 */
+html[data-bg-mode='custom'] .chip {
+  background: rgba(8, 8, 14, 0.4);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+/* ── 裸文字区的柔性承托 ───────────────────────────────────────────────
+   遮罩只负责整页的「平均暗度」，局部亮斑（雪地高光、灯箱）仍可能正好
+   落在歌词/页眉上。这里在文字实际所在的位置再叠一层**无边界**的暗晕：
+   中心略深、四周淡出到 0，亮素材上给出一块能读的底，其余区域依旧是原图。
+   用 background 渐变而不是伪元素：不参与层叠上下文、不影响命中测试，
+   也不改变任何布局；暗素材上这层几乎不可见（本来就没东西可压）。 */
+html[data-bg-mode='custom'] .np-lyrics {
+  background: radial-gradient(
+    ellipse 82% 64% at 50% 50%,
+    rgba(4, 4, 10, 0.56) 0%,
+    rgba(4, 4, 10, 0.38) 58%,
+    rgba(4, 4, 10, 0) 100%
+  );
+}
+
+/* 页眉同理：整条向下淡出，底边不留硬线（粒子空间下由 particle.css 覆盖成纯黑） */
+html[data-bg-mode='custom'] .titlebar {
+  background: linear-gradient(
+    180deg,
+    rgba(4, 4, 10, 0.72) 0%,
+    rgba(4, 4, 10, 0.48) 64%,
+    rgba(4, 4, 10, 0) 100%
+  );
+}
+
+/* 玻璃面板自己把「身后的背景」压暗：backdrop-filter 的 brightness 作用在
+   面板下方的画面，与页面整体遮罩互不干扰。于是亮图上的每块面板都能读，
+   页面其它位置仍然看得清用户选的图 —— 这是「局部压暗」，不是把整页调黑，
+   所以不会陷入「要清晰就看不见字」的死结。
+   数值按最坏情况（纯白素材）核算：面板底亮度 ≈0.16，白字约 4.6:1。 */
+html[data-bg-mode='custom'] .glass {
+  backdrop-filter: blur(var(--glass-blur)) saturate(150%) brightness(0.35);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%) brightness(0.35);
+}
+
+html[data-bg-mode='custom'] .glass-soft {
+  backdrop-filter: blur(14px) saturate(150%) brightness(0.35);
+  -webkit-backdrop-filter: blur(14px) saturate(150%) brightness(0.35);
+}
+
+html[data-bg-mode='custom'] .glass-float {
+  backdrop-filter: blur(32px) saturate(190%) brightness(0.35);
+  -webkit-backdrop-filter: blur(32px) saturate(190%) brightness(0.35);
+}
+
+/* 图标不吃 text-shadow（那是文字属性），亮底上得用投影拉出轮廓：
+   标题栏的切歌/窗口控件、播放页的圆形图标按钮都是裸图标。 */
+html[data-bg-mode='custom'] .icon-btn,
+html[data-bg-mode='custom'] .win-ctrls button {
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55));
+}
+
+/* 裸文字统一挂接触阴影。text-shadow 是可继承属性，挂在 .app 上一个选择器
+   就覆盖了页眉曲目信息、播放页标题、歌词行、各页大标题 —— 不必逐类列举，
+   将来新增页面也自动受保护。默认 --fg-scrim 全透明，深色背景下零变化。
+   显式声明过 text-shadow 的元素会覆盖这条：.lyric-line.on 已把 scrim 接在
+   辉光之后（见上方），.thumb-fallback 自带投影。 */
+html[data-bg-mode='custom'] .app {
+  text-shadow: var(--fg-scrim);
+}
+
+/* 译文行原本 text-shadow:none（清掉当前行辉光的继承），这里要显式补回 scrim：
+   它是直接声明，不会继承 .app 那条。 */
+html[data-bg-mode='custom'] .lyric-line .trans {
+  text-shadow: var(--fg-scrim);
+}
+
+/* 页眉的两层白色半透明（胶囊容器 + 选中态）在亮底上会「发白」把文字糊住，
+   换成深色底 + 更重的选中提亮，保持层级还能读 */
+html[data-bg-mode='custom'] .titlebar-tabs {
+  background: rgba(8, 8, 14, 0.42);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+html[data-bg-mode='custom'] .tab.on {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: color-mix(in srgb, var(--guaq-primary) 42%, transparent);
+}
+
+/* =========================================================================
    背景模式 3：频谱波形（canvas）
    ========================================================================= */
 .bg-wave {
@@ -439,7 +626,7 @@ input {
 
 /* 轻玻璃：用于列表项、内嵌面板，模糊更弱、填充更淡 */
 .glass-soft {
-  background: rgba(255, 255, 255, 0.028);
+  background: var(--glass-soft-fill);
   backdrop-filter: blur(14px) saturate(150%);
   -webkit-backdrop-filter: blur(14px) saturate(150%);
   border: 1px solid rgba(255, 255, 255, 0.07);
@@ -448,7 +635,7 @@ input {
 
 /* 悬浮玻璃：Tab 栏、迷你播放条。带明显投影，像真的浮在内容之上 */
 .glass-float {
-  background: rgba(16, 16, 28, 0.56);
+  background: var(--glass-float-fill);
   backdrop-filter: blur(32px) saturate(190%);
   -webkit-backdrop-filter: blur(32px) saturate(190%);
   border: 1px solid rgba(255, 255, 255, 0.12);
@@ -731,18 +918,26 @@ input {
 .lyric-line.on {
   /* 回退层：不支持「calc() 参与 color-mix 百分比」时用这条静态辉光。
      故意写成两条 text-shadow —— 后一条解析失败时浏览器整条丢弃，
-     前一条仍然生效，辉光不会消失。 */
-  text-shadow: 0 0 34px color-mix(in srgb, var(--guaq-primary) 55%, transparent);
+     前一条仍然生效，辉光不会消失。
+     末尾统一接 --fg-scrim（默认透明）：自定义背景下当前行要在亮图上读得清，
+     靠的是这条暗色接触阴影，而不是把辉光调亮 —— 主色辉光在亮底上只会更糊。 */
+  text-shadow:
+    0 0 34px color-mix(in srgb, var(--guaq-primary) 55%, transparent),
+    var(--fg-scrim);
   /* 节拍层：只动模糊半径，颜色保持静态。
      不在 color-mix 的百分比里用 calc()，那个组合在部分 Chromium 版本上不被支持。 */
-  text-shadow: 0 0 calc(26px + var(--guaq-pulse, 0) * 22px)
-    color-mix(in srgb, var(--guaq-primary) 55%, transparent);
+  text-shadow:
+    0 0 calc(26px + var(--guaq-pulse, 0) * 22px)
+      color-mix(in srgb, var(--guaq-primary) 55%, transparent),
+    var(--fg-scrim);
 }
 
 @media (prefers-reduced-motion: reduce) {
   /* 辉光随节拍变化也是持续动效，减少动效时固定为静态值 */
   .lyric-line.on {
-    text-shadow: 0 0 34px color-mix(in srgb, var(--guaq-primary) 55%, transparent);
+    text-shadow:
+      0 0 34px color-mix(in srgb, var(--guaq-primary) 55%, transparent),
+      var(--fg-scrim);
   }
 }
 

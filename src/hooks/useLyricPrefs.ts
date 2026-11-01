@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { scopedKey } from '../lib/accountScope'
 
 // 歌词偏好（重构 P3 步骤 1 从 NowPlaying 迁出；本版改为模块级 store）。
 //
@@ -24,7 +25,7 @@ function defaultLyricPrefs(): GuaqLyricPrefs {
 function loadLyricPrefs(): GuaqLyricPrefs {
   const d = defaultLyricPrefs()
   try {
-    const raw = localStorage.getItem(LYRIC_PREFS_KEY)
+    const raw = localStorage.getItem(scopedKey(LYRIC_PREFS_KEY))
     if (!raw) return d
     const parsed: unknown = JSON.parse(raw)
     // 元素级校验：localStorage 可能被手改、旧版本写入异构结构，或存档来自未来版本。
@@ -82,7 +83,7 @@ export function useLyricPrefs() {
     prefs = { ...prefs, ...patch }
     window.guaq?.lyricSetPrefs(prefs)
     try {
-      window.localStorage.setItem(LYRIC_PREFS_KEY, JSON.stringify(prefs))
+      window.localStorage.setItem(scopedKey(LYRIC_PREFS_KEY), JSON.stringify(prefs))
     } catch {
       /* 忽略写入失败 */
     }

@@ -4,6 +4,7 @@
 // 上层（store 壳 / library / queueStore）只关心「存什么」，不再重复写
 // localStorage + try/catch 的样板；隐私模式（localStorage 抛错）统一在此吞掉并回退默认值。
 import type { Playlist, Song } from './types'
+import { scopedKey } from '../../lib/accountScope'
 
 const LS_QUEUE = 'guaq.queue'
 const LS_VOLUME = 'guaq.volume'
@@ -36,7 +37,8 @@ function isSong(item: unknown): item is Song {
 /** 读取一个数组存档；非 JSON / 非数组 / 隐私模式一律回退空数组 */
 function loadList<T>(key: string, isValid?: (item: unknown) => boolean): T[] {
   try {
-    const raw = localStorage.getItem(key)
+    // 账号分仓：同一台机器上 A 的收藏不会出现在 B 的账号里（见 lib/accountScope）
+    const raw = localStorage.getItem(scopedKey(key))
     if (!raw) return []
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
@@ -50,7 +52,7 @@ function loadList<T>(key: string, isValid?: (item: unknown) => boolean): T[] {
 /** 写入一个存档；JSON.stringify 失败 / 隐私模式静默忽略 */
 function save(key: string, value: unknown): void {
   try {
-    localStorage.setItem(key, JSON.stringify(value))
+    localStorage.setItem(scopedKey(key), JSON.stringify(value))
   } catch {
     /* 隐私模式等场景忽略 */
   }
@@ -81,7 +83,7 @@ export function loadPlaylists(): Playlist[] {
 
 export function loadVolume(): number {
   try {
-    const raw = localStorage.getItem(LS_VOLUME)
+    const raw = localStorage.getItem(scopedKey(LS_VOLUME))
     // 无存档时 getItem 返回 null，Number(null) === 0 会通过下方的范围守卫，
     // 导致首启（或清空存储后）音量被读成 0 —— 界面显示「正在播放」却静音。
     // 故 null / 空串一律回退默认音量，只对真正的数字串做范围校验。

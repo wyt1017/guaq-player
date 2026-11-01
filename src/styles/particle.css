@@ -10,6 +10,22 @@
      ③ transition: none —— JS 侧弹簧阻尼已经平滑，CSS 再过渡一次会「慢半拍」
    ═══════════════════════════════════════════════════════════════════════════ */
 
+/* ── 整窗沉浸：页眉跟着粒子空间一起变黑 ─────────────────────────────────
+   背景层 .guaq-bg 是 position:fixed inset:0（铺满整窗，z-index 0），
+   而 .ps-root 只是 .app-main 内的 absolute 黑底 —— 页眉 .titlebar 自身
+   完全没有背景，于是「自定义背景 / 封面」会在顶部 66px 处直接透出来，
+   和下面的黑底舞台断开（实测：红色圣诞树图卡在标题栏里）。
+   这里把背景层整层收起（用 visibility 而不是卸载组件：保留挂载状态，
+   切回播放页时背景素材不用重新加载/重新淡入），再让页眉取同一个 #000，
+   观感上是「整窗黑底 + 悬浮控制条」，与 .ps-root 无缝衔接。 */
+.app[data-view='particle'] .guaq-bg {
+  visibility: hidden;
+}
+
+.app[data-view='particle'] .titlebar {
+  background: #000;
+}
+
 .ps-root {
   position: absolute;
   inset: 0;

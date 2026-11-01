@@ -13,9 +13,15 @@ import { markDirty, markPosition, playerState } from './state'
 import { saveQueue, saveVolume } from './persistence'
 import { fetchSongUrl } from '../../lib/musicApi'
 import { fetchLyrics } from './lyric'
-import { attachAnalyser, audioContextState, releaseAnalyser } from './analyser'
+import {
+  audioContextState,
+  ensureAudioGraph,
+  isElementWired,
+  resetSpectrumSongState,
+} from './analyser'
 import { pauseTrack, stopTrack, trackPlay } from '../../lib/playStats'
 import * as queueStore from './queueStore'
+import { schedulePrefetch } from './prefetch'
 
 const FAILURE_TEXT: Record<UrlFailureReason, string> = {
   'preview-only': '这首只有试听片段，没有完整版',
@@ -59,8 +65,374 @@ function clearNoticeLater() {
   }, NOTICE_HOLD_MS)
 }
 
-// 当前音频元素（引擎独占持有）
+// 当前音频元素（引擎独占持有，恒等于活跃 deck）
 let audio: HTMLAudioElement | null = null
+
+// ── 常驻双 deck 池（借鉴 Mineradio 的双 deck 方案）──
+//
+// 为什么元素必须复用而不能每首歌 new：createMediaElementSource 一旦对某元素调用，
+// 该元素的输出就被音频图接管且不可撤销。旧实现每曲 new + releaseAnalyser 断链，
+// 图随曲目数反复拆建；deck 池让两个元素终身复用，音频图只建一次，
+// 无缝接管时剩下的只有纯粹的 play()。
+// 两个 deck 轮流充当「活跃」与「闲置预取」；事件只绑一次（bindDeckEvents），
+// 处理器内部用 audio === a 做身份守卫，退居闲置后残留事件全部失效。
+const decks: HTMLAudioElement[] = []
+let activeDeckIdx = 0
+const deckEventsBound = new WeakSet<HTMLAudioElement>()
+
+function createDeck(): HTMLAudioElement {
+  const el = new Audio()
+  el.preload = 'auto'
+  return el
+}
+
+/** 闲置 deck（池满时才有）；未满由 acquireDeckFor 新建 */
+function idleDeck(): HTMLAudioElement | null {
+  if (decks.length < 2) return null
+  return decks[1 - activeDeckIdx] ?? null
+}
+
+/** 把闲置 deck（或新建的第一个）立为活跃 deck 并挂上音源 */
+function acquireDeckFor(url: string): HTMLAudioElement {
+  let el = idleDeck()
+  if (!el) {
+    el = createDeck()
+    decks.push(el)
+  }
+  if (!deckEventsBound.has(el)) {
+    bindDeckEvents(el)
+    deckEventsBound.add(el)
+  }
+  activeDeckIdx = decks.indexOf(el)
+  el.volume = playerState.volume
+  el.src = url
+  audio = el
+  return el
+}
+
+/**
+ * 给 deck 绑定播放生命周期事件。每个 deck 只绑一次（池内元素终身复用），
+ * 处理器一律以 audio === a 做身份守卫：deck 退居闲置后，残留事件不再写状态。
+ * 因此处理器一律读 playerState.currentSong 取当前身份，绝不闭包捕获旧曲目。
+ */
+function bindDeckEvents(a: HTMLAudioElement): void {
+  // 节流 timeupdate 的高频发送状态（每 deck 一份）
+  let lastEmit = 0
+
+  // 音源加载失败（403 / VIP 限制 / CDN 掉线 / 音频损坏）时自动切下一首。
+  a.addEventListener('error', (e) => {
+    console.warn('[dbg] audio error 事件(加载失败):', e)
+    if (audio !== a) return
+    // 与 ended 一致先兑现「删除当前曲后续播」的约定：
+    // 否则当前曲已从队列删除（幽灵态）时 pickNext 会因找不到它而跳回队首
+    const postponed = playerState.pendingNext
+    playerState.pendingNext = null
+    // 音频出错：自动跳到下一首（不从头重播当前曲）
+    const target =
+      postponed && playerState.queue.some((q) => sameSong(q, postponed)) ? postponed : pickNext()
+    // 判重必须用**当前实际身份** currentSong，而非回退前的闭包 `song`：
+    // 取源回退命中时 currentSong/队列已被替换成 resolved.hit，若仍拿旧 `song` 比，
+    // 「target 其实就是当前这首」会被误判为不同曲而重复调度续播（跳曲/重播）。
+    const cur = playerState.currentSong
+    if (target && !sameSong(target, cur)) scheduleAutoPlay(target)
+    else {
+      // 出错停在这里：结算活跃聆听段，避免墙钟时长被灌进下一首
+      stopTrack()
+      playerState.error = '音频加载失败，重试或换个歌'
+      playerState.playing = false
+      markDirty()
+    }
+  })
+
+  // 节流 timeupdate：原生每秒触发 4~60 次不等，节流到 250ms 一次。
+  // 高频 tick 只走 position 独立通道（不打扰全量快照订阅方），低频状态变化仍走 markDirty()
+  a.addEventListener('timeupdate', () => {
+    // 元素已被换歌/停播替换时，其残余事件不应再写状态（进度会串到新歌上）
+    if (audio !== a) return
+    playerState.currentTime = a.currentTime
+    // 无缝续播的解码预取窗口检查（幂等：未到点/目标未变时直接返回）
+    maybeStartGaplessPrefetch(a)
+    const now = performance.now()
+    if (now - lastEmit >= 250) {
+      lastEmit = now
+      markPosition()
+    }
+  })
+
+  a.addEventListener('ended', () => {
+    if (audio !== a) return
+    const postponed = playerState.pendingNext
+    playerState.pendingNext = null
+    const randomize = playerState.pendingRandom
+    playerState.pendingRandom = false
+    // 做了一个删除当前曲的续播约定：即使单曲循环也播完续播，不卡在已删曲上
+    if (!postponed && !randomize && playerState.mode === 'loop' && audio) {
+      // 单曲循环重播：本次从头重新播放算又一次播放，计入统计（force 重计次）
+      audio.currentTime = 0
+      audio.play().catch(() => {})
+      // 进度回到 0 必须同步进度通道，否则进度条会停在末尾直到下一次 timeupdate
+      markPosition()
+      if (playerState.currentSong)
+        trackPlay(
+          {
+            key: keyOf(playerState.currentSong),
+            name: playerState.currentSong.name,
+            artist: playerState.currentSong.artists ?? '',
+            duration: playerState.currentSong.duration,
+            cover: playerState.currentSong.cover,
+          },
+          true,
+        )
+      return
+    }
+    // 随机模式下从保留队列重新随机一首，且不选刚删的当前曲
+    let target: Song | null = postponed
+    if (!target && randomize && playerState.queue.length > 0) {
+      buildShuffleOrder()
+      target = playerState.queue[playerState.shuffleOrder[0]] ?? null
+      if (target && sameSong(target, playerState.currentSong)) {
+        target = playerState.queue[playerState.shuffleOrder[1]] ?? playerState.queue[0] ?? null
+      }
+    }
+    if (!target && !randomize) target = pickNext()
+    if (target) {
+      // 无缝接管：预取 deck 已解码就绪且目标一致 → 零间隙接上；否则立即装载。
+      // 自然播完不再吃 2.6s 延迟——那个延迟是给「有源却立即报错」的连跳保护
+      // 设计的（error 路径仍在用），正常播完只会白等。
+      if (tryAdoptGaplessHandoff(target)) return
+      scheduleAutoPlay(target, 0)
+    } else {
+      // 队列播完停下：结算活跃聆听段，否则墙钟时长会被算进下一次播放
+      stopTrack()
+      playerState.playing = false
+      playerState.currentTime = 0
+      markDirty()
+      // 播完停下时进度归零，同步进度通道
+      markPosition()
+    }
+  })
+
+  a.addEventListener('loadedmetadata', () => {
+    if (audio !== a) return
+    // 流媒体的 metadata 未就绪时 duration 可能是 Infinity（`Infinity || x` 会
+    // 保留 Infinity，导致界面显示 "Infinity:NaN" 且 seek 抛错），必须显式兜底。
+    playerState.duration = Number.isFinite(a.duration)
+      ? a.duration
+      : (playerState.currentSong?.duration ?? 0)
+    console.debug(
+      `[dbg] loadedmetadata duration=${a.duration} fragments=${a.seekable?.length ?? 0} readyState=${a.readyState}`,
+    )
+    markDirty()
+  })
+  a.addEventListener('playing', () => {
+    console.debug(`[dbg] playing 事件触发（真正出声）time=${a.currentTime}`)
+  })
+}
+
+/** 播放当前已装载的音频元素并落状态/统计；装载（loadAndPlay）与无缝接管共用 */
+function startPlayback(a: HTMLAudioElement, song: Song): void {
+  a.play()
+    .then(() => {
+      // play() 是异步的：结算前用户可能已切歌（audio 已换/已空）。此时若继续写
+      // 状态，会把「新歌」标成 playing 并把统计记到旧歌上。与 error/timeupdate
+      // 等处理器保持一致，先做身份守卫。
+      if (audio !== a) return
+      playerState.playing = true
+      playerState.error = ''
+      // 真正出声后再清跳歌提示，让用户有机会看清「刚才跳过了什么」。
+      // 延迟清除：立刻清会让提示在同一帧内出现又消失。
+      clearNoticeLater()
+      // 统计身份用**当前实际曲目**：回退命中时 currentSong 已是 resolved.hit，
+      // 用闭包 `song`（回退前身份）会把播放记到错误的 key 上。
+      const cur = playerState.currentSong ?? song
+      trackPlay({
+        key: keyOf(cur),
+        name: cur.name,
+        artist: cur.artists ?? '',
+        duration: cur.duration,
+        cover: cur.cover,
+      })
+      console.debug(
+        `[dbg] play() 成功 currentTime=${a.currentTime} paused=${a.paused} state=${audioContextState()}`,
+      )
+      // 开播成功后静默预取后续 3 首（串行解析+下载落地本地缓存，为秒切与无缝续播供弹；
+      // peekNextSongs 预测不了的场景返回空，宁可不预取也不预取错歌）
+      schedulePrefetch(peekNextSongs(GAPLESS_PREFETCH_SONGS))
+      markDirty()
+    })
+    .catch((err) => {
+      // 同 then：已被替换的旧元素不应再改状态（否则会把新歌误标为暂停）
+      if (audio !== a) return
+      // 自动播放被浏览器拦截等场景：保持暂停态，用户可再次点击播放重试
+      playerState.playing = false
+      console.warn('[dbg] play() 被拒/失败:', err?.name, err?.message)
+      markDirty()
+    })
+}
+
+// ── 无缝续播（Gapless）：预取 + deck 接管（借鉴 Mineradio）──
+//
+// 三层预取：
+//   1. 网络预取：开播成功后静默解析+下载后续 3 首到本地缓存（resolveAudio 落地）。
+//   2. 解码预取：距当前曲结尾 ≤20s 时，把「下一首」喂给闲置 deck 只 load 不 play，
+//      让浏览器提前解码，并顺带把音频图建好。
+//   3. 接管：自然播完时若闲置 deck 已就绪（readyState≥3 且与续播目标一致），
+//      直接切 deck 指针并 play —— 零下载、零解码等待；否则立即走正常装载。
+// 安全约束（与 Mineradio 一致）：只有「自然播完」这一条路径允许接管预取 deck；
+// 手动切歌 / 上一首 / 下一首 / 失败跳过一律照旧走 loadAndPlay。
+const GAPLESS_PREFETCH_LEAD_SECONDS = 20
+// HAVE_FUTURE_DATA：低于这一档就不接管，宁可走旧的 load 流程也不要接管出一个卡顿。
+const GAPLESS_READY_STATE_PLAYABLE = 3
+const GAPLESS_PREFETCH_SONGS = 3
+
+interface GaplessState {
+  /** 预取目标在队列中的主键（匹配用，不受平台回退影响） */
+  targetKey: string
+  /** 预取目标的最终身份（可能因平台回退与队列身份不同） */
+  song: Song | null
+  /** 已解析出的可播放地址（桌面端为 guaq-media 本地协议） */
+  url: string
+  /** 承载预取的闲置 deck */
+  deck: HTMLAudioElement | null
+}
+const gapless: GaplessState = { targetKey: '', song: null, url: '', deck: null }
+
+/** 作废在途的预取并清空闲置 deck 的音源（绝不触碰活跃 deck） */
+function releaseGaplessPrefetch(): void {
+  const d = gapless.deck
+  gapless.targetKey = ''
+  gapless.song = null
+  gapless.url = ''
+  gapless.deck = null
+  if (d && d !== audio) {
+    d.pause()
+    d.removeAttribute('src')
+    d.load()
+  }
+}
+
+/**
+ * 「下一首」的纯预览：与真实续播共用 peekNextSongs（纯函数、无副作用、
+ * 预测不了的场景返回空），预取绝不与真实续播分叉（Mineradio 同款约束）。
+ */
+function peekNext(): Song | null {
+  return peekNextSongs(1)[0] ?? null
+}
+
+/**
+ * 距当前曲结尾不足预取提前量时，把「下一首」解码预取到闲置 deck。
+ * 由 timeupdate 驱动（媒体时钟，后台不被节流漏拍），幂等：同一目标只预取一次；
+ * 目标变了（队列被增删）会自动作废旧的、重取新的。
+ */
+function maybeStartGaplessPrefetch(active: HTMLAudioElement): void {
+  if (!window.guaq?.isDesktop) return
+  if (playerState.mode === 'loop') return
+  if (audio !== active) return
+  const duration = active.duration
+  const current = active.currentTime
+  if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(current)) return
+  if (duration - current > GAPLESS_PREFETCH_LEAD_SECONDS) return
+  const target = peekNext()
+  if (!target) return
+  const targetKey = keyOf(target)
+  if (gapless.targetKey === targetKey) return
+  releaseGaplessPrefetch()
+  const deck = idleDeck()
+  if (!deck) return
+  gapless.targetKey = targetKey
+  gapless.song = target
+  gapless.deck = deck
+  void (async () => {
+    // 解码前先确保地址就绪：复用取源回退逻辑（与真实切歌同一实现）。桌面端
+    // 命中缓存时是毫秒级 IPC；未命中则当场下载（网络预取通常已先行完成）。
+    const { result, hit } = await resolveAudioWithFallback(target)
+    // await 期间目标可能已变（切歌/队列增删）：以主键复核
+    if (gapless.targetKey !== targetKey) return
+    if (!result.url) {
+      // 静默放弃本轮预取（不清空 targetKey 会阻止重试，故走 release 复位）
+      releaseGaplessPrefetch()
+      return
+    }
+    if (hit) gapless.song = hit
+    if (gapless.targetKey !== targetKey || !gapless.deck) return
+    // 只 load 不 play：提前解码，随时可以放弃。顺带把音频图建好（幂等），
+    // 接管时就剩纯粹的 play()。
+    const deckEl = gapless.deck
+    deckEl.volume = playerState.volume
+    deckEl.src = result.url
+    deckEl.load()
+    gapless.url = result.url
+    void ensureAudioGraph(deckEl)
+  })()
+}
+
+/**
+ * 自然播完时的零间隙接管：预取 deck 已解码就绪且目标一致时，直接切 deck 开播。
+ * 返回 false 表示条件不满足，调用方走原有的装载流程。
+ */
+function tryAdoptGaplessHandoff(target: Song): boolean {
+  if (!gapless.deck || !gapless.song || !gapless.url || !gapless.targetKey) return false
+  if (keyOf(target) !== gapless.targetKey) return false
+  const deck = gapless.deck
+  // 低于 HAVE_FUTURE_DATA 宁可走装载流程，也不接管出一个卡顿
+  if (deck.readyState < GAPLESS_READY_STATE_PLAYABLE) return false
+  // 建图条件与 loadAndPlay 一致：应当建图（桌面/同源）却还没建好 → 回退装载流程
+  let sameOrigin: boolean
+  try {
+    sameOrigin = new URL(gapless.url, location.href).origin === location.origin
+  } catch {
+    sameOrigin = false
+  }
+  if ((window.guaq?.isDesktop || sameOrigin) && !isElementWired(deck)) return false
+  const song = gapless.song
+  const targetKey = gapless.targetKey
+  // 消费预取记录（deck 即将上场，不清它的音源）
+  gapless.deck = null
+  gapless.song = null
+  gapless.url = ''
+  gapless.targetKey = ''
+  const old = audio
+  // 新一轮装载：作废在途取源；结算上一段的收听统计
+  const seq = ++playerState.loadSeq
+  playerState.pendingNext = null
+  playerState.pendingRandom = false
+  stopTrack()
+  resetTriedNoSource()
+  playerState.notice = ''
+  // 预取命中非首选平台时，队列身份要与 loadAndPlay 的回退替换保持一致
+  if (!playerState.queue.some((q) => sameSong(q, song))) {
+    playerState.queue = playerState.queue.map((q) => (keyOf(q) === targetKey ? song : q))
+    persistQueue()
+  }
+  playerState.currentSong = song
+  playerState.playing = false
+  playerState.currentTime = 0
+  playerState.duration = song.duration ?? 0
+  playerState.lyrics = []
+  playerState.error = ''
+  playerState.loadingUrlId = null
+  resetSpectrumSongState()
+  markDirty()
+  markPosition()
+  // 换 deck：旧 deck 已自然播完，清场后留作下一轮的闲置预取 deck。
+  // activeDeckIdx 必须同步：它决定 idleDeck() 返回谁——不同步的话下一轮预取
+  // 会把正在出声的这个 deck 当成闲置元素，直接覆盖它的音源（播放中断）。
+  audio = deck
+  activeDeckIdx = decks.indexOf(deck)
+  if (old && old !== deck) {
+    old.pause()
+    old.removeAttribute('src')
+    old.load()
+  }
+  // 歌词并行补拉（装载路径里歌词本来就是并行取的，这里不阻塞出声）
+  void fetchLyrics(song.id, song.source ?? 'netease').then((l) => {
+    if (seq !== playerState.loadSeq) return
+    playerState.lyrics = l
+    markDirty()
+  })
+  startPlayback(deck, song)
+  return true
+}
 
 /**
  * 拆解并释放当前音频（切歌 / 停播 / 清空队列共用）。
@@ -72,8 +444,8 @@ let audio: HTMLAudioElement | null = null
  *   「每首歌切换都报加载失败，紧接着新歌又成功 loadedmetadata + play()」。
  *   这里改为 removeAttribute('src') + load()（回到「无源」态，不产生 error）。
  *
- * 顺带 releaseAnalyser()：attachAnalyser 每首歌都会新建 MediaElementSource，
- * 换歌时不释放就会在同一 AudioContext 上累积永久连到 destination 的节点。
+ * deck 池模型下不再释放频谱节点：元素只是被清空音源退回闲置，其 source 节点
+ * 常驻音频图（不出声），下一轮复用时无需重建。
  */
 function disposeAudio() {
   const a = audio
@@ -85,7 +457,6 @@ function disposeAudio() {
     a.removeAttribute('src')
     a.load()
   }
-  releaseAnalyser()
 }
 
 // 自动切歌延迟：无源/加载失败时统一延迟再跳，避免「有源却立即报错」时无停顿连跳。
@@ -99,7 +470,13 @@ function clearAutoDelay() {
   }
 }
 
-function scheduleAutoPlay(song: Song) {
+/**
+ * 延迟调度自动续播。
+ * @param song 续播目标
+ * @param delayMs 延迟毫秒。默认 2.6s 是为「无源/失败跳歌」留的缓冲；自然播完且
+ *                下一首已预取就绪时传 0（守卫逻辑原样保留，只是不等了）。
+ */
+function scheduleAutoPlay(song: Song, delayMs: number = AUTO_FALLBACK_DELAY_MS) {
   clearAutoDelay()
   autoDelayTimer = setTimeout(() => {
     autoDelayTimer = null
@@ -114,7 +491,7 @@ function scheduleAutoPlay(song: Song) {
       return
     }
     loadAndPlay(song)
-  }, AUTO_FALLBACK_DELAY_MS)
+  }, delayMs)
 }
 
 // 持久化统一走 player/persistence
@@ -227,6 +604,45 @@ function pickNext(): Song | null {
 }
 
 /**
+ * 纯函数预览「接下来会播的 n 首」（供预取用），**绝无副作用**：
+ * 不压随机历史栈（那是 noteShuffleForward 的事）、不改洗牌序。
+ * 原则（借鉴 Mineradio）：预取与真实续播必须共用同一套判定，预测不了的场景
+ * 宁可返回空也不瞎猜——预取的不是接下来播的那首就白下了。
+ * - 单曲循环：下一首就是自己，无需预取，返回 []。
+ * - 随机模式：只有「洗牌序与队列同步且当前曲之后还有歌」才能确定性预测；
+ *   序列过期（order.length ≠ q.length）或轮末重洗（shufflePickIndex 会
+ *   buildShuffleOrder）都预判不了，返回 []。
+ * - 顺序模式：循环队列往后数，去重且跳过当前曲。
+ */
+export function peekNextSongs(count: number): Song[] {
+  const q = playerState.queue
+  if (!playerState.currentSong || q.length === 0 || count <= 0) return []
+  const out: Song[] = []
+  const push = (idx: number) => {
+    const s = q[idx]
+    if (s && !sameSong(s, playerState.currentSong) && !out.some((x) => sameSong(x, s))) out.push(s)
+  }
+  if (playerState.mode === 'loop') return out
+  if (playerState.mode === 'shuffle') {
+    const order = playerState.shuffleOrder
+    if (order.length !== q.length) return out
+    const curIdx = q.findIndex((s) => sameSong(s, playerState.currentSong))
+    const pos = curIdx === -1 ? -1 : order.indexOf(curIdx)
+    if (pos === -1) return out
+    for (let k = pos + 1; k < order.length && out.length < count; k++) push(order[k])
+    return out
+  }
+  const curIdx = q.findIndex((s) => sameSong(s, playerState.currentSong))
+  if (curIdx === -1) {
+    // 与 next() 的回退一致：找不到当前曲时下一首是队首
+    for (let k = 0; k < q.length && out.length < count; k++) push(k)
+    return out
+  }
+  for (let k = 1; k <= q.length && out.length < count; k++) push((curIdx + k) % q.length)
+  return out
+}
+
+/**
  * 取下一首**尚未试过**的歌曲（自动跳歌用）。
  * pickNext 可能绕回已判定无源的那几首，导致同一首被反复重试；
  * 这里从当前曲之后顺序找第一首不在 triedNoSource 里的歌。
@@ -283,6 +699,8 @@ async function resolveAudioWithFallback(song: Song): Promise<{ result: UrlResult
 
 export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
   clearAutoDelay()
+  // 新装载开始：作废在途的解码预取（无缝接管走 tryAdoptGaplessHandoff，不进这里）
+  releaseGaplessPrefetch()
   // 主动播放视为新一轮：清空「已试无源」记录；用户主动点的歌不该再显示
   // 上一轮的「已跳过」提示，故一并清掉（自动跳歌走 manual=false，不受影响）
   if (manual) {
@@ -316,6 +734,8 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
   playerState.duration = song.duration ?? 0
   playerState.lyrics = []
   playerState.error = ''
+  // 上一首的频谱残帧不应算进新歌的第一帧（起音检测复位）
+  resetSpectrumSongState()
   markDirty()
   // currentTime 已归零，进度通道必须同步：否则切歌瞬间进度条残留上一首的位置
   markPosition()
@@ -385,40 +805,11 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
   }
   resetTriedNoSource()
 
-  const a = new Audio(urlResult.url)
-  a.volume = playerState.volume
-  audio = a
+  // deck 池取元素（终身复用；事件只在首次创建时绑定，见 bindDeckEvents）
+  const a = acquireDeckFor(urlResult.url)
   console.debug(`[dbg] 创建 audio src=${urlResult.url} volume=${a.volume} muted=${a.muted}`)
 
-  // 音源加载失败（403 / VIP 限制 / CDN 掉线 / 音频损坏）时自动切下一首。
-  // 必须在 attachAnalyser **之前**注册：它是异步的（内部 await resume），
-  // 期间元素若加载失败，晚注册就会漏掉这次 error，自动跳歌与错误提示都无从触发。
-  a.addEventListener('error', (e) => {
-    console.warn('[dbg] audio error 事件(加载失败):', e)
-    if (audio !== a) return
-    // 与 ended 一致先兑现「删除当前曲后续播」的约定：
-    // 否则当前曲已从队列删除（幽灵态）时 pickNext 会因找不到它而跳回队首
-    const postponed = playerState.pendingNext
-    playerState.pendingNext = null
-    // 音频出错：自动跳到下一首（不从头重播当前曲）
-    const target =
-      postponed && playerState.queue.some((q) => sameSong(q, postponed)) ? postponed : pickNext()
-    // 判重必须用**当前实际身份** currentSong，而非回退前的闭包 `song`：
-    // 取源回退命中时 currentSong/队列已被替换成 resolved.hit，若仍拿旧 `song` 比，
-    // 「target 其实就是当前这首」会被误判为不同曲而重复调度续播（跳曲/重播）。
-    const cur = playerState.currentSong
-    if (target && !sameSong(target, cur)) scheduleAutoPlay(target)
-    else {
-      // 出错停在这里：结算活跃聆听段，避免墙钟时长被灌进下一首
-      stopTrack()
-      playerState.error = '音频加载失败，重试或换个歌'
-      playerState.playing = false
-      markDirty()
-    }
-  })
-
-  // 接入 AnalyserNode 驱动真实频谱律动（createMediaElementSource 会把音频
-  // 路由进图里，必须在首次 play 前接一次；重复调用会抛错，故用 guard）。
+  // 接入 AnalyserNode 驱动真实频谱律动（幂等：图只建一次，deck 元素只接管一次）。
   // 跨域直链不能进图（CORS 会把输出归零、播放无声且路由无法撤销）：桌面端
   // 播本地缓存文件必安全；Web 端仅当源为同源代理（/api/audio）时接入。
   let sameOriginUrl: boolean
@@ -427,119 +818,9 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
   } catch {
     sameOriginUrl = false
   }
-  // 传入「是否仍是当前音频」的校验：attachAnalyser 内部 await resume 期间用户
-  // 可能已切歌（audio 已指向新元素或为空），此时不能再为旧元素建图，否则会留下
-  // 一个永不释放的 source 节点。
-  if (window.guaq?.isDesktop || sameOriginUrl) await attachAnalyser(a, () => audio === a)
+  if (window.guaq?.isDesktop || sameOriginUrl) await ensureAudioGraph(a)
 
-  a.play()
-    .then(() => {
-      // play() 是异步的：结算前用户可能已切歌（audio 已换/已空）。此时若继续写
-      // 状态，会把「新歌」标成 playing 并把统计记到旧歌上。与 error/timeupdate
-      // 等处理器保持一致，先做身份守卫。
-      if (audio !== a) return
-      playerState.playing = true
-      playerState.error = ''
-      // 真正出声后再清跳歌提示，让用户有机会看清「刚才跳过了什么」。
-      // 延迟清除：立刻清会让提示在同一帧内出现又消失。
-      clearNoticeLater()
-      // 统计身份用**当前实际曲目**：回退命中时 currentSong 已是 resolved.hit，
-      // 用闭包 `song`（回退前身份）会把播放记到错误的 key 上。
-      const cur = playerState.currentSong ?? song
-      trackPlay({
-        key: keyOf(cur),
-        name: cur.name,
-        artist: cur.artists ?? '',
-        duration: cur.duration,
-        cover: cur.cover,
-      })
-      console.debug(
-        `[dbg] play() 成功 currentTime=${a.currentTime} paused=${a.paused} state=${audioContextState()}`,
-      )
-      markDirty()
-    })
-    .catch((err) => {
-      // 同 then：已被替换的旧元素不应再改状态（否则会把新歌误标为暂停）
-      if (audio !== a) return
-      // 自动播放被浏览器拦截等场景：保持暂停态，用户可再次点击播放重试
-      playerState.playing = false
-      console.warn('[dbg] play() 被拒/失败:', err?.name, err?.message)
-      markDirty()
-    })
-
-  // 节流 timeupdate：原生每秒触发 4~60 次不等，节流到 250ms 一次。
-  // 高频 tick 只走 position 独立通道（不打扰全量快照订阅方），低频状态变化仍走 markDirty()
-  let lastEmit = 0
-  a.addEventListener('timeupdate', () => {
-    // 元素已被换歌/停播替换时，其残余事件不应再写状态（进度会串到新歌上）
-    if (audio !== a) return
-    playerState.currentTime = a.currentTime
-    const now = performance.now()
-    if (now - lastEmit >= 250) {
-      lastEmit = now
-      markPosition()
-    }
-  })
-  a.addEventListener('ended', () => {
-    if (audio !== a) return
-    const postponed = playerState.pendingNext
-    playerState.pendingNext = null
-    const randomize = playerState.pendingRandom
-    playerState.pendingRandom = false
-    // 做了一个删除当前曲的续播约定：即使单曲循环也播完续播，不卡在已删曲上
-    if (!postponed && !randomize && playerState.mode === 'loop' && audio) {
-      // 单曲循环重播：本次从头重新播放算又一次播放，计入统计（force 重计次）
-      audio.currentTime = 0
-      audio.play().catch(() => {})
-      // 进度回到 0 必须同步进度通道，否则进度条会停在末尾直到下一次 timeupdate
-      markPosition()
-      if (playerState.currentSong)
-        trackPlay(
-          {
-            key: keyOf(playerState.currentSong),
-            name: playerState.currentSong.name,
-            artist: playerState.currentSong.artists ?? '',
-            duration: playerState.currentSong.duration,
-            cover: playerState.currentSong.cover,
-          },
-          true,
-        )
-      return
-    }
-    // 随机模式下从保留队列重新随机一首，且不选刚删的当前曲
-    let target: Song | null = postponed
-    if (!target && randomize && playerState.queue.length > 0) {
-      buildShuffleOrder()
-      target = playerState.queue[playerState.shuffleOrder[0]] ?? null
-      if (target && sameSong(target, playerState.currentSong)) {
-        target = playerState.queue[playerState.shuffleOrder[1]] ?? playerState.queue[0] ?? null
-      }
-    }
-    if (!target && !randomize) target = pickNext()
-    if (target) scheduleAutoPlay(target)
-    else {
-      // 队列播完停下：结算活跃聆听段，否则墙钟时长会被算进下一次播放
-      stopTrack()
-      playerState.playing = false
-      playerState.currentTime = 0
-      markDirty()
-      // 播完停下时进度归零，同步进度通道
-      markPosition()
-    }
-  })
-  a.addEventListener('loadedmetadata', () => {
-    if (audio !== a) return
-    // 流媒体的 metadata 未就绪时 duration 可能是 Infinity（`Infinity || x` 会
-    // 保留 Infinity，导致界面显示 "Infinity:NaN" 且 seek 抛错），必须显式兜底。
-    playerState.duration = Number.isFinite(a.duration) ? a.duration : (song.duration ?? 0)
-    console.debug(
-      `[dbg] loadedmetadata duration=${a.duration} fragments=${a.seekable?.length ?? 0} readyState=${a.readyState}`,
-    )
-    markDirty()
-  })
-  a.addEventListener('playing', () => {
-    console.debug(`[dbg] playing 事件触发（真正出声）time=${a.currentTime}`)
-  })
+  startPlayback(a, song)
 }
 
 export function play() {
@@ -645,7 +926,8 @@ export function prev() {
 
 export function setVolume(v: number) {
   playerState.volume = v
-  if (audio) audio.volume = v
+  // 两个 deck 同步：闲置预取 deck 若带着旧音量上场，接管瞬间会音量跳变
+  for (const d of decks) d.volume = v
   persistVolume()
   markDirty()
 }
@@ -697,8 +979,9 @@ export function cycleMode() {
   markDirty()
 }
 
-/** 停止并释放当前音频（含断开频谱节点，避免节点在同一 AudioContext 上累积） */
+/** 停止并释放当前音频：deck 清场退回闲置，在途预取一并作废 */
 function stopAudio() {
+  releaseGaplessPrefetch()
   disposeAudio()
 }
 

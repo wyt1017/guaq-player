@@ -8,16 +8,18 @@
   "scripts": {
     "dev": "vite",
     "dev:desktop": "npm run build:electron && node scripts/dev-desktop.mjs",
-    "build:electron": "tsc -p tsconfig.electron.json --noEmit && node scripts/build-electron.mjs",
+    "build:electron": "node node_modules/typescript/bin/tsc -p tsconfig.electron.json --noEmit && node scripts/build-electron.mjs",
     "build:renderer": "tsc -b && vite build",
     "build": "npm run build:renderer && npm run build:electron",
     "preview": "vite preview",
-    "check": "tsc -b --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "check": "tsc -b --noEmit && node node_modules/typescript/bin/tsc -p tsconfig.electron.json --noEmit",
     "lint": "eslint .",
     "format:check": "prettier . --check",
     "format": "prettier . --write",
-    "dist": "npm run build && electron-builder --publish never",
-    "dist:dir": "npm run build && electron-builder --dir --publish never",
+    "dist": "node scripts/package.mjs",
+    "dist:dir": "node scripts/package.mjs --dir",
+    "pack": "node node_modules/electron-builder/cli.js --publish never",
+    "pack:dir": "node node_modules/electron-builder/cli.js --dir --publish never",
     "diagnose": "node scripts/diagnose-playback.mjs",
     "stem:smoke": "node scripts/stem-smoke.mjs",
     "fx:verify": "node scripts/fx-verify.mjs",
@@ -59,10 +61,11 @@
     "appId": "com.guaq.player",
     "productName": "GUAQ",
     "directories": {
-      "output": "release"
+      "output": "../../_GUAQ-build/${version}"
     },
     "files": [
       "dist/**/*",
+      "!dist/bg-presets/**",
       "dist-electron/**/*",
       "package.json"
     ],

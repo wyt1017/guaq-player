@@ -23,6 +23,12 @@ export type View = 'now' | 'daily' | 'search' | 'rank' | 'queue' | 'likes' | 'st
 interface TitleBarProps {
   view: View
   onView: (v: View) => void
+  /**
+   * 门禁模式：未登录时只保留品牌与窗口控件。
+   * 必须保留这个头部 —— 它带着最小化/关闭按钮，门禁若连它一起盖住，
+   * 用户就只剩任务管理器一条路可走。
+   */
+  gate?: boolean
 }
 
 const TABS: { key: View; label: string; Icon: typeof Disc3 }[] = [
@@ -36,7 +42,7 @@ const TABS: { key: View; label: string; Icon: typeof Disc3 }[] = [
 ]
 
 /** 沉浸式标题栏：品牌字 + 视图切换 + 迷你播放信息 + 窗口控件 */
-export default function TitleBar({ view, onView }: TitleBarProps) {
+export default function TitleBar({ view, onView, gate = false }: TitleBarProps) {
   // 粒子空间是播放页的子模式：高亮「正在播放」，而不是一个都不高亮
   const activeView: View = view === 'particle' ? 'now' : view
   const { currentSong, playing, loadingUrlId, queue, favorites, next, prev } = usePlayer()
@@ -49,68 +55,72 @@ export default function TitleBar({ view, onView }: TitleBarProps) {
         <span className="brand-name">GUAQ</span>
       </div>
 
-      <nav className="titlebar-tabs" aria-label="主视图">
-        {TABS.map(({ key, label, Icon }) => (
-          <button
-            key={key}
-            type="button"
-            className={`tab glass-soft${activeView === key ? ' on' : ''}`}
-            aria-current={activeView === key ? 'page' : undefined}
-            // 窄窗口下 CSS 会隐藏文字标签只留图标，故显式给出可访问名
-            aria-label={label}
-            title={label}
-            onClick={() => onView(key)}
-          >
-            <Icon size={14} strokeWidth={2} />
-            <span className="tab-label">{label}</span>
-            {key === 'queue' && queue.length > 0 && <i className="tab-count">{queue.length}</i>}
-            {key === 'likes' && favorites.length > 0 && (
-              <i className="tab-count">{favorites.length}</i>
-            )}
-          </button>
-        ))}
-      </nav>
+      {!gate && (
+        <nav className="titlebar-tabs" aria-label="主视图">
+          {TABS.map(({ key, label, Icon }) => (
+            <button
+              key={key}
+              type="button"
+              className={`tab glass-soft${activeView === key ? ' on' : ''}`}
+              aria-current={activeView === key ? 'page' : undefined}
+              // 窄窗口下 CSS 会隐藏文字标签只留图标，故显式给出可访问名
+              aria-label={label}
+              title={label}
+              onClick={() => onView(key)}
+            >
+              <Icon size={14} strokeWidth={2} />
+              <span className="tab-label">{label}</span>
+              {key === 'queue' && queue.length > 0 && <i className="tab-count">{queue.length}</i>}
+              {key === 'likes' && favorites.length > 0 && (
+                <i className="tab-count">{favorites.length}</i>
+              )}
+            </button>
+          ))}
+        </nav>
+      )}
 
-      <div className="titlebar-now">
-        {currentSong ? (
-          <>
-            <div className="np-switch">
-              <button
-                type="button"
-                className="icon-btn ghost"
-                title="上一曲"
-                aria-label="上一曲"
-                onClick={() => prev()}
-              >
-                <SkipBack size={15} strokeWidth={2} fill="currentColor" />
-              </button>
-              <button
-                type="button"
-                className="icon-btn ghost"
-                title="下一曲"
-                aria-label="下一曲"
-                onClick={() => next()}
-              >
-                <SkipForward size={15} strokeWidth={2} fill="currentColor" />
-              </button>
-            </div>
-            <span className={`eq-dot${playing ? ' playing' : ''}`} aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </span>
-            <span className="truncate now-text">
-              <b>{currentSong.name}</b>
-              <em>
-                {currentSong.artists} · {formatTime(currentSong.duration)}
-                {loadingUrlId !== null ? ' · 取源中…' : ''}
-              </em>
-            </span>
-          </>
-        ) : (
-          <span className="now-text dim">未在播放</span>
-        )}
-      </div>
+      {!gate && (
+        <div className="titlebar-now">
+          {currentSong ? (
+            <>
+              <div className="np-switch">
+                <button
+                  type="button"
+                  className="icon-btn ghost"
+                  title="上一曲"
+                  aria-label="上一曲"
+                  onClick={() => prev()}
+                >
+                  <SkipBack size={15} strokeWidth={2} fill="currentColor" />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn ghost"
+                  title="下一曲"
+                  aria-label="下一曲"
+                  onClick={() => next()}
+                >
+                  <SkipForward size={15} strokeWidth={2} fill="currentColor" />
+                </button>
+              </div>
+              <span className={`eq-dot${playing ? ' playing' : ''}`} aria-hidden="true">
+                <i />
+                <i />
+                <i />
+              </span>
+              <span className="truncate now-text">
+                <b>{currentSong.name}</b>
+                <em>
+                  {currentSong.artists} · {formatTime(currentSong.duration)}
+                  {loadingUrlId !== null ? ' · 取源中…' : ''}
+                </em>
+              </span>
+            </>
+          ) : (
+            <span className="now-text dim">未在播放</span>
+          )}
+        </div>
+      )}
 
       {guaq?.isDesktop && (
         <div className="win-ctrls">

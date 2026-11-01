@@ -1,0 +1,891 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GUAQ · 唱片波纹形态模板</title>
+    <style>
+      :root {
+        --bg: #07070c;
+        --panel: rgba(255, 255, 255, 0.038);
+        --line: rgba(255, 255, 255, 0.075);
+        --text-hi: #f0f0f5;
+        --text-mid: #9c9caa;
+        --text-low: #66667a;
+        --acc: #6ee7c4;
+        --acc2: #a78bfa;
+        --warm: #d9c8a8;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text-hi);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      /* 页面底光：与播放器一致的液态玻璃氛围 */
+      body::before {
+        content: '';
+        position: fixed;
+        inset: -20% -10% auto -10%;
+        height: 70vh;
+        background:
+          radial-gradient(38% 52% at 24% 34%, rgba(110, 231, 196, 0.13), transparent 70%),
+          radial-gradient(34% 46% at 74% 22%, rgba(167, 139, 250, 0.13), transparent 70%);
+        pointer-events: none;
+        z-index: 0;
+      }
+
+      .wrap {
+        position: relative;
+        z-index: 1;
+        max-width: 1180px;
+        margin: 0 auto;
+        padding: 34px 28px 64px;
+      }
+
+      header.head {
+        display: flex;
+        align-items: flex-end;
+        gap: 16px;
+        flex-wrap: wrap;
+        margin-bottom: 26px;
+      }
+
+      .head h1 {
+        margin: 0;
+        font-size: 21px;
+        font-weight: 650;
+        letter-spacing: 0.01em;
+      }
+
+      .head p {
+        margin: 6px 0 0;
+        font-size: 12.5px;
+        color: var(--text-mid);
+      }
+
+      .tools {
+        margin-left: auto;
+        display: flex;
+        gap: 8px;
+      }
+
+      button {
+        font: inherit;
+        font-size: 12.5px;
+        color: var(--text-hi);
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 99px;
+        padding: 7px 14px;
+        cursor: pointer;
+        transition:
+          background 0.18s ease,
+          border-color 0.18s ease;
+      }
+
+      button:hover {
+        background: rgba(255, 255, 255, 0.075);
+        border-color: rgba(255, 255, 255, 0.16);
+      }
+
+      button.on {
+        color: #06120f;
+        background: var(--acc);
+        border-color: transparent;
+      }
+
+      /* ── 主图：推荐成片 ── */
+      .hero {
+        display: grid;
+        grid-template-columns: 460px minmax(0, 1fr);
+        gap: 26px;
+        align-items: center;
+        padding: 20px;
+        border-radius: 20px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        margin-bottom: 22px;
+      }
+
+      @media (max-width: 900px) {
+        .hero {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+
+      .hero h2 {
+        margin: 0 0 10px;
+        font-size: 15.5px;
+        font-weight: 600;
+      }
+
+      .hero h2 em {
+        font-style: normal;
+        font-size: 11px;
+        font-weight: 500;
+        color: #06120f;
+        background: var(--acc);
+        border-radius: 99px;
+        padding: 2px 8px;
+        margin-left: 8px;
+        vertical-align: 2px;
+      }
+
+      .hero p {
+        margin: 0 0 10px;
+        font-size: 12.5px;
+        line-height: 1.72;
+        color: var(--text-mid);
+      }
+
+      .hero p b {
+        font-weight: 550;
+        color: var(--text-hi);
+      }
+
+      .spec {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 14px;
+      }
+
+      .spec span {
+        font-size: 11.5px;
+        color: var(--text-mid);
+        padding: 4px 9px;
+        border-radius: 99px;
+        background: rgba(255, 255, 255, 0.045);
+        border: 1px solid var(--line);
+      }
+
+      /* ── 舞台：canvas 波纹 + CSS 黑胶 ── */
+      .stage {
+        position: relative;
+        aspect-ratio: 1;
+        border-radius: 18px;
+        overflow: hidden;
+        background:
+          radial-gradient(62% 62% at 50% 46%, rgba(110, 231, 196, 0.07), transparent 72%),
+          linear-gradient(170deg, #101019, #08080e 62%);
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+      }
+
+      .stage canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+
+      .disc {
+        position: absolute;
+        inset: 0;
+        margin: auto;
+        width: 66%;
+        aspect-ratio: 1;
+        border-radius: 50%;
+        background:
+          repeating-radial-gradient(
+            circle at 50% 50%,
+            rgba(255, 255, 255, 0.05) 0 1px,
+            transparent 1px 4px
+          ),
+          radial-gradient(circle at 38% 30%, #2a2a3c 0%, #14141f 46%, #0a0a11 100%);
+        box-shadow:
+          0 22px 54px rgba(0, 0, 0, 0.66),
+          0 0 0 1px rgba(255, 255, 255, 0.07),
+          inset 0 0 46px rgba(0, 0, 0, 0.5);
+      }
+
+      /* 盘面斜向反光 */
+      .disc::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: 50%;
+        background: linear-gradient(
+          128deg,
+          rgba(255, 255, 255, 0.14) 0%,
+          transparent 34%,
+          transparent 66%,
+          rgba(255, 255, 255, 0.06) 100%
+        );
+      }
+
+      /* 中心轴孔 */
+      .disc::after {
+        content: '';
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: 8%;
+        height: 8%;
+        transform: translate(-50%, -50%);
+        border-radius: 50%;
+        background: #07070c;
+        box-shadow:
+          inset 0 0 0 1px rgba(255, 255, 255, 0.14),
+          0 0 10px rgba(0, 0, 0, 0.7);
+      }
+
+      /* 封面（模板里用暖色渐变代替真实封面图） */
+      .disc i {
+        position: absolute;
+        inset: 31%;
+        border-radius: 50%;
+        background: linear-gradient(142deg, var(--warm), #a98f68 62%, #8a7350);
+        box-shadow:
+          0 0 0 1px rgba(255, 255, 255, 0.16),
+          0 5px 18px rgba(0, 0, 0, 0.5);
+        z-index: 2;
+      }
+
+      /* ── 四宫格 ── */
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(232px, 1fr));
+        gap: 16px;
+      }
+
+      .card {
+        border-radius: 16px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        padding: 12px;
+      }
+
+      .card .stage {
+        border-radius: 12px;
+      }
+
+      .card h3 {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        margin: 12px 2px 5px;
+        font-size: 13.5px;
+        font-weight: 600;
+      }
+
+      .card h3 em {
+        font-style: normal;
+        font-size: 10px;
+        font-weight: 500;
+        letter-spacing: 0.04em;
+        color: var(--acc2);
+        border: 1px dashed rgba(167, 139, 250, 0.45);
+        border-radius: 4px;
+        padding: 1px 5px;
+      }
+
+      .card p {
+        margin: 0 2px;
+        font-size: 12px;
+        line-height: 1.66;
+        color: var(--text-mid);
+      }
+
+      .card dl {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 10px;
+        margin: 9px 2px 0;
+        font-size: 11px;
+        color: var(--text-low);
+      }
+
+      .card dt {
+        color: var(--text-low);
+      }
+
+      .card dd {
+        margin: 0;
+        color: var(--text-mid);
+      }
+
+      footer.foot {
+        margin-top: 30px;
+        padding-top: 18px;
+        border-top: 1px solid var(--line);
+        font-size: 12px;
+        line-height: 1.8;
+        color: var(--text-low);
+      }
+
+      footer.foot b {
+        font-weight: 550;
+        color: var(--text-mid);
+      }
+
+      footer.foot code {
+        font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+        font-size: 11px;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--text-mid);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header class="head">
+        <div class="head">
+          <h1>唱片波纹形态模板</h1>
+          <p>柱子已删。四种波纹共用同一份频谱数据，只改画法。</p>
+        </div>
+        <div class="tools">
+          <button id="btn-play" class="on">运行中</button>
+          <button id="btn-audio">试听合成鼓点</button>
+        </div>
+      </header>
+
+      <section class="hero">
+        <div class="stage" data-mode="hybrid">
+          <canvas></canvas>
+          <div class="disc"><i></i></div>
+        </div>
+        <div>
+          <h2>推荐成片：轮廓 + 年轮 + 脉搏<em>我的选择</em></h2>
+          <p>
+            三种元素各管一件事：<b>轮廓</b>始终贴着唱片边缘，表达「这首歌的频段分布」——低频鼓包、高频细密；<b>年轮</b>在每一拍留下一道静态细环，越听越密，像水波慢慢平息；<b>脉搏</b>只在重拍发亮，一秒就把注意力拉回来。
+          </p>
+          <p>
+            之所以要叠三层，是因为单用一种都会偏：只有轮廓太静，只有脉搏看不出音乐内容，只有涟漪像装饰。三层共用一个 <code>readSpectrumBars(48)</code>，取数成本不变。
+          </p>
+          <div class="spec">
+            <span>取数 1 次/帧</span>
+            <span>绘制 3 层</span>
+            <span>窗口最小化时不跳帧</span>
+            <span>随封面主色变色</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="grid">
+        <article class="card">
+          <div class="stage" data-mode="ripple">
+            <canvas></canvas>
+            <div class="disc"><i></i></div>
+          </div>
+          <h3>涟漪</h3>
+          <p>几圈常驻同心环，能量只改亮度和一点点半径。最省事，但也最"装饰"——和唱片背后已有的光晕呼吸重复。</p>
+          <dl>
+            <dt>数据</dt>
+            <dd>总能量</dd>
+            <dt>成本</dt>
+            <dd>纯 CSS 可复刻</dd>
+          </dl>
+        </article>
+
+        <article class="card">
+          <div class="stage" data-mode="pulse">
+            <canvas></canvas>
+            <div class="disc"><i></i></div>
+          </div>
+          <h3>脉搏<em>推荐</em></h3>
+          <p>每一拍弹出一圈，边线故意做了 ±1.8px 的手绘抖动——不是标准圆，读起来像水面而不是 CAD 图形。</p>
+          <dl>
+            <dt>数据</dt>
+            <dd>低频上升速率</dd>
+            <dt>成本</dt>
+            <dd>约 50 行</dd>
+          </dl>
+        </article>
+
+        <article class="card">
+          <div class="stage" data-mode="wave">
+            <canvas></canvas>
+            <div class="disc"><i></i></div>
+          </div>
+          <h3>声波轮廓</h3>
+          <p>48 段频段值决定的闭环，用样条平滑。唯一保留"低频鼓包 / 高频细密"的信息，但单用偏安静。</p>
+          <dl>
+            <dt>数据</dt>
+            <dd>48 段全频谱</dd>
+            <dt>成本</dt>
+            <dd>约 70 行</dd>
+          </dl>
+        </article>
+
+        <article class="card">
+          <div class="stage" data-mode="rings">
+            <canvas></canvas>
+            <div class="disc"><i></i></div>
+          </div>
+          <h3>年轮<em>创新</em></h3>
+          <p>每一拍留下的环不消失，而是停住、慢慢变淡。听十分钟，唱片外会积下一圈圈声纹——这是"这张专辑的样子"。</p>
+          <dl>
+            <dt>数据</dt>
+            <dd>每拍力度</dd>
+            <dt>成本</dt>
+            <dd>约 40 行 + 数组</dd>
+          </dl>
+        </article>
+      </section>
+
+      <footer class="foot">
+        <b>移植说明</b>：四种画法都只依赖一个数据契约
+        <code>{ bars: Float32Array(48), energy, bass, kick }</code>，在 React 里由
+        <code>readSpectrumBars()</code> 拼出来即可。绘制全部走 canvas 的
+        <code>clearRect + stroke</code>，每帧直接写画布、不进 React 状态——与现有
+        <code>Spectrum.tsx</code> 用 rAF 直接写 DOM style 是同一条思路。音符数据默认来自内置模拟器；点「试听合成鼓点」会切到真实 <code>AnalyserNode</code>（1024 FFT + 对数频段 + 粉噪补偿 + 静音门控，与项目口径一致），用来验证真音乐下的响应。
+      </footer>
+    </div>
+
+    <script>
+      ;(() => {
+        const TAU = Math.PI * 2
+        const ACC = '110,231,196'
+        const ACC2 = '167,139,250'
+        const COUNT = 48
+
+        // ── 舞台初始化 ──────────────────────────────────────────────
+        const stages = []
+        for (const el of document.querySelectorAll('.stage')) {
+          const canvas = el.querySelector('canvas')
+          stages.push({
+            el,
+            canvas,
+            ctx: canvas.getContext('2d'),
+            mode: el.dataset.mode,
+            w: 0,
+            h: 0,
+            st: {
+              noise: makeNoise(64),
+              bars: new Float32Array(COUNT),
+              pulses: [],
+              rings: [],
+            },
+          })
+        }
+
+        /** 固定种子的噪声：让波纹边缘的抖动稳定（否则每帧重新随机会像电流毛刺） */
+        function makeNoise(n) {
+          const out = new Float32Array(n)
+          let s = 20261030
+          for (let i = 0; i < n; i++) {
+            s = (s * 1664525 + 1013904223) >>> 0
+            out[i] = (s / 4294967296) * 2 - 1
+          }
+          return out
+        }
+
+        /** 画布随容器尺寸重算，按 DPR 放大以免模糊 */
+        function fit(s) {
+          const dpr = Math.min(2, window.devicePixelRatio || 1)
+          const r = s.el.getBoundingClientRect()
+          if (r.width === 0) return
+          s.w = r.width
+          s.h = r.height
+          s.canvas.width = Math.round(r.width * dpr)
+          s.canvas.height = Math.round(r.height * dpr)
+          s.ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+        }
+
+        const ro = new ResizeObserver(() => stages.forEach(fit))
+        stages.forEach((s) => {
+          fit(s)
+          ro.observe(s.el)
+        })
+
+        // ── 频谱数据：模拟器 ────────────────────────────────────────
+        const SIM = { t0: performance.now(), bpm: 96, prevBass: 0, lastKick: -1 }
+
+        function simBars(now) {
+          const t = (now - SIM.t0) / 1000
+          const beat = 60 / SIM.bpm
+          const phase = (t / beat) % 1
+          const hatPhase = (t / (beat / 2)) % 1
+          const kickEnv = Math.exp(-phase * 7.5)
+          const hatEnv = Math.exp(-hatPhase * 24)
+          // 「副歌」宏观起伏：约 11 秒一轮。原本 27 秒，看两眼就走了、看不出强弱变化
+          const macro = 0.58 + 0.42 * (0.5 + 0.5 * Math.sin(t * 0.57))
+
+          const bars = new Float32Array(COUNT)
+          for (let i = 0; i < COUNT; i++) {
+            const x = i / (COUNT - 1)
+            let v = Math.pow(1 - x, 0.9) * 0.42 + 0.09
+            if (x < 0.2) v += kickEnv * 0.46 * (1 - x / 0.2)
+            // 中频：人声/乐器位置，缓慢游走
+            v += 0.11 * (0.5 + 0.5 * Math.sin(t * 1.6 + i * 0.45)) * Math.exp(-Math.pow((x - 0.44) / 0.2, 2))
+            if (x > 0.52) v += hatEnv * 0.4 * Math.min(1, (x - 0.52) / 0.4)
+            bars[i] = Math.max(0, Math.min(1, v * macro))
+          }
+          return bars
+        }
+
+        // ── 频谱数据：真实音频（口径与项目 spectrumBands.ts 一致） ──
+        const audio = { ctx: null, an: null, buf: null, playing: false }
+
+        function realBars() {
+          const { an, buf } = audio
+          if (!an || !buf) return null
+          an.getByteFrequencyData(buf)
+          const binHz = audio.ctx.sampleRate / an.fftSize
+          const FMIN = 40
+          const FMAX = 16000
+          const MIN_DB = -85
+          const MAX_DB = -12
+          const out = new Float32Array(COUNT)
+          for (let b = 0; b < COUNT; b++) {
+            const f0 = FMIN * Math.pow(FMAX / FMIN, b / COUNT)
+            const f1 = FMIN * Math.pow(FMAX / FMIN, (b + 1) / COUNT)
+            const lo = Math.max(1, Math.floor(f0 / binHz))
+            const hi = Math.max(lo + 1, Math.ceil(f1 / binHz))
+            let sum = 0
+            let n = 0
+            for (let i = lo; i < Math.min(hi, buf.length); i++) {
+              sum += buf[i]
+              n++
+            }
+            const byte = n ? sum / n : 0
+            // 粉噪补偿：+3dB/oct（锚点 100Hz，封顶 15dB），并做静音软门控
+            let db = MIN_DB + (byte / 255) * (MAX_DB - MIN_DB)
+            const oct = Math.log2(Math.max(60, Math.sqrt(f0 * f1)) / 100)
+            if (oct > 0) db += Math.min(15, 3 * oct)
+            const gate = Math.max(0, Math.min(1, (byte - 12) / 36))
+            const boosted = ((db - MIN_DB) / (MAX_DB - MIN_DB)) * 255
+            out[b] = Math.max(0, Math.min(1, (byte + (boosted - byte) * gate) / 255))
+          }
+          return out
+        }
+
+        // ── 统一数据帧（所有舞台共用，一帧只算一次） ────────────────
+        const frame = { bars: new Float32Array(COUNT), energy: 0, bass: 0, kick: false }
+
+        function buildFrame(now) {
+          const real = audio.playing ? realBars() : null
+          const bars = real || simBars(now)
+          frame.bars = bars
+
+          let total = 0
+          for (let i = 0; i < COUNT; i++) total += bars[i]
+          const bassN = Math.max(2, Math.round(COUNT * 0.12))
+          let bass = 0
+          for (let i = 0; i < bassN; i++) bass += bars[i]
+          bass /= bassN
+
+          frame.bass = bass
+          frame.energy = Math.min(1, (bass * 0.62 + (total / COUNT) * 0.62) * 1.25)
+
+          // 鼓点判定：低频相对上一帧的「跳变」而不是绝对值——
+          // 固定阈值在安静的歌里判不出、在电音里每秒都判成鼓点
+          const jump = bass - SIM.prevBass
+          // 绝对阈值 + 相对阈值：只看 0.075 的话，安静段整段判不出鼓点；
+          // 只看相对值的话，底噪抖动会被当成拍子。两者取或，再靠 130ms 冷却防连击
+          SIM.kick = (jump > 0.075 || jump > bass * 0.22) && jump > 0.02 && now - SIM.lastKick > 130
+          if (SIM.kick) SIM.lastKick = now
+          frame.kick = SIM.kick
+          SIM.prevBass = bass
+          return frame
+        }
+
+        // ── 基础绘制原语 ────────────────────────────────────────────
+        function ring(ctx, cx, cy, r, color, lw) {
+          ctx.beginPath()
+          ctx.arc(cx, cy, Math.max(1, r), 0, TAU)
+          ctx.strokeStyle = color
+          ctx.lineWidth = lw
+          ctx.stroke()
+        }
+
+        /** 带手绘抖动的环：避免「CAD 正圆」的机械感 */
+        function wobbly(ctx, cx, cy, r, color, lw, noise) {
+          const n = noise.length
+          ctx.beginPath()
+          for (let i = 0; i <= n; i++) {
+            const k = i % n
+            const a = (i / n) * TAU
+            const rr = Math.max(1, r + noise[k] * 1.8)
+            const x = cx + Math.cos(a) * rr
+            const y = cy + Math.sin(a) * rr
+            if (i === 0) ctx.moveTo(x, y)
+            else ctx.lineTo(x, y)
+          }
+          ctx.closePath()
+          ctx.strokeStyle = color
+          ctx.lineWidth = lw
+          ctx.stroke()
+        }
+
+        /** 闭合 Catmull-Rom → 三次贝塞尔，让频段点连成连贯曲线 */
+        function smoothClosed(ctx, pts) {
+          const n = pts.length
+          ctx.beginPath()
+          ctx.moveTo(pts[0].x, pts[0].y)
+          for (let i = 0; i < n; i++) {
+            const p0 = pts[(i - 1 + n) % n]
+            const p1 = pts[i]
+            const p2 = pts[(i + 1) % n]
+            const p3 = pts[(i + 2) % n]
+            ctx.bezierCurveTo(
+              p1.x + (p2.x - p0.x) / 6,
+              p1.y + (p2.y - p0.y) / 6,
+              p2.x - (p3.x - p1.x) / 6,
+              p2.y - (p3.y - p1.y) / 6,
+              p2.x,
+              p2.y,
+            )
+          }
+          ctx.closePath()
+        }
+
+        // ── 四种画法 ────────────────────────────────────────────────
+        const DRAW = {
+          ripple(s, ctx, cx, cy, R, f, t) {
+            const e = f.energy
+            for (let i = 0; i < 3; i++) {
+              const ph = ((t * 0.3 + i / 3) % 1 + 1) % 1
+              const r = Math.min(s.maxR, R + 5 + ph * (22 + e * 16))
+              const a = (0.13 + e * 0.52) * (1 - ph * 0.68)
+              ring(ctx, cx, cy, r, `rgba(${ACC},${a.toFixed(3)})`, 1.1)
+            }
+          },
+
+          pulse(s, ctx, cx, cy, R, f, t, dt) {
+            const list = s.st.pulses
+            if (f.kick) list.push({ r: R - 2, life: 1, str: 0.45 + f.bass * 0.55 })
+            for (let i = list.length - 1; i >= 0; i--) {
+              const p = list[i]
+              // 扩散速度放慢 + 寿命拉长：原本 0.85s 内就消失，单圈只在 40% 时间里可见，
+              // 静态看像「没在动」。现在 1.05s 走完，两拍之间有交叠，观感连续
+              p.r += (64 + 150 * p.str) * dt
+              p.life -= dt / 1.05
+              if (p.life <= 0 || p.r > s.maxR) {
+                list.splice(i, 1)
+                continue
+              }
+              const a = Math.pow(p.life, 1.15) * 0.9
+              wobbly(
+                ctx,
+                cx,
+                cy,
+                p.r,
+                `rgba(${ACC},${a.toFixed(3)})`,
+                (1.0 + p.life * 3.0) * (0.7 + p.str),
+                s.st.noise,
+              )
+            }
+          },
+
+          wave(s, ctx, cx, cy, R, f, t, dt) {
+            const n = 48
+            const bars = s.st.bars
+            const src = f.bars
+            const stride = src.length / n
+            // 按本帧峰值归一化：不归一化时，间奏段所有值都低于 0.1，
+            // 乘上振幅后轮廓几乎就是正圆，看不出「在跳」
+            let peak = 0.16
+            for (let i = 0; i < src.length; i++) if (src[i] > peak) peak = src[i]
+            for (let i = 0; i < n; i++) {
+              const target = Math.min(1.15, src[Math.min(src.length - 1, Math.round(i * stride))] / peak)
+              // 时间平滑：attack 快、release 慢，避免轮廓抽动
+              const k = target > bars[i] ? Math.min(1, dt * 22) : Math.min(1, dt * 7)
+              bars[i] += (target - bars[i]) * k
+            }
+            const pts = []
+            for (let i = 0; i < n; i++) {
+              const v = bars[(i - 1 + n) % n] * 0.26 + bars[i] * 0.48 + bars[(i + 1) % n] * 0.26
+              // 0.7 次幂：把 3 倍的动态压到 1.9 倍，中高频的小起伏才看得见，
+              // 同时低频仍是最鼓的那一段（保留「低频鼓包」的语义）
+              const a = (i / n) * TAU - Math.PI / 2
+              const r = R + 3 + Math.pow(v, 0.7) * R * 0.3
+              pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r })
+            }
+            smoothClosed(ctx, pts)
+            ctx.strokeStyle = `rgba(${ACC},0.13)`
+            ctx.lineWidth = 7
+            ctx.stroke()
+            smoothClosed(ctx, pts)
+            ctx.strokeStyle = `rgba(${ACC},0.82)`
+            ctx.lineWidth = 1.7
+            ctx.stroke()
+          },
+
+          rings(s, ctx, cx, cy, R, f, t, dt) {
+            const list = s.st.rings
+            if (f.kick) {
+              list.push({ born: t, str: 0.4 + f.bass * 0.6 })
+              if (list.length > 10) list.shift()
+            }
+            for (let i = list.length - 1; i >= 0; i--) {
+              const g = list[i]
+              const age = t - g.born
+              if (age > 7) {
+                list.splice(i, 1)
+                continue
+              }
+              // 快速外扩后停住：像水波推出去再平息
+              const r = R + 6 + (1 - Math.exp(-age * 1.9)) * R * 0.4
+              const a = Math.pow(Math.max(0, 1 - age / 7), 1.3) * 0.5 * g.str
+              ring(ctx, cx, cy, r, `rgba(${ACC2},${a.toFixed(3)})`, 0.8 + g.str * 1.2)
+            }
+          },
+
+          hybrid(s, ctx, cx, cy, R, f, t, dt) {
+            // 1) 低频辉光：贴在唱片外缘，重拍时外扩
+            const glowR = R + 16 + f.bass * 30
+            const g = ctx.createRadialGradient(cx, cy, R * 0.86, cx, cy, glowR)
+            g.addColorStop(0, `rgba(${ACC},${(0.14 + f.bass * 0.26).toFixed(3)})`)
+            g.addColorStop(1, `rgba(${ACC},0)`)
+            ctx.fillStyle = g
+            ctx.beginPath()
+            ctx.arc(cx, cy, glowR, 0, TAU)
+            ctx.fill()
+
+            // 2) 年轮做底（压暗，避免抢主体）
+            ctx.globalAlpha = 0.42
+            DRAW.rings(s, ctx, cx, cy, R, f, t, dt)
+            ctx.globalAlpha = 1
+
+            // 3) 轮廓做中间层
+            ctx.globalAlpha = 0.62
+            DRAW.wave(s, ctx, cx, cy, R, f, t, dt)
+            ctx.globalAlpha = 1
+
+            // 4) 脉搏最亮
+            DRAW.pulse(s, ctx, cx, cy, R, f, t, dt)
+          },
+        }
+
+        // ── 主循环 ──────────────────────────────────────────────────
+        let running = true
+        let last = performance.now()
+
+        function loop(now) {
+          const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000))
+          last = now
+          if (running) {
+            const f = buildFrame(now)
+            const t = now / 1000
+            for (const s of stages) {
+              if (!s.w) continue
+              s.ctx.clearRect(0, 0, s.w, s.h)
+              const R = Math.min(s.w, s.h) * 0.33
+              // 安全半径：环超出画布会被硬切出一条直边，必须在这里兜住
+              s.maxR = Math.min(s.w, s.h) * 0.47
+              DRAW[s.mode](s, s.ctx, s.w / 2, s.h / 2, R, f, t, dt)
+            }
+          }
+          requestAnimationFrame(loop)
+        }
+        requestAnimationFrame(loop)
+
+        // ── 控制条 ──────────────────────────────────────────────────
+        const btnPlay = document.getElementById('btn-play')
+        btnPlay.addEventListener('click', () => {
+          running = !running
+          btnPlay.classList.toggle('on', running)
+          btnPlay.textContent = running ? '运行中' : '已暂停'
+        })
+
+        // ── 真实音频：页内合成鼓点，零外部资源 ──────────────────────
+        const btnAudio = document.getElementById('btn-audio')
+
+        function makeNoiseBuffer(ctx) {
+          const len = ctx.sampleRate
+          const buf = ctx.createBuffer(1, len, ctx.sampleRate)
+          const d = buf.getChannelData(0)
+          for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1
+          return buf
+        }
+
+        function kickAt(ctx, dest, t) {
+          const o = ctx.createOscillator()
+          const g = ctx.createGain()
+          o.frequency.setValueAtTime(132, t)
+          o.frequency.exponentialRampToValueAtTime(46, t + 0.14)
+          g.gain.setValueAtTime(0.0001, t)
+          g.gain.linearRampToValueAtTime(1, t + 0.006)
+          g.gain.exponentialRampToValueAtTime(0.001, t + 0.24)
+          o.connect(g)
+          g.connect(dest)
+          o.start(t)
+          o.stop(t + 0.28)
+        }
+
+        function hatAt(ctx, dest, noise, t) {
+          const src = ctx.createBufferSource()
+          src.buffer = noise
+          const hp = ctx.createBiquadFilter()
+          hp.type = 'highpass'
+          hp.frequency.value = 7200
+          const g = ctx.createGain()
+          g.gain.setValueAtTime(0.34, t)
+          g.gain.exponentialRampToValueAtTime(0.001, t + 0.055)
+          src.connect(hp)
+          hp.connect(g)
+          g.connect(dest)
+          src.start(t, Math.random() * 0.6, 0.08)
+        }
+
+        function bassAt(ctx, dest, t, hz) {
+          const o = ctx.createOscillator()
+          const lp = ctx.createBiquadFilter()
+          const g = ctx.createGain()
+          o.type = 'sawtooth'
+          o.frequency.value = hz
+          lp.type = 'lowpass'
+          lp.frequency.value = 320
+          g.gain.setValueAtTime(0.0001, t)
+          g.gain.linearRampToValueAtTime(0.5, t + 0.02)
+          g.gain.exponentialRampToValueAtTime(0.001, t + 0.42)
+          o.connect(lp)
+          lp.connect(g)
+          g.connect(dest)
+          o.start(t)
+          o.stop(t + 0.46)
+        }
+
+        btnAudio.addEventListener('click', async () => {
+          if (!audio.ctx) {
+            const ctx = new AudioContext()
+            const master = ctx.createGain()
+            master.gain.value = 0.16
+            const an = ctx.createAnalyser()
+            an.fftSize = 1024
+            an.smoothingTimeConstant = 0.72
+            an.minDecibels = -85
+            an.maxDecibels = -12
+            master.connect(an)
+            an.connect(ctx.destination)
+
+            const noise = makeNoiseBuffer(ctx)
+            let beat = 0
+            let next = ctx.currentTime + 0.12
+            const beatSec = 60 / 96
+            // 用「提前 0.3s 排程」而不是 setInterval 直接触发，避免主线程抖动导致节奏不稳
+            const timer = setInterval(() => {
+              while (next < ctx.currentTime + 0.3) {
+                kickAt(ctx, master, next)
+                if (beat % 2 === 1) hatAt(ctx, master, noise, next)
+                if (beat % 4 === 0) bassAt(ctx, master, next, 55)
+                if (beat % 4 === 2) bassAt(ctx, master, next, 73.42)
+                next += beatSec
+                beat++
+              }
+            }, 60)
+
+            Object.assign(audio, { ctx, an, buf: new Uint8Array(an.frequencyBinCount), timer })
+          }
+          await audio.ctx.resume()
+          audio.playing = !audio.playing
+          btnAudio.classList.toggle('on', audio.playing)
+          btnAudio.textContent = audio.playing ? '正在试听（点击停止）' : '试听合成鼓点'
+        })
+      })()
+    </script>
+  </body>
+</html>

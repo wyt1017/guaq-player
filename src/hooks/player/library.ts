@@ -78,3 +78,103 @@ export function removeFromPlaylist(pid: string, songKey: string): void {
   savePlaylists(playerState.playlists)
   markDirty()
 }
+
+// ── 云端恢复 ──────────────────────────────────────────────────────────
+// 从 guaq_blobs 拉回来的整包并入本地。三条硬约束：
+//
+//  1. **只增不删**。本地已有的条目一律保留，远端只用来补齐缺失的部分。
+//     用户对「不许删听歌历史」的要求同样适用于收藏：恢复操作绝不能变成
+//     「用一份旧快照覆盖当前数据」。
+//  2. **本地版本优先**。同一首歌本地和云端都有时，保留本地那份 ——
+//     本地是正在使用的活跃数据（封面/时长可能是后补的），云端是历史快照。
+//  3. **远端数据一律先清洗再入库**。云端 JSON 可能被手改过、可能是旧版本结构，
+//     脏对象进了 playerState 会让收藏页渲染时抛异常。
+
+export interface ImportResult {
+  addedFavorites: number
+  addedPlaylists: number
+  addedSongs: number
+}
+
+/** 宽松校验：云端回来的条目只要求「能算出主键 + 有歌名」 */
+function toSong(raw: unknown): Song | null {
+  if (!raw || typeof raw !== 'object') return null
+  const s = raw as Partial<Song>
+  if (s.id === undefined || s.id === null || s.id === '') return null
+  if (typeof s.name !== 'string' || !s.name.trim()) return null
+  if (typeof s.source !== 'string' || !s.source) return null
+  return s as Song
+}
+
+function toPlaylist(raw: unknown): Playlist | null {
+  if (!raw || typeof raw !== 'object') return null
+  const p = raw as Partial<Playlist>
+  if (typeof p.id !== 'string' || !p.id) return null
+  if (typeof p.name !== 'string' || !p.name.trim()) return null
+  const songs = Array.isArray(p.songs)
+    ? p.songs.map(toSong).filter((s): s is Song => s !== null)
+    : []
+  return { id: p.id, name: p.name, songs }
+}
+
+/**
+ * 把云端备份并入本地收藏与歌单（并集，不覆盖、不删除）。
+ * @returns 本次实际新增的数量，供界面提示「恢复了多少」
+ */
+export function importLibrary(remote: { favorites?: unknown; playlists?: unknown }): ImportResult {
+  let addedFavorites = 0
+  let addedPlaylists = 0
+  let addedSongs = 0
+
+  // ── 收藏：按复合主键补缺失 ──
+  const remoteFavs = Array.isArray(remote.favorites)
+    ? remote.favorites.map(toSong).filter((s): s is Song => s !== null)
+    : []
+  if (remoteFavs.length) {
+    const have = new Set(playerState.favorites.map((s) => keyOf(s)))
+    const added: Song[] = []
+    for (const s of remoteFavs) {
+      const k = keyOf(s)
+      if (have.has(k)) continue
+      have.add(k)
+      added.push(s)
+    }
+    if (added.length) {
+      playerState.favorites = [...playerState.favorites, ...added]
+      saveFavorites(playerState.favorites)
+      addedFavorites = added.length
+    }
+  }
+
+  // ── 歌单：同 id 的合并歌曲，本地没有的整张加入 ──
+  const remotePls = Array.isArray(remote.playlists)
+    ? remote.playlists.map(toPlaylist).filter((p): p is Playlist => p !== null)
+    : []
+  if (remotePls.length) {
+    const next = [...playerState.playlists]
+    for (const rp of remotePls) {
+      const idx = next.findIndex((p) => p.id === rp.id)
+      if (idx < 0) {
+        // 远端整张歌单本地没有：直接加入（哪怕里面只有一首歌）
+        next.push(rp)
+        addedPlaylists++
+        addedSongs += rp.songs.length
+        continue
+      }
+      const local = next[idx]
+      const have = new Set(local.songs.map((s) => keyOf(s)))
+      const add = rp.songs.filter((s) => !have.has(keyOf(s)))
+      if (add.length) {
+        next[idx] = { ...local, songs: [...local.songs, ...add] }
+        addedSongs += add.length
+      }
+    }
+    if (addedPlaylists || addedSongs) {
+      playerState.playlists = next
+      savePlaylists(playerState.playlists)
+    }
+  }
+
+  if (addedFavorites || addedPlaylists || addedSongs) markDirty()
+  return { addedFavorites, addedPlaylists, addedSongs }
+}

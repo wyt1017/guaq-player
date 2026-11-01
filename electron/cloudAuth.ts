@@ -1,0 +1,133 @@
+// 账号：发码 → 验码 → 注册 → 登录 → 登出。
+//
+// 关于「为什么注册要过邮箱」：平台的 signup 接口不接受纯用户名密码
+// （实测 501 UNIMPLEMENTED: "you can not signup just by username and password"），
+// 只支持 email/phone + verification_token + username + password 的组合。
+// 所以注册必须收一次验证码；**之后登录走用户名密码，不再发邮件**。
+import { CLOUD_ENV, clearSession, cloudRequest, getSession, setSession } from './cloudClient'
+
+/** 会话摘要：渲染层只该看到这些，assess/refresh token 不出主进程 */
+export interface SessionInfo {
+  loggedIn: boolean
+  uid?: string
+  username?: string
+  /** 毫秒时间戳，界面可用它提示「登录状态即将过期」 */
+  expiresAt?: number
+}
+
+function toInfo(): SessionInfo {
+  const s = getSession()
+  if (!s) return { loggedIn: false }
+  return { loggedIn: true, uid: s.uid, username: s.username, expiresAt: s.expiresAt }
+}
+
+export function sessionInfo(): SessionInfo {
+  return toInfo()
+}
+
+interface TokenResponse {
+  access_token?: string
+  refresh_token?: string
+  expires_in?: number
+  sub?: string
+}
+
+/** 从认证接口的标准返回里落地会话；缺字段按失败处理，绝不存半个会话 */
+function adoptToken(json: TokenResponse | undefined, username: string) {
+  if (!json?.access_token || !json.refresh_token || !json.sub) {
+    clearSession()
+    return { ok: false as const, error: '登录响应缺少令牌字段', code: 'BAD_TOKEN' }
+  }
+  setSession({
+    accessToken: json.access_token,
+    refreshToken: json.refresh_token,
+    expiresAt: Date.now() + (json.expires_in ?? 7200) * 1000,
+    uid: json.sub,
+    username,
+  })
+  return { ok: true as const, session: toInfo() }
+}
+
+/** 发邮箱验证码。同一邮箱 60 秒一次、同 IP 每小时 10 次（平台硬限制） */
+export async function sendCode(email: string) {
+  const res = await cloudRequest<{
+    verification_id?: string
+    expires_in?: number
+    is_user?: boolean
+  }>('/auth/v1/verification', { method: 'POST', body: { email, target: 'ANY' } })
+  if (!res.ok || !res.data?.verification_id) {
+    return { ok: false as const, error: res.error ?? '验证码发送失败', code: res.code }
+  }
+  return {
+    ok: true as const,
+    verificationId: res.data.verification_id,
+    expiresIn: res.data.expires_in ?? 600,
+    /** true 表示该邮箱已注册过，应引导用户直接登录 */
+    isUser: res.data.is_user === true,
+  }
+}
+
+/** 校验验证码 → 换取一次性 verification_token（600 秒内有效） */
+export async function verifyCode(verificationId: string, code: string) {
+  const res = await cloudRequest<{ verification_token?: string; expires_in?: number }>(
+    '/auth/v1/verification/verify',
+    { method: 'POST', body: { verification_id: verificationId, verification_code: code } },
+  )
+  if (!res.ok || !res.data?.verification_token) {
+    return { ok: false as const, error: res.error ?? '验证码校验失败', code: res.code }
+  }
+  return { ok: true as const, verificationToken: res.data.verification_token }
+}
+
+/** 用户名的真实规则来自平台报错，比文档严格：小写字母开头 + 5~24 位，总长 6~25 */
+export const USERNAME_RE = /^[a-z][0-9a-z_-]{5,24}$/
+
+/** 注册并直接登录（邮箱只在这一步用到） */
+export async function signUp(args: {
+  email: string
+  verificationToken: string
+  username: string
+  password: string
+}): Promise<{ ok: boolean; session?: SessionInfo; error?: string; code?: string }> {
+  if (!USERNAME_RE.test(args.username)) {
+    return {
+      ok: false,
+      error: '用户名需小写字母开头、共 6-25 位，只能含 a-z 0-9 _ -',
+      code: 'BAD_USERNAME',
+    }
+  }
+  const res = await cloudRequest<TokenResponse>('/auth/v1/signup', {
+    method: 'POST',
+    body: {
+      email: args.email,
+      verification_token: args.verificationToken,
+      username: args.username,
+      password: args.password,
+    },
+  })
+  if (!res.ok) return { ok: false, error: res.error, code: res.code }
+  const adopted = adoptToken(res.data, args.username)
+  return adopted.ok ? { ok: true, session: adopted.session } : { ok: false, error: adopted.error }
+}
+
+/** 用户名密码登录（日常入口，不发邮件） */
+export async function signIn(args: {
+  username: string
+  password: string
+}): Promise<{ ok: boolean; session?: SessionInfo; error?: string; code?: string }> {
+  const res = await cloudRequest<TokenResponse>('/auth/v1/signin', {
+    method: 'POST',
+    body: { username: args.username, password: args.password, client_id: CLOUD_ENV },
+  })
+  if (!res.ok) return { ok: false, error: res.error, code: res.code }
+  const adopted = adoptToken(res.data, args.username)
+  return adopted.ok ? { ok: true, session: adopted.session } : { ok: false, error: adopted.error }
+}
+
+/** 登出：本地清会话即生效（令牌有效期短，无需服务端吊销） */
+export function signOut(): { ok: true } {
+  // silent：渲染层自己会切回未登录数据仓并整页重载，
+  // 这里再广播一次「已登出」只会让页面多刷一遍
+  clearSession({ silent: true })
+  return { ok: true }
+}

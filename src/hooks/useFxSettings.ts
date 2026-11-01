@@ -9,6 +9,7 @@
 // 完成后调用 syncFxToEngine() 补一次，保证重启后首歌也能正确生效。
 import { useSyncExternalStore } from 'react'
 import { fxChain } from '../lib/audio/fxChain'
+import { scopedKey } from '../lib/accountScope'
 import {
   DEFAULT_SPATIAL_RATE,
   EQ_BAND_COUNT,
@@ -82,7 +83,7 @@ function sanitizeEq(v: unknown): number[] {
 function loadSettings(): FxSettings {
   const d = defaultSettings()
   try {
-    const raw = localStorage.getItem(FX_SETTINGS_KEY)
+    const raw = localStorage.getItem(scopedKey(FX_SETTINGS_KEY))
     if (!raw) return d
     const parsed: unknown = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object') return d
@@ -155,7 +156,7 @@ function emit(): void {
 
 function persist(next: FxSettings): void {
   try {
-    localStorage.setItem(FX_SETTINGS_KEY, JSON.stringify(next))
+    localStorage.setItem(scopedKey(FX_SETTINGS_KEY), JSON.stringify(next))
   } catch {
     /* 隐私模式等忽略，仅保留内存态 */
   }

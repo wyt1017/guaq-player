@@ -15,6 +15,8 @@
 // 没有任何「这段收听发生在几点」的信息，24h×7d 的时段地图必须另存这份小时级数据。
 // 代价是 hours 只对「本版本之后」的收听生效（老存档没有这份数据，无法回填）。
 
+import { scopedKey } from './accountScope'
+
 export interface PlayStatsEntry {
   key: string
   name: string
@@ -72,7 +74,6 @@ interface StatsStore {
 
 const LS_STATS = 'guaq.stats'
 const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/
-
 // 正在收听的活跃时段：用于把「播放起始 → 现在」按真实墙钟累计进 seconds。
 // paused 表示用户暂停中：暂停期间停表（不计入），恢复时重新起算但不重复计次。
 // 必须区分「结算秒数」与「结束活跃段」——若暂停直接清空 active，恢复时
@@ -117,7 +118,8 @@ function sanitizeHours(raw: unknown): HourMap {
 
 function load(): StatsStore {
   try {
-    const raw = localStorage.getItem(LS_STATS)
+    // 账号分仓：不同账号的听歌历史互不可见，也不会互相污染上报
+    const raw = localStorage.getItem(scopedKey(LS_STATS))
     if (!raw) return emptyStore()
     const parsed = JSON.parse(raw) as Partial<StatsStore>
     if (!parsed || typeof parsed !== 'object') return emptyStore()
@@ -142,7 +144,7 @@ let quotaWarned = false
 
 function save(store: StatsStore): void {
   try {
-    localStorage.setItem(LS_STATS, JSON.stringify(store))
+    localStorage.setItem(scopedKey(LS_STATS), JSON.stringify(store))
   } catch (e) {
     if (!quotaWarned) {
       quotaWarned = true
@@ -338,9 +340,7 @@ function entriesOf(map: SongMap): PlayStatsEntry[] {
 export function summarize(store: StatsStore): StatsSummary {
   // 「今日」必须走 dayEntriesOf：天记录只有 plays/seconds，
   // 曲目名与封面要从 total 补齐，否则统计页今日榜首会变成空白行
-  const todayEntries = dayEntriesOf(store, dayKey()).filter(
-    (e) => e.seconds > 0 || e.plays > 0,
-  )
+  const todayEntries = dayEntriesOf(store, dayKey()).filter((e) => e.seconds > 0 || e.plays > 0)
 
   const topToday = [...todayEntries]
     .sort((a, b) => b.plays - a.plays || b.seconds - a.seconds)
@@ -717,6 +717,122 @@ export function localDayKey(d = new Date()): string {
   return dayKey(d)
 }
 
+/**
+ * 今日上报行：与云端 `guaq_daily` 字段一一对应。
+ *
+ * 为什么不直接上传整份存档：`days`/`total`/`hours` 是全量历史，几百首歌就是
+ * 几百 KB，每次同步都传一遍既慢又费额度；而云端只做「按天统计」，需要的
+ * 就是这一天的一行数字。曲目身份（name/artist/cover）不上云，也更符合
+ * 数据最小化的原则。
+ *
+ * 为什么是「当日累计」而不是「增量」：云端按 (user_id, day) 主键 upsert 覆盖，
+ * 同一个值传多少次结果都一样。若改成增量，任何一次重传（断网恢复、
+ * 定时器重叠、手动点同步）都会让时长翻倍，而且这种错很难从界面上看出来。
+ */
+export interface TodayRow {
+  /** YYYY-MM-DD（本地时区） */
+  day: string
+  seconds: number
+  plays: number
+  /** 当天听过的不同曲目数 */
+  songs: number
+  /** 24 个时段桶 */
+  hours: number[]
+}
+
+/** 把某一天的存档折算成一行上报数据（getTodayRow 与回填共用同一口径） */
+function rowOf(store: StatsStore, day: string): TodayRow {
+  const map = store.days[day] ?? {}
+  let seconds = 0
+  let plays = 0
+  for (const e of Object.values(map)) {
+    if (!e) continue
+    if (Number.isFinite(e.seconds)) seconds += e.seconds
+    if (Number.isFinite(e.plays)) plays += e.plays
+  }
+  const rawHours = store.hours[day]
+  return {
+    day,
+    seconds: Math.round(seconds),
+    plays,
+    songs: Object.keys(map).length,
+    hours: Array.from({ length: 24 }, (_, h) =>
+      rawHours && Number.isFinite(rawHours[h]) ? Math.round(rawHours[h]) : 0,
+    ),
+  }
+}
+
+export function getTodayRow(): TodayRow {
+  const store = load()
+  return rowOf(store, dayKey())
+}
+
+/**
+ * 本地全部（或最近 N 天）的日记录，用于登录后的**历史回填**。
+ *
+ * 为什么需要它：日常上报只传「今天」，所以昨天以前的数据永远上不了云 ——
+ * 用户开了三个月播放器再登录，后台的「近 30 天」实际只有登录之后那几天，
+ * 而他以为自己已经把历史同步过去了。这个落差双方都看不见。
+ *
+ * 回填是覆盖写（按 (用户, 日期) 主键 upsert），重复执行不会把数字算大，
+ * 所以不需要「只跑一次」的强保证，标记只用来省掉无谓的重复请求。
+ */
+export function getAllDailyRows(limitDays = 180): Array<TodayRow & { topSongs?: TopSong[] }> {
+  const store = load()
+  const today = dayKey()
+  const days = Object.keys(store.days)
+    .filter((k) => DAY_RE.test(k) && dayHasPlay(store.days[k]))
+    .sort()
+    .slice(-Math.max(1, limitDays))
+  return days.map((d) => {
+    const row = rowOf(store, d)
+    // 今天额外带上曲目榜：回填是覆盖写，不带上 top_songs 会把当天已经上报的
+    // 榜单冲成空，要等下一次定时上报（最多 5 分钟）才补得回来。
+    // 历史天本来就没有明细，留空即可。
+    return d === today ? { ...row, topSongs: getTodayTopSongs(10) } : row
+  })
+}
+
+/** 当天播放次数最多的一首（后台榜单用） */
+export interface TopSong {
+  key: string
+  name: string
+  artist: string
+  plays: number
+  seconds: number
+}
+
+/**
+ * 今日播放次数最多的前 N 首。
+ *
+ * 为什么只传给云端前 10 首、而不是全量曲目明细：
+ * 「今天听得最多的是什么」只需要榜首和近似榜单；而按 (用户, 日期, 曲目) 存明细
+ * 是每用户每天几十行、一个月几百行，免费额度会被这一张表吃掉。
+ * 代价是后台看到的是「各用户前 10 的并集」，不是完整统计 —— 这一点要在后台里写明。
+ */
+export function getTodayTopSongs(limit = 10): TopSong[] {
+  const store = load()
+  const day = store.days[dayKey()]
+  if (!day) return []
+  const out: TopSong[] = []
+  for (const key of Object.keys(day)) {
+    const e = day[key]
+    // 天记录精简后只有 plays/seconds，曲目名要从 total 补齐（hydrateDay）
+    if (!e || !(e.plays > 0)) continue
+    const h = hydrateDay(day, key, store.total)
+    if (!h.name) continue
+    out.push({
+      key,
+      name: h.name,
+      artist: h.artist,
+      plays: h.plays,
+      seconds: Math.round(h.seconds),
+    })
+  }
+  out.sort((a, b) => b.plays - a.plays || b.seconds - a.seconds)
+  return out.slice(0, Math.max(1, limit))
+}
+
 /** 每日推荐的画像输入：一次 load 出「全量 + 近 N 天」两视图 */
 export interface StatsWindow {
   /** total 全量，按播放次数降序（打分不依赖顺序，仅便于调试阅读） */
@@ -784,7 +900,7 @@ const COVER_MISS_CAP = 800
 
 function loadMissedCovers(): Set<string> {
   try {
-    const raw = localStorage.getItem(LS_COVER_MISS)
+    const raw = localStorage.getItem(scopedKey(LS_COVER_MISS))
     const arr = raw ? (JSON.parse(raw) as unknown) : []
     return new Set(Array.isArray(arr) ? arr.filter((k): k is string => typeof k === 'string') : [])
   } catch {
@@ -796,7 +912,7 @@ function saveMissedCovers(keys: Set<string>): void {
   try {
     // 超限时从最早的开始丢（Set 保持插入顺序），旧 key 大概率已经不再出现
     const arr = [...keys]
-    localStorage.setItem(LS_COVER_MISS, JSON.stringify(arr.slice(-COVER_MISS_CAP)))
+    localStorage.setItem(scopedKey(LS_COVER_MISS), JSON.stringify(arr.slice(-COVER_MISS_CAP)))
   } catch {
     /* 隐私模式等忽略 */
   }

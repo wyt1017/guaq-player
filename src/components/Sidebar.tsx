@@ -3,10 +3,12 @@ import { Check, ListChecks, ListMusic, Trash2, X } from 'lucide-react'
 import { formatTime, keyOf, usePlayer } from '../hooks/usePlayer'
 import type { Song } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
+import { useConfirm } from '../hooks/useConfirm'
 
 /** 侧栏面板：播放队列。列表项可点击切歌；支持多选批量删除。 */
 export default function Sidebar() {
   const { queue, currentSong, playing, loadAndPlay, removeManyFromQueue } = usePlayer()
+  const { confirm, dialog } = useConfirm()
 
   const list: Song[] = queue
 
@@ -42,7 +44,7 @@ export default function Sidebar() {
     })
   }
 
-  const deleteSelected = () => {
+  const deleteSelected = async () => {
     // 只删仍在队列里的勾选项（清掉因外部改动而失效的陈旧 key）
     const inList = new Set(list.map((s) => keyOf(s)))
     const keys = [...selected].filter((k) => inList.has(k))
@@ -54,10 +56,15 @@ export default function Sidebar() {
     // 少量（<=3 首）不打断操作，符合常见播放器习惯。
     if (keys.length > 3) {
       const hasCurrent = currentSong ? keys.includes(keyOf(currentSong)) : false
-      const tip = hasCurrent
-        ? `从队列删除 ${keys.length} 首？其中包含正在播放的歌曲，删除后会继续播完再切下一首。`
-        : `从队列删除 ${keys.length} 首？此操作不可撤销。`
-      if (!window.confirm(tip)) return
+      const sure = await confirm({
+        title: `从队列删除 ${keys.length} 首？`,
+        lines: hasCurrent
+          ? ['其中包含正在播放的歌曲，删除后会继续播完，再切到下一首。', '此操作不可撤销。']
+          : ['此操作不可撤销。'],
+        confirmText: '删除',
+        danger: true,
+      })
+      if (!sure) return
     }
     removeManyFromQueue(keys)
     exitMulti()
@@ -104,7 +111,7 @@ export default function Sidebar() {
                 title="删除选中"
                 aria-label="删除选中"
                 disabled={selectedCount === 0}
-                onClick={deleteSelected}
+                onClick={() => void deleteSelected()}
               >
                 <Trash2 size={14} strokeWidth={2} />
               </button>
@@ -220,6 +227,8 @@ export default function Sidebar() {
           })
         )}
       </div>
+
+      {dialog}
     </aside>
   )
 }

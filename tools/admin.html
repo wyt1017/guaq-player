@@ -1,0 +1,935 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GUAQ · 数据后台</title>
+    <style>
+      /* 单文件自包含：零外部依赖、零网络请求（除云开发网关）。
+         不能用 file:// 打开 —— 网关对 Origin: null 直接 403，
+         请用 tools/打开数据后台.bat（起本地 127.0.0.1 服务）。 */
+      :root {
+        color-scheme: dark;
+        --bg: #07070c;
+        --panel: #10101c;
+        --panel-2: #16162a;
+        --line: rgba(255, 255, 255, 0.09);
+        --line-hi: rgba(255, 255, 255, 0.18);
+        --text: #f4f4f8;
+        --mid: #b6b6c8;
+        --low: #8b8ba6;
+        --dim: #8585a3;
+        --accent: #7c7dff;
+        --accent-2: #9be7ff;
+        --ok: #4ade80;
+        --warn: #fbbf24;
+        --bad: #ff8f8f;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family:
+          system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+        font-size: 14px;
+        line-height: 1.6;
+      }
+      .wrap {
+        max-width: 1080px;
+        margin: 0 auto;
+        padding: 28px 20px 60px;
+      }
+      header.top {
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 22px;
+      }
+      .brand {
+        font-size: 20px;
+        font-weight: 600;
+        letter-spacing: 0.16em;
+      }
+      .brand em {
+        font-style: normal;
+        color: var(--accent);
+      }
+      .sub {
+        color: var(--dim);
+        font-size: 12.5px;
+      }
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 18px;
+      }
+      .panel + .panel {
+        margin-top: 16px;
+      }
+      label.field {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        font-size: 12px;
+        color: var(--low);
+      }
+      input[type='text'],
+      input[type='password'] {
+        padding: 10px 12px;
+        border-radius: 9px;
+        border: 1px solid var(--line);
+        background: #000;
+        color: var(--text);
+        font: inherit;
+        font-size: 13px;
+        outline: none;
+      }
+      input:focus {
+        border-color: var(--accent);
+      }
+      .row {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+        align-items: flex-end;
+      }
+      .row > label {
+        flex: 1 1 240px;
+      }
+      button {
+        padding: 10px 16px;
+        border-radius: 9px;
+        border: 1px solid var(--line-hi);
+        background: var(--panel-2);
+        color: var(--text);
+        font: inherit;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        border-color: var(--accent);
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      button.primary {
+        border-color: transparent;
+        background: linear-gradient(135deg, var(--accent), var(--accent-2));
+        color: #08080f;
+        font-weight: 600;
+      }
+      .hint {
+        margin: 10px 0 0;
+        font-size: 12px;
+        color: var(--dim);
+      }
+      .hint code {
+        color: var(--mid);
+        background: var(--panel-2);
+        padding: 1px 5px;
+        border-radius: 4px;
+        font-size: 11.5px;
+      }
+      .kpis {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+        gap: 12px;
+        margin-bottom: 16px;
+      }
+      .kpi {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 14px 16px;
+      }
+      .kpi .k {
+        font-size: 12px;
+        color: var(--dim);
+      }
+      .kpi .v {
+        font-size: 22px;
+        font-weight: 600;
+        margin-top: 2px;
+        font-variant-numeric: tabular-nums;
+      }
+      .kpi .v small {
+        font-size: 12px;
+        font-weight: 400;
+        color: var(--low);
+        margin-left: 4px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 9px 10px;
+        border-bottom: 1px solid var(--line);
+        white-space: nowrap;
+      }
+      th {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--dim);
+      }
+      td.num {
+        font-variant-numeric: tabular-nums;
+        text-align: right;
+      }
+      tbody tr.user {
+        cursor: pointer;
+      }
+      tbody tr.user:hover {
+        background: rgba(255, 255, 255, 0.03);
+      }
+      tbody tr.detail td {
+        background: #0b0b14;
+        padding: 16px 10px;
+      }
+      .uid {
+        font-family: ui-monospace, Menlo, Consolas, monospace;
+        font-size: 12px;
+        color: var(--mid);
+      }
+      .empty {
+        color: var(--dim);
+        font-size: 13px;
+        padding: 10px 0;
+      }
+      /* 10 列在窄屏会挤，允许横向滚动而不是把字数压到看不清 */
+      .table-wrap {
+        overflow-x: auto;
+        margin: -2px;
+        padding: 2px;
+      }
+      /* 歌名可能很长：单行截断 + title 显示完整，不要把表格撑宽 */
+      .cell-song {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 6px;
+        max-width: 180px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        vertical-align: bottom;
+      }
+      .cell-song i {
+        font-style: normal;
+        font-size: 11.5px;
+        color: var(--dim);
+        flex: none;
+      }
+      .section-head {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+      .section-head h2 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .section-head span {
+        font-size: 12px;
+        color: var(--dim);
+      }
+      .toplist {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      .toplist li {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 9px 4px;
+        border-bottom: 1px solid var(--line);
+      }
+      .toplist li:last-child {
+        border-bottom: 0;
+      }
+      .toplist .rank {
+        width: 20px;
+        text-align: center;
+        font-variant-numeric: tabular-nums;
+        font-weight: 600;
+        color: var(--accent-2);
+      }
+      .toplist .song {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+      }
+      .toplist .song b {
+        font-weight: 500;
+        font-size: 13.5px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .toplist .song em {
+        font-style: normal;
+        font-size: 12px;
+        color: var(--low);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .toplist .stat {
+        font-size: 12.5px;
+        color: var(--mid);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      .toplist .stat i {
+        font-style: normal;
+        color: var(--dim);
+        margin-left: 8px;
+      }
+      .err {
+        color: var(--bad);
+        font-size: 13px;
+        margin: 10px 0 0;
+      }
+      .bars {
+        display: flex;
+        align-items: flex-end;
+        gap: 6px;
+        height: 92px;
+        margin: 6px 0 4px;
+      }
+      .bars .bar {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        justify-content: flex-end;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
+      }
+      .bars .bar i {
+        display: block;
+        width: 100%;
+        border-radius: 3px 3px 0 0;
+        background: linear-gradient(180deg, var(--accent-2), var(--accent));
+        min-height: 2px;
+      }
+      .bars .bar span {
+        font-size: 10px;
+        color: var(--dim);
+        white-space: nowrap;
+      }
+      .hours {
+        display: grid;
+        grid-template-columns: repeat(24, 1fr);
+        gap: 3px;
+        margin: 8px 0 4px;
+      }
+      .hours i {
+        height: 26px;
+        border-radius: 3px;
+        background: var(--panel-2);
+      }
+      .legend {
+        display: flex;
+        justify-content: space-between;
+        font-size: 11px;
+        color: var(--dim);
+      }
+      .detail-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 10px;
+      }
+      .detail-head b {
+        font-weight: 600;
+      }
+      .note {
+        margin-top: 22px;
+        font-size: 12px;
+        color: var(--dim);
+        line-height: 1.7;
+      }
+      .note b {
+        color: var(--mid);
+        font-weight: 500;
+      }
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header class="top">
+        <div class="brand">GUAQ <em>数据后台</em></div>
+        <div class="sub">听歌时长与用户状态 · 直连你自己的云开发环境</div>
+      </header>
+
+      <section class="panel">
+        <div class="row">
+          <label class="field">
+            环境 ID
+            <input id="env" type="text" spellcheck="false" />
+          </label>
+          <label class="field">
+            环境 API Key（只存在本机浏览器）
+            <input id="key" type="password" spellcheck="false" placeholder="eyJhbGci..." />
+          </label>
+          <button id="connect" class="primary">连接并加载</button>
+          <button id="export" disabled>导出 CSV</button>
+          <button id="forget" title="清除本机保存的环境 ID 与 API Key">清除</button>
+        </div>
+        <p class="hint">
+          这把 Key 是环境的最高权限凭据（可绕过数据库权限），只应留在本机。页面会把它记在
+          <code>localStorage</code>；在公用电脑上用完请点「清除」。
+        </p>
+        <p id="status" class="hint"></p>
+        <p id="error" class="err"></p>
+      </section>
+
+      <main id="dash" hidden>
+        <div class="kpis">
+          <div class="kpi">
+            <div class="k">用户数</div>
+            <div class="v" id="kUsers">—</div>
+          </div>
+          <div class="kpi">
+            <div class="k">今日活跃</div>
+            <div class="v" id="kActive">—</div>
+          </div>
+          <div class="kpi">
+            <div class="k">今日总时长</div>
+            <div class="v" id="kToday">—</div>
+          </div>
+          <div class="kpi">
+            <div class="k">近 30 天总时长</div>
+            <div class="v" id="k30">—</div>
+          </div>
+          <div class="kpi">
+            <div class="k">收藏总数</div>
+            <div class="v" id="kFav">—</div>
+          </div>
+          <div class="kpi">
+            <div class="k">歌单总数</div>
+            <div class="v" id="kPl">—</div>
+          </div>
+        </div>
+
+        <section class="panel">
+          <div class="section-head">
+            <h2>近 14 天趋势</h2>
+            <span id="trendSub"></span>
+          </div>
+          <div class="bars" id="trendBars"></div>
+          <div class="legend"><span>柱高 = 当日全站总时长</span><span id="trendFoot"></span></div>
+        </section>
+
+        <section class="panel">
+          <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>用户</th>
+                <th>昵称</th>
+                <th style="text-align: right">今日</th>
+                <th style="text-align: right">近 7 天</th>
+                <th style="text-align: right">近 30 天</th>
+                <th style="text-align: right">收藏</th>
+                <th style="text-align: right">歌单</th>
+                <th>今日最常听</th>
+                <th>收藏备份</th>
+                <th>最近上报</th>
+              </tr>
+            </thead>
+            <tbody id="tbody"></tbody>
+          </table>
+          </div>
+          <div id="empty" class="empty" hidden>还没有任何上报数据。客户端登录并播放一段时间后会自动出现。</div>
+        </section>
+
+        <section class="panel">
+          <div class="section-head">
+            <h2>今日最常听</h2>
+            <span id="topSub"></span>
+          </div>
+          <ol id="topList" class="toplist"></ol>
+          <div id="topEmpty" class="empty" hidden>今天还没有曲目上榜。</div>
+        </section>
+
+        <p class="note">
+          <b>听歌时长：</b>由客户端上报「当日累计」，云端按 (用户, 日期) 覆盖写入，
+          因此重复上报不会翻倍；同一天多台设备共用同一账号时，以最后上报的那台为准。
+          <br />
+          <b>收藏 / 歌单数：</b>客户端实时上报的当前数量，随操作变化（不是快照）。
+          <br />
+          <b>今日最常听：</b>取每人当天播放次数最多的一首。云端只存每人前 10 首，
+          所以下方榜单是「各用户前 10 的并集」，不等于全站精确排名。
+          <br />
+          <b>收藏备份：</b>点客户端「备份收藏与歌单」后写入
+          <code>guaq_blobs</code> 表（每用户一行，含 favorites / playlists / prefs 整包）。
+          「未备份」表示该用户从没点过。<b>注意：目前只能备份、还不能一键恢复</b>。
+          <br />
+          <b>可信度：</b>客户端上报的数据服务端无法验证，后台只适合做运营观察，
+          不要用于结算、排行奖励或对外公布。
+          <br />
+          <b>时区：</b>日期按客户端本地时区计算，「今日」即你电脑上的今天。
+        </p>
+      </main>
+    </div>
+
+    <script>
+      const LS_ENV = 'guaq.admin.env'
+      const LS_KEY = 'guaq.admin.key'
+      const DEFAULT_ENV = 'creepy-rodent-d5gdhwg3ib47fc3e3'
+
+      const $ = (id) => document.getElementById(id)
+      const state = { env: '', key: '', profiles: [], daily: [], blobs: [], expanded: null }
+
+      $('env').value = localStorage.getItem(LS_ENV) || DEFAULT_ENV
+      $('key').value = localStorage.getItem(LS_KEY) || ''
+
+      /** 本地时区的 YYYY-MM-DD（与客户端 playStats.dayKey 同口径） */
+      function dayKey(d) {
+        const y = d.getFullYear()
+        const m = String(d.getMonth() + 1).padStart(2, '0')
+        const dd = String(d.getDate()).padStart(2, '0')
+        return `${y}-${m}-${dd}`
+      }
+
+      function shiftDay(base, delta) {
+        const d = new Date(base)
+        d.setDate(d.getDate() - delta)
+        return dayKey(d)
+      }
+
+      function fmt(sec) {
+        const s = Math.max(0, Math.round(Number(sec) || 0))
+        if (s < 60) return `${s} 秒`
+        const m = Math.floor(s / 60)
+        if (m < 60) return `${m} 分钟`
+        const h = Math.floor(m / 60)
+        return `${h} 小时 ${m % 60} 分`
+      }
+
+      function fmtTime(iso) {
+        if (!iso) return '—'
+        const d = new Date(iso)
+        if (Number.isNaN(d.getTime())) return '—'
+        const diff = Date.now() - d.getTime()
+        if (diff < 60000) return '刚刚'
+        if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`
+        if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`
+        return d.toLocaleDateString()
+      }
+
+      function api(path) {
+        const base = `https://${state.env}.api.tcloudbasegateway.com/v1/rdb/rest`
+        return fetch(base + path, {
+          headers: { authorization: `Bearer ${state.key}` },
+        }).then(async (r) => {
+          const text = await r.text()
+          let json = null
+          try {
+            json = JSON.parse(text)
+          } catch {
+            /* 204 / 非 JSON */
+          }
+          if (!r.ok) {
+            const msg = json?.message || json?.error_description || text.slice(0, 160)
+            throw new Error(`HTTP ${r.status} · ${msg}`)
+          }
+          return json
+        })
+      }
+
+      /** PostgREST 单次最多 1000 行，按 offset 翻页直到取完 */
+      async function fetchAll(table, query) {
+        const out = []
+        for (let offset = 0; offset < 20000; offset += 1000) {
+          const rows = await api(`/${table}?${query}&limit=1000&offset=${offset}`)
+          if (!Array.isArray(rows) || rows.length === 0) break
+          out.push(...rows)
+          if (rows.length < 1000) break
+        }
+        return out
+      }
+
+      function summarize() {
+        const today = dayKey(new Date())
+        const d7 = shiftDay(new Date(), 6)
+        const d30 = shiftDay(new Date(), 29)
+        const map = new Map()
+        // 备份时间：只有点过「备份收藏与歌单」的用户才有这一行记录
+        const backupAt = new Map(state.blobs.map((b) => [b.user_id, b.updated_at || null]))
+
+        for (const p of state.profiles) {
+          map.set(p.user_id, {
+            user_id: p.user_id,
+            nickname: p.nickname || '',
+            last_active: p.last_active_at || null,
+            fav: Number(p.favorites_count) || 0,
+            pl: Number(p.playlists_count) || 0,
+            backup: backupAt.get(p.user_id) || null,
+            today: 0,
+            d7: 0,
+            d30: 0,
+            last: null,
+            days: new Map(),
+          })
+        }
+        for (const row of state.daily) {
+          let u = map.get(row.user_id)
+          if (!u) {
+            // 有数据但没资料行（用户从没触发过资料写入）：仍然展示，别丢人
+            u = {
+              user_id: row.user_id,
+              nickname: '',
+              last_active: null,
+              fav: 0,
+              pl: 0,
+              backup: backupAt.get(row.user_id) || null,
+              today: 0,
+              d7: 0,
+              d30: 0,
+              last: null,
+              days: new Map(),
+            }
+            map.set(row.user_id, u)
+          }
+          const sec = Number(row.seconds) || 0
+          const day = String(row.day).slice(0, 10)
+          if (row.day === today) u.today += sec
+          if (day >= d7) u.d7 += sec
+          if (day >= d30) u.d30 += sec
+          const at = row.updated_at || null
+          if (at && (!u.last || at > u.last)) u.last = at
+          u.days.set(day, {
+            seconds: sec,
+            hours: Array.isArray(row.hours) ? row.hours : [],
+            top: Array.isArray(row.top_songs) ? row.top_songs : [],
+          })
+        }
+        return [...map.values()].sort((a, b) => b.d30 - a.d30 || b.today - a.today)
+      }
+
+      function render() {
+        const users = summarize()
+        const today = dayKey(new Date())
+        $('kUsers').textContent = String(users.length)
+        $('kActive').textContent = String(users.filter((u) => u.today > 0).length)
+        $('kToday').textContent = fmt(users.reduce((s, u) => s + u.today, 0))
+        $('k30').textContent = fmt(users.reduce((s, u) => s + u.d30, 0))
+        $('kFav').textContent = String(users.reduce((s, u) => s + u.fav, 0))
+        $('kPl').textContent = String(users.reduce((s, u) => s + u.pl, 0))
+        $('empty').hidden = users.length > 0
+
+        const tbody = $('tbody')
+        tbody.innerHTML = ''
+        for (const u of users) {
+          const tr = document.createElement('tr')
+          tr.className = 'user'
+          // 每人今日最常听的那一首（各用户前 10 里的第一名）
+          const topOne = u.days.get(today)?.top?.[0] || null
+          const topCell = topOne
+            ? `<span class="cell-song" title="${escapeHtml(topOne.name)} · ${escapeHtml(
+                topOne.artist || '',
+              )} · ${topOne.plays} 次">${escapeHtml(topOne.name)}<i>${topOne.plays} 次</i></span>`
+            : '<span style="color:var(--dim)">—</span>'
+
+          tr.innerHTML = `
+            <td><span class="uid">${u.user_id}</span></td>
+            <td>${u.nickname ? escapeHtml(u.nickname) : '<span style="color:var(--dim)">—</span>'}</td>
+            <td class="num">${u.today ? fmt(u.today) : '—'}</td>
+            <td class="num">${u.d7 ? fmt(u.d7) : '—'}</td>
+            <td class="num">${u.d30 ? fmt(u.d30) : '—'}</td>
+            <td class="num">${u.fav || 0}</td>
+            <td class="num">${u.pl || 0}</td>
+            <td>${topCell}</td>
+            <td>${
+              u.backup
+                ? `<span class="cell-song" title="最后备份 ${new Date(u.backup).toLocaleString()}">${fmtTime(u.backup)}</span>`
+                : '<span style="color:var(--dim)">未备份</span>'
+            }</td>
+            <td>${fmtTime(u.last || u.last_active)}</td>`
+          tr.addEventListener('click', () => {
+            state.expanded = state.expanded === u.user_id ? null : u.user_id
+            render()
+          })
+          tbody.appendChild(tr)
+
+          if (state.expanded === u.user_id) {
+            const detail = document.createElement('tr')
+            detail.className = 'detail'
+            const cell = document.createElement('td')
+            cell.colSpan = 10
+            cell.innerHTML = detailHtml(u, today)
+            detail.appendChild(cell)
+            tbody.appendChild(detail)
+          }
+        }
+        $('export').disabled = users.length === 0
+        renderTop(users, today)
+        renderTrend()
+      }
+
+      /**
+       * 近 14 天全站趋势：柱高 = 当日总时长，悬停看「时长 + 当天有几个人在听」。
+       *
+       * 为什么这里能直接聚合：daily 已经按天取回来了，不必再发请求；
+       * 也不要试图用 PostgREST 的聚合语法去「省这一趟」—— 数据量本来就在
+       * 几百行级别，前端聚合更可控，且不依赖服务端支持的语法子集。
+       */
+      function renderTrend() {
+        const days = []
+        const today = dayKey(new Date())
+        for (let i = 13; i >= 0; i--) {
+          const k = shiftDay(new Date(), i)
+          days.push({ day: k, seconds: 0, active: 0, isToday: k === today })
+        }
+        const idx = new Map(days.map((d, i) => [d.day, i]))
+        for (const row of state.daily) {
+          const key = String(row.day).slice(0, 10)
+          const i = idx.get(key)
+          if (i === undefined) continue
+          const sec = Number(row.seconds) || 0
+          days[i].seconds += sec
+          // 「活跃」= 当天有实际收听秒数的人，和后台 KPI 的口径保持一致
+          if (sec > 0) days[i].active += 1
+        }
+        const max = Math.max(1, ...days.map((d) => d.seconds))
+        const total = days.reduce((s, d) => s + d.seconds, 0)
+        const barsEl = $('trendBars')
+        barsEl.innerHTML = days
+          .map((d) => {
+            const h = Math.round((d.seconds / max) * 64)
+            return `<div class="bar" title="${d.day} · ${fmt(d.seconds)} · ${d.active} 人在听"><i style="height:${h}px;${d.isToday ? 'background:var(--accent-2)' : ''}"></i><span>${d.day.slice(5).replace('-', '/')}</span></div>`
+          })
+          .join('')
+        const peak = days.reduce((a, b) => (b.seconds > a.seconds ? b : a), days[0])
+        $('trendSub').textContent = total
+          ? `合计 ${fmt(total)} · 峰值 ${peak.day.slice(5)} 的 ${fmt(peak.seconds)}`
+          : '这 14 天没有收听记录'
+        $('trendFoot').textContent = total ? `日均 ${fmt(total / 14)}` : ''
+      }
+
+      /**
+       * 今日最常听：把每个用户当天的前 10 首按 (key 或 歌名+歌手) 合并，播放次数相加。
+       *
+       * 必须说明口径：云端只存「各用户前 10」，不是全量曲目明细，
+       * 所以这张榜是「各用户前 10 的并集」，不等于全站精确排名 ——
+       * 一个用户把某首歌听进前 10 才会出现在这里。页面的说明里已写明。
+       */
+      function renderTop(users, today) {
+        const map = new Map()
+        for (const u of users) {
+          const rec = u.days.get(today)
+          if (!rec || !rec.top.length) continue
+          for (const s of rec.top) {
+            const name = String(s.name || '').trim()
+            if (!name) continue
+            const k = s.key || `${name}|${s.artist || ''}`
+            const cur = map.get(k) || { name, artist: s.artist || '', plays: 0, users: 0 }
+            cur.plays += Number(s.plays) || 0
+            cur.users += 1
+            map.set(k, cur)
+          }
+        }
+        const list = [...map.values()].sort((a, b) => b.plays - a.plays).slice(0, 8)
+        const ol = $('topList')
+        ol.innerHTML = ''
+        $('topEmpty').hidden = list.length > 0
+        $('topSub').textContent = list.length
+          ? `共 ${map.size} 首上榜 · 按各用户今日前 10 合并`
+          : ''
+        for (const [i, s] of list.entries()) {
+          const li = document.createElement('li')
+          li.innerHTML = `
+            <span class="rank">${i + 1}</span>
+            <span class="song"><b>${escapeHtml(s.name)}</b><em>${escapeHtml(s.artist || '未知歌手')}</em></span>
+            <span class="stat">${s.plays} 次<i>${s.users} 人</i></span>`
+          ol.appendChild(li)
+        }
+      }
+
+      /** 歌名/歌手来自用户播放记录，必须转义后再进 innerHTML */
+      function escapeHtml(s) {
+        return String(s).replace(
+          /[&<>"']/g,
+          (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+        )
+      }
+
+      /** 单用户明细：近 14 天柱子 + 今日 24 时段 */
+      function detailHtml(u, today) {
+        // 该用户今天的曲目榜（云端只存前 10 首）
+        const tops = u.days.get(today)?.top || []
+        const days = []
+        for (let i = 13; i >= 0; i--) {
+          const k = shiftDay(new Date(), i)
+          const rec = u.days.get(k)
+          days.push({ k, seconds: rec ? rec.seconds : 0, label: k.slice(5).replace('-', '/') })
+        }
+        const max = Math.max(1, ...days.map((d) => d.seconds))
+        const bars = days
+          .map(
+            (d) =>
+              `<div class="bar" title="${d.k} · ${fmt(d.seconds)}"><i style="height:${Math.round(
+                (d.seconds / max) * 64,
+              )}px"></i><span>${d.label}</span></div>`,
+          )
+          .join('')
+
+        const hours = (u.days.get(today)?.hours || new Array(24).fill(0)).map((n) => Number(n) || 0)
+        const hMax = Math.max(1, ...hours)
+        const cells = hours
+          .map((v, h) => {
+            const alpha = v > 0 ? 0.18 + (v / hMax) * 0.82 : 0
+            return `<i title="${String(h).padStart(2, '0')}:00 · ${fmt(v)}" style="background:${
+              v > 0 ? `rgba(120,140,255,${alpha.toFixed(2)})` : ''
+            }"></i>`
+          })
+          .join('')
+
+        return `
+          <div class="detail-head">
+            <b>近 14 天收听</b>
+            <span class="uid">${u.user_id}</span>
+          </div>
+          <div class="bars">${bars}</div>
+          <div class="detail-head" style="margin-top:14px">
+            <b>今日时段分布</b>
+            <span style="font-size:12px;color:var(--dim)">峰值 ${fmt(Math.max(...hours))}</span>
+          </div>
+          <div class="hours">${cells}</div>
+          <div class="legend"><span>00:00</span><span>12:00</span><span>23:00</span></div>
+          <div class="detail-head" style="margin-top:14px">
+            <b>今日最常听</b>
+            <span style="font-size:12px;color:var(--dim)">${
+              tops.length ? `前 ${tops.length} 首` : '暂无'
+            }</span>
+          </div>
+          ${
+            tops.length
+              ? `<ol class="toplist">${tops
+                  .map(
+                    (s, i) =>
+                      `<li><span class="rank">${i + 1}</span><span class="song"><b>${escapeHtml(
+                        s.name,
+                      )}</b><em>${escapeHtml(s.artist || '未知歌手')}</em></span><span class="stat">${
+                        Number(s.plays) || 0
+                      } 次<i>${fmt(s.seconds)}</i></span></li>`,
+                  )
+                  .join('')}</ol>`
+              : '<p class="empty" style="padding:6px 0">今天还没有曲目上榜</p>'
+          }`
+      }
+
+      async function connect() {
+        state.env = $('env').value.trim()
+        state.key = $('key').value.trim()
+        $('error').textContent = ''
+        $('status').textContent = '正在连接…'
+        $('dash').hidden = true
+        if (!state.env || !state.key) {
+          $('status').textContent = ''
+          $('error').textContent = '请填写环境 ID 和 API Key'
+          return
+        }
+        localStorage.setItem(LS_ENV, state.env)
+        localStorage.setItem(LS_KEY, state.key)
+        const t0 = Date.now()
+        try {
+          const since = shiftDay(new Date(), 29)
+          const [profiles, daily, blobs] = await Promise.all([
+            fetchAll('guaq_profiles', 'select=user_id,nickname,last_active_at,favorites_count,playlists_count'),
+            fetchAll(
+              'guaq_daily',
+              `select=user_id,day,seconds,plays,songs,hours,top_songs,updated_at&day=gte.${since}`,
+            ),
+            // 只取时间戳，不拉 favorites/playlists 的 JSON 体：
+            // 那些整包可能有几百 KB，只为显示「备份于何时」不值得。
+            // 控制台「备份」按钮的产物就存在这张表里（每用户一行）。
+            fetchAll('guaq_blobs', 'select=user_id,updated_at'),
+          ])
+          state.profiles = profiles
+          state.daily = daily
+          state.blobs = blobs
+          state.expanded = null
+          $('status').textContent = `已连接 · ${profiles.length} 个用户 / ${daily.length} 条日记录 / ${blobs.length} 份收藏备份 · 耗时 ${Date.now() - t0}ms`
+          $('dash').hidden = false
+          render()
+        } catch (e) {
+          $('status').textContent = ''
+          const msg = String(e.message || e)
+          $('error').textContent = msg.includes('403')
+            ? `${msg} —— 403 通常是 Key 无效，或页面不是从 http://localhost 打开的（file:// 会被网关拒绝）`
+            : msg
+        }
+      }
+
+      function exportCsv() {
+        const users = summarize()
+        const head = ['user_id', 'nickname', 'today_seconds', 'd7_seconds', 'd30_seconds', 'last_update']
+        const lines = [head.join(',')]
+        for (const u of users) {
+          lines.push(
+            [u.user_id, `"${(u.nickname || '').replace(/"/g, '""')}"`, u.today, u.d7, u.d30, u.last || ''].join(','),
+          )
+        }
+        const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' })
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(blob)
+        a.download = `guaq-统计-${dayKey(new Date())}.csv`
+        a.click()
+        URL.revokeObjectURL(a.href)
+      }
+
+      $('connect').addEventListener('click', connect)
+      $('export').addEventListener('click', exportCsv)
+      // 清除按钮：把 Key 从本机浏览器里抹掉。文案里承诺过这个动作，就必须真的有
+      $('forget').addEventListener('click', () => {
+        localStorage.removeItem(LS_ENV)
+        localStorage.removeItem(LS_KEY)
+        state.env = ''
+        state.key = ''
+        state.profiles = []
+        state.daily = []
+        state.blobs = []
+        $('key').value = ''
+        $('dash').hidden = true
+        $('error').textContent = ''
+        $('status').textContent = '已清除本机保存的环境 ID 与 API Key'
+      })
+      // 回车即连接，省一次点击
+      for (const id of ['env', 'key']) {
+        $(id).addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') connect()
+        })
+      }
+      // 自动连接：Key 已存过就直接拉一次，省得每次双击后还要点
+      if ($('key').value) connect()
+    </script>
+  </body>
+</html>

@@ -20,6 +20,19 @@ import type { ArtistEntry, DailyPoint, PlayStatsEntry, StatsReport } from '../li
 import { backfillCovers } from '../lib/coverBackfill'
 import CoverThumb from './CoverThumb'
 import ListeningMap from './ListeningMap'
+import AccountPanel from './AccountPanel'
+import type { useAccount } from '../hooks/useAccount'
+import type { useCloudSync } from '../hooks/useCloudSync'
+
+/**
+ * 账号与同步状态由 App 传入，而不是这里自己再调一次 useAccount/useCloudSync：
+ * 那两个 hook 各自带状态与定时器，重复实例会变成「两个定时器一起上报」，
+ * 等于凭空把免费额度消耗翻倍。
+ */
+interface StatsPageProps {
+  account: ReturnType<typeof useAccount>
+  sync: ReturnType<typeof useCloudSync>
+}
 
 /** 字节数 → 人类可读（1.0 GB / 234.5 MB / 512 KB） */
 function fmtBytes(n: number): string {
@@ -423,7 +436,7 @@ function CacheCard() {
  * 并到同一行的多栏里，既填满宽度，也把「今天 / 趋势 / 作息 / 排行」四种
  * 视角分层摆开，一屏能读完。
  */
-export default function StatsPage() {
+export default function StatsPage({ account, sync }: StatsPageProps) {
   const { queue, favorites, playlists, loadAndPlay } = usePlayer()
   // 惰性初值直接读一次统计：避免在 effect 体内同步 setState（会触发级联渲染，
   // 也是 react-hooks/set-state-in-effect 报的那条）。effect 只负责起定时器。
@@ -634,6 +647,9 @@ export default function StatsPage() {
               )}
             </section>
           </div>
+
+          {/* 第五行：云端同步（账号登录/注册在启动门禁里，这里只管状态与手动操作） */}
+          <AccountPanel account={account} sync={sync} favorites={favorites} playlists={playlists} />
         </div>
       </div>
     </section>
