@@ -3,7 +3,7 @@
 > 面向 AI 编程代理的项目说明书。人类开发者请先读 `README.md`，再按需查阅 `docs/` 下的设计/方案/记录文档。
 > 本文件是**权威入口**：架构、命令、规范、禁区、调试方式都在这里集中说明。
 
-项目代号 **GUAQ**（包名 `liquid-glass-player`），当前版本 **1.9.0**。一个基于 Electron + React + Vite 的液态玻璃风格桌面音乐播放器。音乐数据来自网易云（`@meting/core` eapi 加密）及腾讯/酷狗补充曲库，取源走多级回退与完整性体检。
+项目代号 **GUAQ**（包名 `liquid-glass-player`），当前版本 **1.10.0**。一个基于 Electron + React + Vite 的液态玻璃风格桌面音乐播放器。音乐数据来自网易云（`@meting/core` eapi 加密）及腾讯/酷狗补充曲库，取源走多级回退与完整性体检。
 
 ---
 
@@ -479,7 +479,7 @@ npm run migrate:verify
 
 5. **不要动 `tsconfig*.json` 的 strict / noUnused* 开关**：它们是有意设严的，用来拦截「开发能跑、打包崩」的隐患。
 
-6. **不要做迁移类大改**：本项目已稳定运行（v1.9.0）。在没有明确需求时，不要：
+6. **不要做迁移类大改**：本项目已稳定运行（v1.10.0）。在没有明确需求时，不要：
    - 把音乐 API 从 `server/music.ts` 搬到 vite 中间件或外部服务；
    - 把纯 CSS 换成 Tailwind / UI 框架；
    - 把 React 状态迁移到外部 store（当前播放状态在 hook 内，频谱刻意绕开 React）；
