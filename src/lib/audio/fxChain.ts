@@ -19,6 +19,7 @@ import {
   type FxPresetData,
   type SpatialMode,
 } from './fxPresets'
+import { SURROUND_WIDTH, orbitPoint, surroundPan, widenTrim } from './spatial'
 
 function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v))
@@ -27,8 +28,24 @@ function clamp(v: number, min: number, max: number): number {
 /**
  * 合成混响 impulse（不依赖外部音频文件）：经一阶低通的立体声噪声 + 指数衰减包络。
  * 低通让高频比低频更早衰减，听感更暖、更接近真实房间；两通道系数略不同以形成空间感。
+ *
+ * 噪声用**固定种子**的 PRNG，不用 Math.random：IR 只是一段噪声，换个种子听感没有
+ * 可辨差异；但随机种子会让「混响尾音能量」这类自检每次跑出不同数字（实测同一份
+ * 代码在 6.1e-4 ~ 1.1e-3 之间波动，阈值贴着边界就时过时不过，等于没有门禁）。
  */
+function seededRandom(seed: number): () => number {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
 function makeImpulse(ctx: AudioContext, decaySec: number): AudioBuffer {
+  const rand = seededRandom(0x9e3779b9)
   const rate = ctx.sampleRate
   const len = Math.max(1, Math.floor(rate * decaySec))
   const buf = ctx.createBuffer(2, len, rate)
@@ -38,7 +55,7 @@ function makeImpulse(ctx: AudioContext, decaySec: number): AudioBuffer {
     const lpCoef = 0.42 + ch * 0.06
     for (let i = 0; i < len; i++) {
       const t = i / len
-      const white = Math.random() * 2 - 1
+      const white = rand() * 2 - 1
       lp = lp + lpCoef * (white - lp)
       data[i] = lp * Math.pow(1 - t, 2.2)
     }
@@ -46,25 +63,11 @@ function makeImpulse(ctx: AudioContext, decaySec: number): AudioBuffer {
   return buf
 }
 
-/** 带 positionX/positionZ 新 AudioParam 的 PannerNode 形态（旧浏览器用 setPosition 兜底） */
+/** 带 positionX/positionY/positionZ 新 AudioParam 的 PannerNode 形态（旧浏览器用 setPosition 兜底） */
 type PositionalPanner = PannerNode & {
   positionX?: AudioParam
+  positionY?: AudioParam
   positionZ?: AudioParam
-}
-
-/**
- * 方位角 → 声源平面坐标（半径 1，距离衰减已关，半径只影响坐标不影响方位）。
- *
- * 约定：**0 = 正前方，正值往右**。PannerNode 的默认听者朝向是面向 -z、右手边为 +x，
- * 所以正前方是 z = -1，正右方是 x = +1：
- *   x = sin(a)、z = -cos(a)
- *
- * 历史 bug（本轮修）：原实现是 `x = cos(a)、z = sin(a)`，等价于把 a 当成「从 +x 轴
- * 起算」的极角。于是「环绕」的 ±60° 实际扫的是**右前方 ↔ 右后方**，声音一直压在
- * 右半边，与注释写的「左右扫动」完全不符——听感是「只在右边来回晃」，而不是掠过两耳。
- */
-function azimuthToXY(a: number, radius: number): [number, number] {
-  return [Math.sin(a) * radius, -Math.cos(a) * radius]
 }
 
 /**
@@ -145,6 +148,20 @@ export class FxChain {
   private spatialRate = 0.5
   private radius = 1
   private angle = 0
+
+  // 立体声展宽（M/S 矩阵）：环绕模式的「包围感」来源，宽=1 时精确恒等
+  private wIn: GainNode | null = null
+  private wSplit: ChannelSplitterNode | null = null
+  private wMid: GainNode | null = null
+  private wSide: GainNode | null = null
+  private wSidePos: GainNode | null = null
+  private wSideNeg: GainNode | null = null
+  private wSumL: GainNode | null = null
+  private wSumR: GainNode | null = null
+  private wMerge: ChannelMergerNode | null = null
+  private wTrim: GainNode | null = null
+  /** 环绕的声像摆动（StereoPanner 只有一个 pan 参数，排在下混之前的直通路上） */
+  private pan: StereoPannerNode | null = null
   // 「环绕」模式的摆动相位（绕整圈用 angle，左右扫用 phase，两者互斥）
   private swingPhase = 0
   /**
@@ -248,7 +265,68 @@ export class FxChain {
       this.bassFilter.connect(this.convolver)
       this.convolver.connect(this.revWet)
 
-      // ── 空间：直通 gain 与 HRTF panner 都从 revJoin 取信号，panner 默认不接 limiter ──
+      // ── 立体声展宽（M/S 矩阵）：环绕模式的包围感来源 ──
+      //
+      // 为什么不给 panner 加第二个声源（曾经的打算）：HRTF 会把输入**下混成单声道**，
+      // 两路相干副本落在镜像方位上会随旋转产生移动的梳状滤波——听感是金属味、相位感，
+      // 而「居中人声在左右各出现一份」正是流行乐最容易踩雷的情形。
+      // M/S 展宽只改左右声道比例、不产生任何相位伪影，也不会被 panner 下混吃掉
+      // （它排在下混**之前**，且环绕模式本来就不走 panner）。
+      //
+      // 恒等性：宽度=1 时 outL = M+S = L、outR = M-S = R，是精确恒等，
+      // 所以这条矩阵可以常驻链路，不必为「关闭」再造一条旁路。
+      this.wSplit = ctx.createChannelSplitter(2)
+      this.wMid = ctx.createGain()
+      this.wSide = ctx.createGain()
+      // 强制 2 声道入口：ChannelSplitter 拿到单声道输入时**不会**上行混音
+      // （实测 1 声道源 → 输出口 1 恒为静音，重构出来只剩左声道，响度直掉 6dB），
+      // 所以在它前面放一个 channelCountMode=explicit 的增益节点，把单声道复制成 L=R。
+      const wIn = ctx.createGain()
+      wIn.channelCount = 2
+      wIn.channelCountMode = 'explicit'
+      wIn.channelInterpretation = 'speakers'
+      this.wIn = wIn
+      this.revJoin.connect(wIn)
+      wIn.connect(this.wSplit)
+      const l2mid = ctx.createGain()
+      const r2mid = ctx.createGain()
+      const l2side = ctx.createGain()
+      const r2side = ctx.createGain()
+      l2mid.gain.value = 0.5
+      r2mid.gain.value = 0.5
+      l2side.gain.value = 0.5
+      r2side.gain.value = -0.5
+      // splitter 的 channelCount 固定等于输出口数（2）且为 explicit，单声道源会被
+      // 上行混成 L=R，因此单声道素材不会出现「只有左声道有声」
+      this.wSplit.connect(l2mid, 0)
+      this.wSplit.connect(r2mid, 1)
+      this.wSplit.connect(l2side, 0)
+      this.wSplit.connect(r2side, 1)
+      l2mid.connect(this.wMid)
+      r2mid.connect(this.wMid)
+      l2side.connect(this.wSide)
+      r2side.connect(this.wSide)
+
+      this.wSumL = ctx.createGain()
+      this.wSumR = ctx.createGain()
+      this.wSidePos = ctx.createGain()
+      this.wSideNeg = ctx.createGain()
+      this.wTrim = ctx.createGain()
+      this.wMerge = ctx.createChannelMerger(2)
+      // 恒等默认：S 以 +1/−1 汇入（= 宽度 1），展宽由 setWiden 调整
+      this.wSidePos.gain.value = 1
+      this.wSideNeg.gain.value = -1
+      this.wMid.connect(this.wSumL)
+      this.wMid.connect(this.wSumR)
+      this.wSide.connect(this.wSidePos)
+      this.wSide.connect(this.wSideNeg)
+      this.wSidePos.connect(this.wSumL)
+      this.wSideNeg.connect(this.wSumR)
+      this.wSumL.connect(this.wMerge, 0, 0)
+      this.wSumR.connect(this.wMerge, 0, 1)
+      this.wMerge.connect(this.wTrim)
+
+      // ── 空间：直通 gain 与 HRTF panner 都从展宽出口取信号，panner 默认不接 limiter ──
       this.spatialBypass = ctx.createGain()
       this.spatialBypass.gain.value = 1
       this.panner = ctx.createPanner()
@@ -261,8 +339,13 @@ export class FxChain {
       // 整体响度直接掉约 6.5dB，用户感知是「一开 3D 声音就变小了」，非常像 bug。
       // 音乐播放器的「3D」要的是绕头的方位感，不是「声源在几米外」，所以关掉衰减。
       this.panner.rolloffFactor = 0
-      this.revJoin.connect(this.spatialBypass)
-      this.revJoin.connect(this.panner)
+      this.wTrim.connect(this.spatialBypass)
+      this.wTrim.connect(this.panner)
+
+      // 声像只服务环绕，挂在下混之前的直通路上：非环绕时 pan 恒为 0，
+      // 而 pan=0 对立体声输入是精确恒等（不衰减、不串音），所以可以常驻。
+      this.pan = ctx.createStereoPanner()
+      this.pan.pan.value = 0
 
       // ── 链尾 limiter（防爆音）→ fxWet ──
       //
@@ -283,7 +366,8 @@ export class FxChain {
       this.clipper.curve = makeSoftClipCurve()
       // 2x 过采样：软削波会产生高频谐波，过采样能把 aliasing 压到听不到的程度
       this.clipper.oversample = '2x'
-      this.spatialBypass.connect(this.limiter)
+      this.spatialBypass.connect(this.pan)
+      this.pan.connect(this.limiter)
       this.limiter.connect(this.clipper)
       // 效果链出口进 fxWet（不是直接进 outGate）：fxWet 与 fxBypass 二选一导通
       this.clipper.connect(this.fxWet)
@@ -329,6 +413,15 @@ export class FxChain {
     } catch {
       /* ignore */
     }
+    try {
+      this.wIn?.disconnect()
+      this.wSplit?.disconnect()
+      this.wMerge?.disconnect()
+      this.wTrim?.disconnect()
+      this.pan?.disconnect()
+    } catch {
+      /* ignore */
+    }
     this.eqFilters = []
     this.bassFilter = null
     this.convolver = null
@@ -337,6 +430,17 @@ export class FxChain {
     this.revJoin = null
     this.panner = null
     this.spatialBypass = null
+    this.wIn = null
+    this.wSplit = null
+    this.wMid = null
+    this.wSide = null
+    this.wSidePos = null
+    this.wSideNeg = null
+    this.wSumL = null
+    this.wSumR = null
+    this.wMerge = null
+    this.wTrim = null
+    this.pan = null
     this.limiter = null
     this.clipper = null
     this.stopRotation()
@@ -367,6 +471,40 @@ export class FxChain {
     const t = this.ctx.currentTime
     this.fxBypass.gain.setTargetAtTime(bypass ? 1 : 0, t, 0.008)
     this.fxWet.gain.setTargetAtTime(bypass ? 0 : 1, t, 0.008)
+  }
+
+  /**
+   * 切歌淡出：把输出增益从当前值线性降到 0。
+   *
+   * 为什么用 outGate 而不是 deck.volume：outGate 是所有 deck 共用的音频图节点，
+   * 一次操作就覆盖当前正在出声的那一路，不用关心现在是哪个 deck 在活跃。
+   * 且由音频时钟驱动，精确不受 UI 线程节流影响。
+   *
+   * 与 setBypass 的交叉淡化不冲突：bypass 切的是 fxBypass/fxWet 两路的分配比例，
+   * 这里调的是 outGate 的总输出，两者相乘关系，互不干扰。
+   */
+  fadeOut(seconds: number): void {
+    if (!this.ctx || !this.outGate) return
+    const t = this.ctx.currentTime
+    const gain = this.outGate.gain
+    gain.cancelScheduledValues(t)
+    gain.setValueAtTime(gain.value, t)
+    gain.linearRampToValueAtTime(0, t + seconds)
+  }
+
+  /**
+   * 切歌淡入：把输出增益从 0 线性升到 1。
+   *
+   * 与 fadeOut 配对使用。若调用时 outGate.gain 已经不是 0（比如淡出中途又切了歌），
+   * 从当前值继续升到 1，不会跳变。
+   */
+  fadeIn(seconds: number): void {
+    if (!this.ctx || !this.outGate) return
+    const t = this.ctx.currentTime
+    const gain = this.outGate.gain
+    gain.cancelScheduledValues(t)
+    gain.setValueAtTime(gain.value, t)
+    gain.linearRampToValueAtTime(1, t + seconds)
   }
 
   setEqBand(index: number, db: number): void {
@@ -413,40 +551,80 @@ export class FxChain {
     }
   }
 
+  /**
+   * 设置展宽倍数（1 = 恒等）。用 setTargetAtTime 过渡，避免拖动/切模式时的咔哒声。
+   * 侧声道以 +w / −w 双路汇入左右，因此补偿增益同步调整以保持响度。
+   */
+  private setWiden(width: number): void {
+    const ctx = this.ctx
+    if (!ctx || !this.wSidePos || !this.wSideNeg || !this.wTrim) return
+    const t = ctx.currentTime
+    this.wSidePos.gain.setTargetAtTime(width, t, 0.05)
+    this.wSideNeg.gain.setTargetAtTime(-width, t, 0.05)
+    this.wTrim.gain.setTargetAtTime(widenTrim(width), t, 0.05)
+  }
+
   setSpatial(mode: SpatialMode, rate: number, reducedMotion: boolean): void {
     if (!this.ctx || !this.panner || !this.spatialBypass || !this.limiter) return
+    const prev = this.spatialMode
     this.spatialMode = mode
     this.spatialRate = clamp(rate, SPATIAL_RATE_MIN, SPATIAL_RATE_MAX)
     // 半径统一取 1：distanceModel='inverse' 但 rolloffFactor=0（距离衰减已关），
-    // 半径只改变 x/z 坐标、不改变方位角，对 HRTF 输出没有可闻影响 ——
-    // 之前 rotate=0.9 / 其它=1.2 的差别纯属装饰，已去掉。
+    // 半径只改变坐标、不改变方位角，对 HRTF 输出没有可闻影响。
     this.radius = 1
-    // 每次切到「环绕」都从左中位重新起摆，避免沿用上次的相位导致开场就在极左/极右
-    if (mode === 'surround') this.swingPhase = 0
+    // 每次「进入」环绕都从左中位重新起摆，避免沿用上次相位导致开场就在最右
+    if (mode === 'surround' && prev !== 'surround') this.swingPhase = 0
+    const now = this.ctx.currentTime
+
+    // 展宽只属于环绕：离开时宽度回 1（M/S 恒等），并把正在跑的声像曲线按住后拉回中置
+    this.setWiden(mode === 'surround' ? SURROUND_WIDTH : 1)
+    if (mode !== 'surround' && this.pan) {
+      this.holdParam(this.pan.pan, now, 0)
+      this.pan.pan.linearRampToValueAtTime(0, now + 0.2)
+    }
 
     if (mode === 'off') {
       this.stopRotation()
-      this.spatialBypass.gain.setTargetAtTime(1, this.ctx.currentTime, 0.02)
+      this.spatialBypass.gain.setTargetAtTime(1, now, 0.02)
       try {
         this.panner.disconnect(this.limiter)
       } catch {
-        /* ignore */
+        /* 未连接 */
       }
       return
     }
 
-    // 启用：旁路衰减、panner 接入 limiter
-    this.spatialBypass.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02)
+    // ── 环绕：不走 HRTF ──
+    // 单源 panner 只能给出「一个点在动」，无论轨迹怎么改都还是「左右晃」；
+    // 包围感必须来自「宽度」这个维度。所以这里把 panner 摘出链路，
+    // 用「展宽 + 声像慢摆」：两耳始终有内容（宽），整体在左右之间推并停顿（动）。
+    if (mode === 'surround') {
+      this.spatialBypass.gain.setTargetAtTime(1, now, 0.02)
+      try {
+        this.panner.disconnect(this.limiter)
+      } catch {
+        /* 未连接 */
+      }
+      // 先把手上的声像按住（清掉上次退出时那条归零斜坡），再排新曲线
+      if (this.pan) this.holdParam(this.pan.pan, now, 0)
+      // 尊重 prefers-reduced-motion：保留宽声场，但不摆动
+      if (reducedMotion) this.stopRotation()
+      else this.startRotation()
+      return
+    }
+
+    // ── 3D 旋转 / 反向旋转：HRTF 单源绕倾斜轨道（带俯仰） ──
+    this.spatialBypass.gain.setTargetAtTime(0, now, 0.02)
     try {
       this.panner.connect(this.limiter)
     } catch {
       /* 已连接 */
     }
     if (reducedMotion) {
-      // 尊重 prefers-reduced-motion：不旋转，固定在一个宽位，仍保留 HRTF 宽声场
+      // 不旋转，固定在一个宽位，仍保留 HRTF 宽声场
       this.stopRotation()
       this.angle = Math.PI / 3
-      this.placePanner(this.ctx.currentTime)
+      this.placePanner(now)
     } else {
       this.startRotation()
     }
@@ -552,14 +730,21 @@ export class FxChain {
     this.anchorAngle = ang
     this.anchorTime = t
 
+    // 环绕只有声像一条自动化；panner 此时已摘出链路，不必也不能按坐标按住
+    if (this.spatialMode === 'surround') {
+      if (this.pan) this.holdParam(this.pan.pan, t, surroundPan(swing))
+      return
+    }
+
     const p = this.panner as PositionalPanner | null
     if (!p?.positionX || !p.positionZ) return
-    const [hx, hz] = azimuthToXY(ang, this.radius)
-    this.holdParam(p.positionX, t, hx)
-    this.holdParam(p.positionZ, t, hz)
+    const pt = orbitPoint(this.spatialMode, ang, this.radius)
+    this.holdParam(p.positionX, t, pt.x)
+    if (p.positionY) this.holdParam(p.positionY, t, pt.y)
+    this.holdParam(p.positionZ, t, pt.z)
   }
 
-  /** 采样并提交一段位置曲线（从 startAt 起 SPATIAL_CHUNK_SEC 秒） */
+  /** 采样并提交一段运动曲线（从 startAt 起 SPATIAL_CHUNK_SEC 秒） */
   private scheduleChunk(startAt: number): void {
     const ctx = this.ctx
     const p = this.panner as PositionalPanner | null
@@ -568,32 +753,47 @@ export class FxChain {
 
     const n = Math.round(SPATIAL_CHUNK_SEC * SPATIAL_CTRL_HZ)
     const dt = 1 / SPATIAL_CTRL_HZ
+
+    // ── 环绕：只排声像曲线 ──
+    if (this.spatialMode === 'surround') {
+      if (!this.pan) return
+      const pans = new Float32Array(n)
+      let swing = this.swingAt(startAt)
+      for (let i = 0; i < n; i++) {
+        swing += this.spatialRate * dt
+        pans[i] = surroundPan(swing)
+      }
+      this.anchorSwing = swing
+      this.anchorTime = startAt + SPATIAL_CHUNK_SEC
+      try {
+        this.pan.pan.setValueCurveAtTime(pans, startAt, SPATIAL_CHUNK_SEC)
+        this.schedUntil = startAt + SPATIAL_CHUNK_SEC
+      } catch (err) {
+        console.warn('[dbg] 环绕声像曲线调度失败（可能是上一段尚未到期）:', err)
+      }
+      return
+    }
+
+    // ── 旋转：三段坐标（带俯仰） ──
     const xs = new Float32Array(n)
+    const ys = new Float32Array(n)
     const zs = new Float32Array(n)
     // 从锚点推演到 startAt：续段时 startAt 恰为锚点，推演量为 0
-    let swing = this.swingAt(startAt)
     let ang = this.angleAt(startAt)
     for (let i = 0; i < n; i++) {
-      let a: number
-      if (this.spatialMode === 'surround') {
-        swing += this.spatialRate * dt
-        // 在 ±60° 之间来回摆，不绕整圈（绕整圈会经过耳后，HRTF 定位模糊）
-        a = Math.sin(swing) * (Math.PI / 3)
-      } else {
-        ang += this.spatialDir * this.spatialRate * dt
-        a = ang
-      }
-      const [x, z] = azimuthToXY(a, this.radius)
-      xs[i] = x
-      zs[i] = z
+      ang += this.spatialDir * this.spatialRate * dt
+      const pt = orbitPoint(this.spatialMode, ang, this.radius)
+      xs[i] = pt.x
+      ys[i] = pt.y
+      zs[i] = pt.z
     }
     // 段末相位即新锚点，下一段从这儿接着采样（错位会表现为每 5 分钟一次方位跳变）
-    this.anchorSwing = swing
     this.anchorAngle = ang
     this.anchorTime = startAt + SPATIAL_CHUNK_SEC
 
     try {
       p.positionX.setValueCurveAtTime(xs, startAt, SPATIAL_CHUNK_SEC)
+      if (p.positionY) p.positionY.setValueCurveAtTime(ys, startAt, SPATIAL_CHUNK_SEC)
       p.positionZ.setValueCurveAtTime(zs, startAt, SPATIAL_CHUNK_SEC)
       this.schedUntil = startAt + SPATIAL_CHUNK_SEC
     } catch (err) {
@@ -631,7 +831,7 @@ export class FxChain {
     // 否则 `rate × 上下文已运行秒数` 会给出一个莫名其妙的起始方位
     const liveAngle = this.anchorTime === 0 ? this.angle : this.angleAt(now)
     this.anchorTime = now
-    // 环绕：从「左中位」重新起摆（swingPhase 已在 setSpatial 里重置为 0）
+    // 环绕：声像从「中置」重新起摆（swingPhase 已在 setSpatial 里重置为 0）
     this.anchorSwing = this.spatialMode === 'surround' ? this.swingPhase : this.swingAt(now)
     this.anchorAngle = this.spatialMode === 'surround' ? 0 : liveAngle
     this.schedUntil = now + 0.03
@@ -653,13 +853,14 @@ export class FxChain {
   /** 写入声源位置（兼容新旧 Panner API）。仅用于「静态方位」场景（降级/减弱动效） */
   private placePanner(now: number): void {
     if (!this.panner) return
-    const [x, z] = azimuthToXY(this.angle, this.radius)
+    const pt = orbitPoint(this.spatialMode, this.angle, this.radius)
     const p = this.panner as PositionalPanner
     if (p.positionX && p.positionZ) {
-      p.positionX.setTargetAtTime(x, now, 0.06)
-      p.positionZ.setTargetAtTime(z, now, 0.06)
+      p.positionX.setTargetAtTime(pt.x, now, 0.06)
+      if (p.positionY) p.positionY.setTargetAtTime(pt.y, now, 0.06)
+      p.positionZ.setTargetAtTime(pt.z, now, 0.06)
     } else {
-      p.setPosition(x, 0, z)
+      p.setPosition(pt.x, pt.y, pt.z)
     }
   }
 }

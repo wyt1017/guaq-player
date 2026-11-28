@@ -1,5 +1,6 @@
 // 主窗口：创建、就绪显示兜底、标题栏窗口控制 IPC。
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { dlog } from './log'
 
@@ -29,6 +30,14 @@ export function getMainWindow(): BrowserWindow | null {
 }
 
 export function createWindow(): void {
+  // 托盘菜单「退出」/ 系统关机走 app.quit()：先置 quitting，让 close 处理器放行。
+  // 只装一次（activate 重建窗口时不必重复注册）。
+  if (!quitHookInstalled) {
+    quitHookInstalled = true
+    app.on('before-quit', () => {
+      quitting = true
+    })
+  }
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -108,10 +117,105 @@ export function createWindow(): void {
     void mainWindow.loadFile(join(RENDERER_DIST, 'index.html'))
   }
 
-  mainWindow.on('close', () => onMainWindowClose?.())
+  mainWindow.on('close', (e) => void handleWindowClose(e))
   mainWindow.on('closed', () => {
     mainWindow = null
   })
+}
+
+// ── 关窗行为：退出 / 最小化到托盘 ─────────────────────────────────────
+//
+// 背景：应用有托盘（tray.ts 提供「显示 / 隐藏窗口」「退出」与播放控制），
+// 但关窗默认直接 `close()` → window-all-closed → app.quit()。两者语义冲突：
+// 托盘暗示「可以后台常驻」，× 却直接杀掉进程 —— 用户点了 × 以为音乐还在放，
+// 结果声音立刻停了（体验审查 U1-6）。
+//
+// 处理：第一次关窗问一次「最小化到托盘 / 退出」，可勾选记住；选择落盘到
+// userData/close-behavior.json。之后按记忆值执行，不再打扰。
+// 托盘菜单里的「退出」走 app.quit()，由 before-quit 置 quitting 放行，不弹窗。
+
+type ClosePref = 'tray' | 'quit'
+
+let closePref: ClosePref | null = null
+let closePrefLoaded = false
+let quitting = false
+let quitHookInstalled = false
+
+/** 惰性求值：userData 路径在 main.ts 里 setPath 之后才正确（同 audioCache 的理由） */
+function closePrefPath(): string {
+  return join(app.getPath('userData'), 'close-behavior.json')
+}
+
+function loadClosePref(): ClosePref | null {
+  if (closePrefLoaded) return closePref
+  closePrefLoaded = true
+  try {
+    const raw = JSON.parse(readFileSync(closePrefPath(), 'utf8')) as { onClose?: string }
+    if (raw?.onClose === 'tray' || raw?.onClose === 'quit') closePref = raw.onClose
+  } catch {
+    /* 没存过 / 文件损坏：保持 null，即「下次再问」 */
+  }
+  return closePref
+}
+
+function saveClosePref(v: ClosePref): void {
+  closePref = v
+  try {
+    writeFileSync(closePrefPath(), JSON.stringify({ onClose: v }), 'utf8')
+  } catch {
+    /* 写不进偏好不影响本次选择，只是下次还会问 */
+  }
+}
+
+async function handleWindowClose(e: Electron.Event): Promise<void> {
+  loadClosePref()
+  // 真退出（托盘退出 / 系统关机）：照常关，并把桌面歌词浮窗一起带走
+  if (quitting || closePref === 'quit') {
+    onMainWindowClose?.()
+    return
+  }
+  if (closePref === 'tray') {
+    e.preventDefault()
+    mainWindow?.hide()
+    return
+  }
+
+  // 首次：必须挡住这次 close 才能等待用户选择
+  e.preventDefault()
+  const win = mainWindow
+  if (!win || win.isDestroyed()) return
+  dlog('[win] 关窗：弹一次「最小化到托盘 / 退出」')
+  let response: number
+  let remember = false
+  try {
+    const box = await dialog.showMessageBox(win, {
+      type: 'question',
+      buttons: ['最小化到托盘', '退出 GUAQ'],
+      defaultId: 0,
+      cancelId: 0,
+      title: '关闭 GUAQ',
+      message: '要把 GUAQ 收进系统托盘，还是退出？',
+      detail: '收进托盘会继续播放，之后可右键托盘图标退出；退出会立即停止播放。',
+      checkboxLabel: '记住我的选择',
+      noLink: true,
+    })
+    response = box.response
+    remember = box.checkboxChecked
+  } catch {
+    /* 对话框不可用（极端环境）：按退出处理，别把窗口卡住关不掉 */
+    response = 1
+  }
+
+  if (response === 0) {
+    if (remember) saveClosePref('tray')
+    dlog(`[win] 关窗选择=托盘（记住=${remember}）`)
+    win.hide()
+    return
+  }
+  if (remember) saveClosePref('quit')
+  dlog(`[win] 关窗选择=退出（记住=${remember}）`)
+  quitting = true
+  win.close()
 }
 
 // ── 自定义标题栏的窗口控制 ──────────────────────────────────────────

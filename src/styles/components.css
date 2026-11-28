@@ -96,6 +96,14 @@
   -webkit-app-region: drag;
 }
 
+/* 门禁模式标题栏只渲染两个子项（品牌 + 窗口控件）。默认四列模板下，
+   自动流放会把 .win-ctrls 排进第 2 列（1fr 之后、auto 宽），三个按钮就停在
+   窗口水平中间附近（实测 1254px 窗口 cx=624，正好是几何中心）。
+   门禁态改两列：品牌贴左、控件贴右，与主界面一致。 */
+.titlebar.is-gate {
+  grid-template-columns: 1fr auto;
+}
+
 /* 拖拽区内的可交互元素必须排除，否则点击会被窗口移动吞掉 */
 .titlebar button,
 .titlebar .tab,
@@ -176,12 +184,11 @@
   border-color: color-mix(in srgb, var(--guaq-primary) 30%, transparent);
 }
 
-/* 窄窗口降级：实测（CDP 量测 1600→560px）标题栏最小内容宽约 813px，
-   低于此值 .win-ctrls 被 .app 的 overflow:hidden 裁掉、关闭按钮点不到。
-   桌面端 minWidth=900 不受影响，但 Web 预览 / 更小窗口需要这层降级：
-   收起文字标签只留图标 + 收紧留白，把最小宽压到 ~560px 以内。
+/* 窄窗口降级：标题栏最小内容宽约 813px，且新增设置齿轮后又多了约 40px。
+   实测 1024px 窗口（Web 预览带登录入口）会把「未在播放」挤成竖排，故把
+   收起文字标签的断点从 900 提到 1100：更早让出宽度，曲目信息保持单行。
    注意 .now-text 已有 min-width:0 + flex-shrink:1，会先被压到 0，故它不是瓶颈。 */
-@media (max-width: 900px) {
+@media (max-width: 1100px) {
   .titlebar {
     gap: 10px;
     padding: 0 14px;
@@ -202,6 +209,15 @@
   .now-text {
     width: auto;
     max-width: 200px;
+  }
+
+  /* 窄窗下登录入口只留图标，把宽度让给曲目信息 */
+  .titlebar-login {
+    padding: 6px 10px;
+  }
+
+  .titlebar-login span {
+    display: none;
   }
 }
 
@@ -253,6 +269,42 @@
 .now-text.dim {
   color: var(--text-dim);
   font-size: 12px;
+  /* 没有当前曲时只有这四个字；允许换行会被挤成竖排（1024px 窗口实测） */
+  white-space: nowrap;
+}
+
+/* 网页端登录入口：与 .tab 同语言的胶囊，但用主色描边表达「这是账号相关」。
+   桌面端不会渲染它（未登录时整块主界面被门禁接管）。 */
+.titlebar-login {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 6px 13px;
+  border-radius: 99px;
+  border: 1px solid color-mix(in srgb, var(--guaq-primary) 38%, transparent);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-hi);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s;
+}
+
+.titlebar-login:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: color-mix(in srgb, var(--guaq-primary) 62%, transparent);
+}
+
+/* 设置齿轮：与切歌按钮同尺寸，紧跟曲目信息、窗口控件之前。
+   不放进 .titlebar-tabs —— 设置不是与播放页并列的一等导航目的地。 */
+.titlebar-settings {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  color: var(--text-low);
 }
 
 /* ── 窗口控件（仅桌面端渲染） ────────────────────────────────────── */
@@ -422,6 +474,32 @@
   font-size: 14px;
   color: var(--text-low);
   max-width: 100%;
+}
+
+/* 播放页空态动作：把「去搜索页」从死文案变成可点的入口 */
+.np-empty-act {
+  margin-top: -2px;
+  padding: 7px 17px;
+  border-radius: 99px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-hi);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    background-color 0.18s var(--ease),
+    border-color 0.18s var(--ease),
+    transform 0.18s var(--ease);
+}
+
+.np-empty-act:hover {
+  background: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.np-empty-act:active {
+  transform: scale(0.96);
 }
 
 .np-album {
@@ -832,6 +910,14 @@
   align-self: flex-start;
 }
 
+/* 桌面歌词样式表单容器：浮层与设置页共用，字段纵向排布 */
+.lyric-style-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
 .lyric-menu-tip {
   font-size: 10.5px;
   color: var(--text-dim);
@@ -1057,6 +1143,119 @@
   color: var(--text-dim);
 }
 
+/* ── 列表四态：加载骨架 / 失败与空态动作 ────────────────────────────
+   search 与 ranking 共用。骨架按 .search-row 的 56px 行高占位，
+   结果到达后原地替换，避免「先塌成一行小字、再突然撑开」的布局跳动。 */
+.list-skeleton {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: 2px;
+}
+
+.sk-row {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 9px 14px;
+}
+
+.sk-thumb {
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  overflow: hidden;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.sk-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.sk-line {
+  position: relative;
+  overflow: hidden;
+  height: 10px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.sk-line-title {
+  width: min(240px, 52%);
+  height: 12px;
+}
+
+.sk-line-sub {
+  width: min(150px, 32%);
+  height: 9px;
+}
+
+/* 一道低亮度扫光，只表达「在加载」，不抢内容区注意力 */
+.sk-thumb::after,
+.sk-line::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.1), transparent);
+  transform: translateX(-100%);
+  animation: sk-sweep 1.5s ease-in-out infinite;
+}
+
+@keyframes sk-sweep {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sk-thumb::after,
+  .sk-line::after {
+    animation: none;
+  }
+}
+
+/* 失败 / 空结果：一句人话 + 一个可点的下一步 */
+.list-fail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 48px 16px;
+  text-align: center;
+}
+
+.list-fail-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-dim);
+}
+
+.list-retry {
+  padding: 7px 18px;
+  border-radius: 99px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-hi);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    background-color 0.18s var(--ease),
+    border-color 0.18s var(--ease);
+}
+
+.list-retry:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
 /* ── 列表播放头（排行榜 / 歌单「播放全部」操作条） ── */
 .list-head {
   display: flex;
@@ -1241,6 +1440,66 @@
   flex-direction: column;
   gap: 2px;
   padding-bottom: 8px;
+}
+
+/* ── 队列拖拽排序 ────────────────────────────────────────────────────
+   拖拽手柄常显但低对比，悬停/聚焦时提亮：纯靠「鼠标移上去才出现」的
+   隐藏手柄，用户根本不知道这一行能拖。落点线画在行间隙上，不盖住封面。 */
+.row[draggable='true'] {
+  cursor: grab;
+}
+
+.row[draggable='true']:active {
+  cursor: grabbing;
+}
+
+.row.dragging {
+  opacity: 0.45;
+}
+
+.row.drop-before::after,
+.row.drop-after::after {
+  content: '';
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--guaq-primary);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--guaq-primary) 55%, transparent);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.row.drop-before::after {
+  top: -2px;
+}
+
+.row.drop-after::after {
+  bottom: -2px;
+}
+
+.row-grip {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  margin-left: -5px;
+  color: var(--text-dim);
+  opacity: 0.35;
+  cursor: grab;
+  transition: opacity 0.16s var(--ease);
+}
+
+.row:hover .row-grip,
+.row:focus-within .row-grip {
+  opacity: 0.85;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .row-grip {
+    transition: none;
+  }
 }
 
 .sidebar-empty {
@@ -1484,6 +1743,10 @@
 .search-filterbar {
   flex: none;
   display: flex;
+  /* 窄窗口下「播放全部」不让筛选胶囊被压扁：放不下就整行换行 */
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
   padding: 2px 2px 0;
 }
 
@@ -2521,6 +2784,21 @@
   padding: 6px 2px;
 }
 
+/* 音效表单容器：浮层与设置页共用。内层 self-stack 的间距由这里统一，
+   两处不再各自依赖父容器的 gap（设置页卡片与 .fx-menu 的 gap 不同）。 */
+.fx-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 设置页里没有 .fx-menu 祖先，禁用态要单独覆盖 */
+.fx-controls .lyric-field input[type='range']:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 /* 菜单里的按钮更紧凑：一键预设 5 个、空间 4 个都要在 340px 内宽里排成一行，
    沿用全局的 min-width:62px + padding 10px 会各差十几像素导致换行，白占一行高度。 */
 .fx-menu .lyric-btnrow.wrap .seg {
@@ -2768,6 +3046,29 @@
   background: rgba(233, 69, 96, 0.25);
 }
 
+/* 负反馈成功提示：点了「不喜欢」后临时出现 */
+.daily-dislike-notice {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: var(--text-mid);
+  background: rgba(82, 196, 124, 0.13);
+  border: 1px solid rgba(82, 196, 124, 0.28);
+  animation: daily-notice-in 0.2s ease-out;
+}
+
+@keyframes daily-notice-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 /* 换一批进行中：旧列表保留但整体压暗，暗示「这已经是上一批」 */
 .daily-row {
   transition: opacity 0.2s var(--ease);
@@ -2969,23 +3270,36 @@
    启动门禁（登录页）
    整页只做一件事：让人完成登录。所以不放在卡片堆里，而是居中单卡 + 品牌字。
    背景沿用 GuaqBackground 的光影层，不额外加底色，保持与主界面同一语言。
+
+   居中要写全两个轴（这里踩过坑）：
+   横向 —— .gate 是 .app-main（display:flex 行容器）的子项，flex 子项宽度是
+   shrink-to-fit：只写 align-items/justify-content 只影响 .gate 内部，
+   .gate 自己会缩到内容宽度并贴在最左边（实测 1254px 窗口里 cx=161，窗口
+   中心是 627，整块骑在左边缘上）。必须给 flex:1 让它吃掉整行。
+   纵向 —— 用 .gate-inner 的 margin:auto 而不是父级 align-items:center：
+   窗口压到最矮时内容会高于容器，center 会把顶部（品牌、第一行输入框）
+   顶到可视区外且滚不回来，auto 外边距在溢出时退化成 0，顶部始终可达。
    ========================================================================= */
 .gate {
-  height: 100%;
+  flex: 1;
+  min-width: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 28px 20px;
+  /* 底部 72px 不是随手加的：门禁块居于「标题栏下方的内容区」，比物理窗口
+     中心低 (标题栏 66 − .app-main 底部留白 22) / 2 = 22px。底部多留 44px
+     正好把整块抬回窗口几何中心。改标题栏高度或 .app-main 的底部留白时，
+     这里要跟着改：padding-bottom = 28 + 标题栏高 - .app-main 底部留白。 */
+  padding: 28px 20px 72px;
   overflow-y: auto;
 }
 
 .gate-inner {
+  margin: auto;
   width: 100%;
-  max-width: 372px;
+  max-width: 400px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 20px;
+  gap: 22px;
 }
 
 .gate-brand {
@@ -3015,11 +3329,11 @@
 
 .gate-card {
   width: 100%;
-  padding: 20px;
-  border-radius: 20px;
+  padding: 22px;
+  border-radius: 22px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
 }
 
 /* 分段控件：凹槽底 + 选中态浮起，比两个独立按钮更能表达「二选一」 */
@@ -3189,10 +3503,105 @@
 
 .gate-foot {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12.5px;
   line-height: 1.6;
-  color: var(--text-dim);
+  /* 原先用 --text-dim：这是页面里唯一一句「数据怎么处理」的说明，
+     实测在深色光晕上几乎读不出（体验审查 U2-6），提到正文级 */
+  color: var(--text-mid);
   text-align: center;
+}
+
+/* 首次使用提示：告诉他下一步点哪，而不是让他自己猜「用户名」是什么 */
+.gate-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-mid);
+}
+
+/* 「忘记密码」的说明段：左对齐、带底色，与右侧的行内错误/通知区分开 */
+.gate-note {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: left;
+  color: var(--text-mid);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+/* =========================================================================
+   网页端登录/注册弹窗
+   复用 .gate 的表单（同一套校验），只在外层套一层遮罩与卡片。
+   桌面端不会用到：那里未登录时整块主界面由门禁接管。
+   ========================================================================= */
+.gate-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  padding: 16px;
+}
+
+.gate-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(3, 6, 14, 0.62);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.gate-modal-card {
+  position: relative;
+  margin: auto;
+  width: min(420px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  border-radius: 24px;
+  border: 1px solid var(--glass-stroke);
+  background: color-mix(in srgb, var(--glass-fill-hi) 94%, transparent);
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.48);
+  overflow-y: auto;
+}
+
+/* .gate 原本是「吃掉整行的整页容器」：弹窗里改为按内容高度、去掉给整页留的底部余白 */
+.gate-modal-card .gate {
+  flex: none;
+  padding: 24px 20px 26px;
+  overflow: visible;
+}
+
+.gate-modal-card .gate-inner {
+  max-width: 100%;
+  gap: 18px;
+}
+
+.gate-modal-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-low);
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    color 0.15s;
+}
+
+.gate-modal-close:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-hi);
 }
 
 /* =========================================================================
@@ -3302,6 +3711,24 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 14px 20px;
+}
+
+/* 未登录态（网页端）：只给一句说明 + 登录入口，不显示会失败的操作按钮 */
+.account-signin {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  width: 100%;
+}
+
+.account-signin-hint {
+  margin: 0;
+  flex: 1 1 260px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-low);
 }
 
 /* 窄窗下按钮组换行到下一行，避免把用户 ID 挤成两字符一断 */
@@ -3438,4 +3865,211 @@
   font-size: 12px;
   line-height: 1.6;
   color: var(--text-dim);
+}
+
+/* =========================================================================
+   全局播放状态条（PlaybackStatus）
+   贴标题栏下方居中，横跨所有页面。存在的理由见 PlaybackStatus.tsx ——
+   起播等待与起播失败原先只在「正在播放」页有渲染出口，其它页等于没反馈。
+   ========================================================================= */
+.playback-status {
+  position: fixed;
+  /* 放底部居中而不是标题栏下方：搜索页的搜索框就顶在标题栏下沿，
+     状态条放上面会正好压住输入框（实测截图里连「搜索」按钮都被盖住了）。
+     底部是各页面的留白区，短暂浮一下不挡操作。 */
+  bottom: 26px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  max-width: min(680px, calc(100vw - 120px));
+  padding: 9px 12px 9px 14px;
+  border-radius: 14px;
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--text-hi, #eef2f8);
+  /* 状态条必须比页面内容更实：它上面的字一旦糊掉，整条信息就白给了 */
+  background: rgba(12, 12, 20, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42);
+  animation: ps-in 0.22s ease-out;
+}
+
+.playback-status.is-error {
+  background: rgba(46, 12, 18, 0.86);
+  border-color: rgba(233, 69, 96, 0.42);
+  color: #ffd7d7;
+}
+
+.ps-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 歌名单独弱化：状态条主语是「正在做什么」，歌名只是补充 */
+.ps-song {
+  margin-left: 6px;
+  font-style: normal;
+  color: var(--text-mid, #9fa8ba);
+}
+
+.ps-spin {
+  flex: none;
+  animation: spin 1s linear infinite;
+}
+
+.ps-act {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 2px;
+  padding: 3px 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ps-act:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+/* 失败态主行动（重试）：比普通 ps-act 更亮，仍留在红色系里不抢「错误」语义 */
+.ps-act.primary {
+  border-color: rgba(233, 69, 96, 0.55);
+  background: rgba(233, 69, 96, 0.22);
+  font-weight: 600;
+}
+
+.ps-act.primary:hover {
+  background: rgba(233, 69, 96, 0.34);
+}
+
+@keyframes ps-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+/* 播放页底部是控制台，状态条整体上移，别压住播放/切歌按钮 */
+.app[data-view='now'] .playback-status {
+  bottom: 132px;
+}
+
+/* 标题栏的起播指示：与文字行分开，不再把歌名歌手挤成半截 */
+.tb-loading {
+  flex: none;
+  color: var(--text-mid, #9fa8ba);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .playback-status,
+  .ps-spin {
+    animation: none;
+  }
+}
+
+/* =========================================================================
+   自定义 / 封面背景下的可读性兜底（页面级暗衬）
+   列表行、筛选计数、空态文案这些「没有自己玻璃底」的元素直接压在明亮素材上时
+   对比度不够（实测金/夕阳类素材只有 0.55 的遮罩下限）。这一层是页面级的第二道
+   兜底：只在照片类背景模式生效，且不覆盖播放页与粒子空间。
+   ========================================================================= */
+.app-main::before {
+  content: '';
+  position: absolute;
+  /* 略微外扩，避免在 22px 内边距处出现一条硬边 */
+  inset: -6px -10px 0;
+  z-index: -1;
+  border-radius: 22px;
+  background: linear-gradient(
+    180deg,
+    rgba(6, 6, 12, 0.46) 0%,
+    rgba(6, 6, 12, 0.22) 45%,
+    rgba(6, 6, 12, 0.4) 100%
+  );
+  opacity: 0;
+  transition: opacity 0.24s ease;
+  pointer-events: none;
+}
+
+html[data-bg-mode='custom'] .app-main::before,
+html[data-bg-mode='cover'] .app-main::before {
+  opacity: 1;
+}
+
+/* 播放页自己有成套排版（唱片/歌词/控制台），粒子空间是黑底舞台：都不加这层 */
+.app[data-view='now'] .app-main::before,
+.app[data-view='particle'] .app-main::before {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-main::before {
+    transition: none;
+  }
+}
+
+/* =========================================================================
+   队列：一键清空 + 空态可点引导
+   ========================================================================= */
+.sidebar-clear {
+  padding: 3px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-mid);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sidebar-clear:hover {
+  color: var(--text-hi);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.empty-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 40px 16px;
+  text-align: center;
+}
+
+/* 空态的下一步动作：不再是「去搜索页」这句死文案（体验审查 U2-5） */
+.empty-act {
+  padding: 7px 16px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-hi);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.empty-act:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+/* 日推「已换成另一首」提示：中性蓝，与「已减少此类推荐」的绿色区分开。
+   这里表达的是「系统修好了」，不是报错，所以不用红色/警告色。 */
+.daily-swap-notice {
+  color: var(--text-mid);
+  background: rgba(88, 150, 236, 0.13);
+  border-color: rgba(88, 150, 236, 0.3);
 }

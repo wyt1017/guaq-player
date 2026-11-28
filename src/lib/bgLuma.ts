@@ -29,9 +29,9 @@ const CUSTOM_OPACITY = 0.9
     局部高光造成的可读性问题由「文字区柔性承托」兜底，不靠整页压死。 */
 const TARGET_LUMA = 0.12
 /** 遮罩下限：低于此值遮罩几乎看不出来，暗素材保持原样 */
-const MIN_SCRIM = 0.35
-/** 遮罩上限：再高压暗收益递减，还会把暗素材也糊死 */
-const MAX_SCRIM = 0.95
+const MIN_SCRIM = 0.55
+/** 遮罩上限：再高压暗收益递减，还会把素材压成一块平色、自定义背景等于失效 */
+const MAX_SCRIM = 0.88
 
 /** 采样结果缓存：同一个素材反复切模式/切歌不必重复解码 */
 const cache = new Map<string, number>()
@@ -41,7 +41,13 @@ const cache = new Map<string, number>()
  *
  * 推导：合成后亮度 = CUSTOM_OPACITY × L × (1 − SCRIM_EFFICIENCY × O)，
  * 令其等于 TARGET_LUMA 解出 O，再夹在 [MIN, MAX] 之间。
- * 实测：纯白 → 0.95；中灰 #808080 → ≈0.50；暗色视频（线性 0.15）→ 0.35（不压）。
+ * 实测：纯白 → 0.88（上限）；中灰 #808080 → ≈0.62；暗色视频（线性 0.15）→ 0.55（下限）。
+ *
+ * 2026-11-15 下限从 0.35 提到 0.55：0.35 时「亮而不白」的素材（金黄/夕阳/雪景类）
+ * 只有极薄的压暗，搜索列表的歌手名、筛选计数、空态按钮直接糊进画面（实测截图见
+ * docs/ux-audit-20261115/）。上限同时从 0.95 降到 0.88：0.95 会把纯白素材压成
+ * 近黑色，用户选的白图等于没生效。真要不糊，页面级还有一层兜底（components.css
+ * 的 `.app-main::before`），两级叠加才够。
  */
 export function scrimFromLuma(luma: number): number {
   // 采样失败（-1 / NaN）：保守值，宁可按亮素材处理也别让文字糊掉
@@ -127,18 +133,42 @@ function sampleVideo(src: string): Promise<number> {
     }
     video.onerror = () => finish(-1)
     video.onloadeddata = () => {
-      // 跳到片长的 10%（上限 1s）：很多循环短片开头是黑场，取 0 帧会误判成暗素材
-      const target = Math.min(1, (video.duration || 0) * 0.1)
-      if (!Number.isFinite(target) || target <= 0) {
+      // 多个采样点取**最大值**：循环短片常常「开头暗、中段有高光」，只取一帧
+      // 会把整段视频判成暗素材，于是最亮的那几秒遮罩最薄、文字正好糊掉
+      // （实测内置 preset-genshin.mp4 就是这样被判成 0.35 的）。
+      // 取 max 的代价是暗素材可能被多压一点——这比「读不出来」划算。
+      const dur = video.duration || 0
+      const points = dur > 1 ? [Math.min(1, dur * 0.1), Math.min(dur - 0.2, dur * 0.6)] : []
+      if (points.length === 0) {
         finish(measure(video))
         return
       }
-      video.onseeked = () => finish(measure(video))
-      try {
-        video.currentTime = target
-      } catch {
-        finish(measure(video))
+      let i = 0
+      let best = -1
+      const step = () => {
+        if (i >= points.length) {
+          finish(best >= 0 ? best : -1)
+          return
+        }
+        const target = points[i++]
+        const take = () => {
+          const v = measure(video)
+          if (v > best) best = v
+          step()
+        }
+        // 目标位置与当前播放点重合时不会再触发 seeked，必须直接量
+        if (Math.abs(video.currentTime - target) < 0.05) {
+          take()
+          return
+        }
+        video.onseeked = take
+        try {
+          video.currentTime = target
+        } catch {
+          take()
+        }
       }
+      step()
     }
     video.src = src
     document.body.appendChild(video)

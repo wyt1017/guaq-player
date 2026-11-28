@@ -1,10 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import { Loader2, Play } from 'lucide-react'
+import { Play } from 'lucide-react'
 import { keyOf, usePlayer } from '../hooks/usePlayer'
 import type { Song, Toplist } from '../hooks/usePlayer'
 import SongRow from './SongRow'
+import ListSkeleton from './ListSkeleton'
 
 type ListStatus = 'idle' | 'loading' | 'done' | 'error' | 'empty'
+
+/**
+ * 上次离开排行榜时选中的榜单 id（进程内记忆）。
+ * 不记的话，从排行榜切去队列/搜索再回来会重新落回第一个榜，
+ * 用户得再找一次刚才在看的榜。
+ */
+let lastToplistId: number | null = null
 
 /**
  * 排行榜页：左侧选榜 → 右侧展示该榜歌曲，可播放 / 收藏 / 加入队列。
@@ -21,10 +29,12 @@ export default function RankingPage() {
     toggleFavorite,
   } = usePlayer()
   const [toplists, setToplists] = useState<Toplist[]>([])
-  const [activeId, setActiveId] = useState<number | null>(null)
+  const [activeId, setActiveId] = useState<number | null>(() => lastToplistId)
   const [songs, setSongs] = useState<Song[]>([])
   const [status, setStatus] = useState<ListStatus>('idle')
   const seq = useRef(0)
+  // 重试令牌：失败后自增，让两个取数 effect 重新跑一遍（不额外造一套请求函数）
+  const [reloadToken, setReloadToken] = useState(0)
 
   // 载入榜单目录；载入后默认选中第一个。目录为空或加载失败都置终态，
   // 避免永久停在 idle 的「正在加载榜单…」（空列表此前直接 return，就是这个坑）。
@@ -34,12 +44,14 @@ export default function RankingPage() {
       .then((list) => {
         if (!alive) return
         if (list.length === 0) {
+          setActiveId(null)
           setStatus('empty')
           return
         }
         setToplists(list)
         setStatus('loading')
-        setActiveId((prev) => prev ?? list[0].id)
+        // 恢复上次选中的榜；若该榜已不存在（榜单目录变了）则回落到第一个
+        setActiveId((prev) => (prev != null && list.some((t) => t.id === prev) ? prev : list[0].id))
       })
       .catch(() => {
         if (!alive) return
@@ -48,12 +60,14 @@ export default function RankingPage() {
     return () => {
       alive = false
     }
-  }, [fetchToplists])
+  }, [fetchToplists, reloadToken])
 
   // 拉取当前选中榜单的歌曲（activeId 变化时）。loading 态在触发处（点击/默认选中）同步置位，
-  // 不在 effect 体内同步 setState，避免级联渲染（react-hooks/set-state-in-effect）
+  // 不在 effect 体内同步 setState，避免级联渲染（react-hooks/set-state-in-effect）。
+  // 必须等榜单目录到位再拉：恢复上次榜单时 activeId 在首帧就有值，
+  // 不拦会让它先按旧 id 发一次请求（目录里已没有该榜时白跑一趟并闪错误）。
   useEffect(() => {
-    if (activeId == null) return
+    if (activeId == null || toplists.length === 0) return
     let alive = true
     const my = ++seq.current
     fetchToplistSongs(activeId)
@@ -69,13 +83,27 @@ export default function RankingPage() {
     return () => {
       alive = false
     }
-  }, [activeId, fetchToplistSongs])
+  }, [activeId, fetchToplistSongs, reloadToken, toplists])
 
-  // 切换榜单：先置 loading 再改 activeId 触发拉取；点当前榜不重复置 loading
+  // 记住当前榜单，供下次挂载时恢复
+  useEffect(() => {
+    if (activeId != null) lastToplistId = activeId
+  }, [activeId])
+
+  // 切换榜单：先置 loading、清空旧列表再改 activeId 触发拉取。
+  // 不清空的话，点另一个榜时旧榜歌曲仍然排在「加载中」下面，用户会以为点错了。
   const selectToplist = (id: number) => {
     if (id === activeId) return
+    setSongs([])
     setStatus('loading')
     setActiveId(id)
+  }
+
+  // 失败/空目录的重试：置 loading 后让 effect 重跑；若目录本身失败，activeId 仍为空，
+  // 第一个 effect 会重新拉目录并选中第一个榜。
+  const retry = () => {
+    setStatus('loading')
+    setReloadToken((k) => k + 1)
   }
 
   return (
@@ -114,31 +142,45 @@ export default function RankingPage() {
               </button>
             </div>
           )}
-          {status === 'loading' && (
-            <p className="search-empty">
-              <Loader2 size={16} strokeWidth={2} className="search-spin" /> 加载榜单歌曲…
-            </p>
+          {(status === 'loading' || status === 'idle') && (
+            <ListSkeleton
+              rows={8}
+              label={status === 'loading' ? '正在加载榜单歌曲…' : '正在加载榜单…'}
+            />
           )}
-          {status === 'error' && <p className="search-empty">加载排行榜失败，检查网络后重试</p>}
+          {status === 'error' && (
+            <div className="list-fail">
+              <p className="list-fail-text">加载排行榜失败，检查网络后重试</p>
+              <button type="button" className="list-retry" onClick={retry}>
+                重试
+              </button>
+            </div>
+          )}
           {status === 'empty' && (
-            <p className="search-empty">榜单目录为空，暂时没有可显示的排行榜</p>
+            <div className="list-fail">
+              <p className="list-fail-text">榜单目录为空，暂时没有可显示的排行榜</p>
+              <button type="button" className="list-retry" onClick={retry}>
+                重新加载
+              </button>
+            </div>
           )}
-          {status === 'idle' && <p className="search-empty">正在加载榜单…</p>}
           {status === 'done' && songs.length === 0 && (
             <p className="search-empty">这个榜单暂时没有歌曲</p>
           )}
 
-          {songs.map((s, i) => (
-            <SongRow
-              key={`${s.id}-${i}`}
-              song={s}
-              rank={i + 1}
-              liked={favorites.some((f) => keyOf(f) === keyOf(s))}
-              onToggleLike={(song) => toggleFavorite(song)}
-              onEnqueue={addToQueue}
-              onPlay={(song) => loadAndPlay(song, undefined, true)}
-            />
-          ))}
+          {/* 只在完成态渲染歌曲：否则切榜时旧榜列表会继续留在页面上 */}
+          {status === 'done' &&
+            songs.map((s, i) => (
+              <SongRow
+                key={`${s.id}-${i}`}
+                song={s}
+                rank={i + 1}
+                liked={favorites.some((f) => keyOf(f) === keyOf(s))}
+                onToggleLike={(song) => toggleFavorite(song)}
+                onEnqueue={addToQueue}
+                onPlay={(song) => loadAndPlay(song, undefined, true)}
+              />
+            ))}
         </div>
       </div>
     </section>

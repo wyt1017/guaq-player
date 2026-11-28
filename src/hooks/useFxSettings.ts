@@ -74,9 +74,7 @@ function isFiniteNumber(v: unknown): v is number {
 function sanitizeEq(v: unknown): number[] {
   const fallback = new Array<number>(EQ_BAND_COUNT).fill(0)
   if (!Array.isArray(v) || v.length !== EQ_BAND_COUNT) return fallback
-  return v.map((x) =>
-    isFiniteNumber(x) ? Math.max(-EQ_GAIN_MAX, Math.min(EQ_GAIN_MAX, x)) : 0,
-  )
+  return v.map((x) => (isFiniteNumber(x) ? Math.max(-EQ_GAIN_MAX, Math.min(EQ_GAIN_MAX, x)) : 0))
 }
 
 /** 从 localStorage 读取，逐字段校验：脏值/未来版本结构一律退回默认，避免污染音频图 */
@@ -200,6 +198,11 @@ function commit(next: FxSettings, sync = true): void {
   // 每次都重设空间模式，拖动滑块时会反复 start/stop 旋转，听感一跳一跳。
   if (sync) syncEngine()
   emit()
+}
+
+/** 恢复默认音效（关闭总开关、EQ 归零、空间关闭）。设置页「恢复默认」调用。 */
+export function resetFxSettings(): void {
+  commit(defaultSettings())
 }
 
 // ── 动作（模块级纯函数，不依赖组件实例） ──

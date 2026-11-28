@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { isIP } from 'node:net'
-import { Readable } from 'node:stream'
+import { Readable, Transform, pipeline } from 'node:stream'
 import type { Plugin } from 'vite'
 import type { IncomingMessage, ServerResponse } from 'http'
 import { handleMusicRequest, MUSIC_TOKEN, assertPublicTarget } from './server/music'
@@ -81,8 +81,87 @@ function isPrivateHost(hostname: string): boolean {
   return false
 }
 
-/** 音频代理允许的最大响应体积（与 electron/mediaProtocol.ts 的 MAX_PROXY_BYTES 对齐） */
-const MAX_PROXY_BYTES = 8 * 1024 * 1024
+/**
+ * 音频代理允许的最大响应体积（与 electron/audioCache.ts 的 MAX_AUDIO_BYTES 对齐）。
+ *
+ * **不能沿用 mediaProtocol.ts 的 `MAX_PROXY_BYTES`(8MB)** —— 那个值是给封面图
+ * 设的：封面进内存再画 canvas，必须限死；音频走的是流式转发，本身不驻留内存。
+ * 拿 8MB 卡音频的后果是：一首 320kbps、4 分钟的歌约 9.6MB，`<audio>` 全量 GET
+ * 请求必然在 8MB 处被掐断，网页端表现为「歌曲播到一半卡死」；而掐断动作本身
+ * 又会给上游 undici 请求发 abort，触发下面那条 unhandled 'error' 崩进程。
+ */
+const AUDIO_MAX_BYTES = 150 * 1024 * 1024
+
+function fmtBytes(n: number): string {
+  if (!n) return '0B'
+  if (n < 1024) return `${n}B`
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)}KB`
+  return `${(n / 1024 / 1024).toFixed(1)}MB`
+}
+
+/**
+ * 「客户端提前断开」的观测聚合器。
+ *
+ * 为什么必须聚合：`<audio>` 对同一条音源并不是「一个请求读到底」。Chromium 的
+ * 媒体加载按需分段——先探一小段、缓冲够了就掐掉当前连接，播放推进/seek/切歌时
+ * 再按 Content-Range 发新请求。每一次掐断都会走到 pipeline 的
+ * `ERR_STREAM_PREMATURE_CLOSE` 分支，于是一首正常播放的歌就能刷出七八条
+ * 「客户端提前断开」，看着像报错。这些**全是正常路径**（见下方 clientGone 注释），
+ * 属于该降噪而不该删除的信号：真出问题时还要靠它定位。
+ *
+ * 做法：窗口内只累计，静默后合并输出一条带计数的汇总，并附最近一次的明细。
+ * 分类比单条日志更有诊断价值：
+ *   - 已转发 0B —— 探测/预取取消（浏览器拿到响应头就放弃），纯噪声；
+ *   - 已转发 >0 —— 播到一半 seek / 切歌 / 关页面（真实的用户动作）；
+ *   - 无 Content-Length —— 上游 chunked，Chromium 因拿不到总长而反复重连，
+ *     若这类占比高，说明「改总长或改分段」比降噪更值得做。
+ */
+// 静默多久算「这一簇结束了」；同时给一个上限，避免持续取消时永远不输出
+const ABORT_LOG_QUIET_MS = 2000
+const ABORT_LOG_HOLD_MS = 5000
+const abortTally = {
+  count: 0,
+  zero: 0,
+  last: '',
+  since: 0,
+  timer: null as NodeJS.Timeout | null,
+}
+
+function flushAbortTally(): void {
+  if (abortTally.timer) {
+    clearTimeout(abortTally.timer)
+    abortTally.timer = null
+  }
+  const { count, zero, last } = abortTally
+  abortTally.count = 0
+  abortTally.zero = 0
+  abortTally.since = 0
+  if (!count) return
+  console.debug(
+    '[dbg] /api/audio 客户端断开 ×%d（探测/预取 %d，播放中途 %d）最近：%s',
+    count,
+    zero,
+    count - zero,
+    last,
+  )
+}
+
+function noteClientAbort(total: number, detail: string): void {
+  if (!abortTally.count) abortTally.since = Date.now()
+  abortTally.count++
+  if (total === 0) abortTally.zero++
+  abortTally.last = detail
+  // 攒太久就先吐出来，不让「一直有取消」把日志永久扣住
+  if (Date.now() - abortTally.since >= ABORT_LOG_HOLD_MS) {
+    flushAbortTally()
+    return
+  }
+  if (abortTally.timer) clearTimeout(abortTally.timer)
+  const timer = setTimeout(flushAbortTally, ABORT_LOG_QUIET_MS)
+  // dev server 退出时不该被这条纯日志用的定时器拖住
+  timer.unref?.()
+  abortTally.timer = timer
+}
 
 /** 只放行公网 http/https 目标 */
 function isAllowedProxyTarget(raw: string): boolean {
@@ -126,9 +205,25 @@ function audioProxyPlugin(): Plugin {
           const headers: Record<string, string> = { 'User-Agent': 'Mozilla/5.0' }
           const range = req.headers.range
           if (typeof range === 'string') headers.Range = range
+          // 客户端提前断开的信号源：拖进度条 seek、切歌、关页面都会让浏览器
+          // abort 掉当前这条 /api/audio 请求。不把上游一起掐掉的话，每条被取消的
+          // 请求都会把一条 CDN socket 挂到超时，连续切歌几次就会堆出上百条。
+          const ctrl = new AbortController()
+          let clientGone = false
+          res.on('close', () => {
+            // 正常结束也会触发 'close'，用 writableEnded 区分（不能只看 close）
+            if (res.writableEnded) return
+            clientGone = true
+            ctrl.abort()
+          })
           // 显式 manual：默认 follow 会跟随 302 跳到未复检的内网目标，绕过上面所有校验。
-          const upstream = await fetch(target, { headers, redirect: 'manual' })
+          const upstream = await fetch(target, {
+            headers,
+            redirect: 'manual',
+            signal: ctrl.signal,
+          })
           if (upstream.status >= 300 && upstream.status < 400) {
+            await upstream.body?.cancel().catch(() => {})
             res.statusCode = 403
             res.end()
             return
@@ -140,26 +235,71 @@ function audioProxyPlugin(): Plugin {
           }
           res.setHeader('Accept-Ranges', 'bytes')
           if (upstream.body) {
-            // 体积上限：dev 中间件此前直接把上游流 pipe 给响应，超大/无限流会把
-            // 内存与连接吃满。这里与主进程 readBodyCapped 对齐，逐块累计、超限即断。
+            // 体积上限：逐块累计、超限即断。
             let total = 0
-            const src = Readable.fromWeb(
-              upstream.body as unknown as import('node:stream/web').ReadableStream,
-            )
-            src.on('data', (chunk: Buffer) => {
-              total += chunk.length
-              if (total > MAX_PROXY_BYTES) {
-                res.destroy()
-                src.destroy()
-              }
+            // 本段声明的长度（206 时是本段长度，200 时是全长）。用于日志归因：
+            // 为空说明上游走 chunked，Chromium 拿不到总长会反复重连。
+            const declaredLen = Number(upstream.headers.get('content-length')) || 0
+            const targetHost = new URL(target).host
+            const limiter = new Transform({
+              transform(chunk: Buffer, _enc, cb) {
+                total += chunk.length
+                if (total > AUDIO_MAX_BYTES) cb(new Error('音频响应超过体积上限'))
+                else cb(null, chunk)
+              },
             })
-            src.pipe(res)
+            // 必须走 pipeline 而不是 `src.pipe(res)`：
+            // pipe() **不会**给源流挂 'error' 监听。上游中途断流时（CDN 主动
+            // close / 我方 abort），undici 会把错误灌进 Readable.fromWeb 造的
+            // Readable 上，没有任何监听者 → 进程级 uncaughtException：
+            //   TypeError: terminated  [cause] SocketError: other side closed
+            //   code: 'UND_ERR_SOCKET'   ← 整个 dev server 当场退出
+            // pipeline 会双向拆链（源错→销毁 res，res 提前关→销毁源）并把错误
+            // 交给回调，是这里唯一不需要靠记忆维持不变量接错线的写法。
+            pipeline(
+              Readable.fromWeb(upstream.body as unknown as import('node:stream/web').ReadableStream),
+              limiter,
+              res,
+              (err) => {
+                if (!err) return
+                const code = (err as NodeJS.ErrnoException).code
+                const detail = `${targetHost} ${
+                  typeof range === 'string' ? `Range:${range}` : '无 Range'
+                } 已转发 ${fmtBytes(total)}${
+                  declaredLen ? `/${fmtBytes(declaredLen)}` : '（上游无 Content-Length）'
+                }`
+                if (clientGone || code === 'ERR_STREAM_PREMATURE_CLOSE') {
+                  // 用户 seek / 切歌导致的中断属正常路径，不该刷错误日志。
+                  // 单条打印会在正常播放时刷屏（见 noteClientAbort 注释），故走窗口聚合。
+                  noteClientAbort(total, detail)
+                  return
+                }
+                // 超限是我方 limiter 主动掐断，与上游断流的处置完全不同，不能混成一句
+                if (total > AUDIO_MAX_BYTES) {
+                  console.warn(
+                    '[dbg] /api/audio 响应超过体积上限 %s，已截断：%s',
+                    fmtBytes(AUDIO_MAX_BYTES),
+                    detail,
+                  )
+                  return
+                }
+                // 上游断流：pipeline 已销毁 res，浏览器看到的是截断响应，
+                // 由 <audio> 的 error 事件走「自动跳过」逻辑，这里不重试也不崩进程。
+                console.debug('[dbg] /api/audio 上游流中断：%s（%s）', String(err), detail)
+              },
+            )
           } else {
             res.end()
           }
         } catch {
-          res.statusCode = 502
-          res.end()
+          // 走到这里说明 fetch 阶段就失败了；若响应头已发出则只能销毁连接，
+          // 否则 setHeader 会抛 ERR_HTTP_HEADERS_SENT 把异常再抖到进程层。
+          if (res.headersSent) {
+            res.destroy()
+          } else {
+            res.statusCode = 502
+            res.end()
+          }
         }
       })
     },

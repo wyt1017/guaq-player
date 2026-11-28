@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { usePlayer } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
-import { webBgVideo, webBgVideoUrl } from '../lib/bgPresets'
+import { webBgPreset, webBgPresetUrl } from '../lib/bgPresets'
 import { sampleBgLuma, scrimFromLuma } from '../lib/bgLuma'
 import SpectrumWave from './SpectrumWave'
 
@@ -50,14 +50,15 @@ export default function GuaqBackground({ mode, customBg }: Props) {
 
   // 自定义背景同理：文件可能被清理/损坏（404），记失败地址并回落 blob。
   const [failedBg, setFailedBg] = useState('')
-  // Web 端内置视频（web:<id>）：打包在 public/ 的静态文件，不走 guaq-media 协议
-  const webVideo = webBgVideo(customBg)
-  const webSrc = webVideo ? webBgVideoUrl(webVideo) : ''
+  // Web 端内置素材（web:<id>）：打包在 public/ 的静态文件，不走 guaq-media 协议。
+  // 图片/视频都从这里取 src，类型决定渲染 <img> 还是 <video>。
+  const webPreset = webBgPreset(customBg)
+  const webSrc = webPreset ? webBgPresetUrl(webPreset) : ''
   // 桌面端才有本地素材地址（Web 端 window.guaq 不存在 → 空串）
   const bgSrc = webSrc || (window.guaq && customBg ? window.guaq.bgUrl(customBg) : '')
   const bgOk = bgSrc !== '' && bgSrc !== failedBg
-  // 视频分支：Web 内置视频，或桌面端导入的视频素材
-  const bgIsVideo = webSrc !== '' || /\.(mp4|webm)$/i.test(customBg)
+  // 视频分支：Web 内置素材看 type，桌面端看扩展名
+  const bgIsVideo = webPreset ? webPreset.type === 'video' : /\.(mp4|webm)$/i.test(customBg)
 
   // 亮度采样 → 压暗遮罩下限（写 CSS 变量 --bg-scrim-min，消费方见 index.css）。
   //

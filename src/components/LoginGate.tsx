@@ -29,6 +29,8 @@ export default function LoginGate({ account, onOffline }: LoginGateProps) {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [netBlocked, setNetBlocked] = useState(false)
+  /** 「忘记密码」说明展开态：目前没有自助重置，只能把真实代价说清楚 */
+  const [forgotOpen, setForgotOpen] = useState(false)
 
   // 登录
   const [username, setUsername] = useState('')
@@ -152,7 +154,9 @@ export default function LoginGate({ account, onOffline }: LoginGateProps) {
         <div className="gate-brand">
           <span className="brand-mark" aria-hidden="true" />
           <h1 className="gate-title">GUAQ</h1>
-          <p className="gate-slogan">登录后同步听歌时长、收藏与歌单</p>
+          {/* 说清「为什么非登不可」：原来的「登录后同步听歌时长、收藏与歌单」只讲了
+              收益，没讲代价，用户看到的第一反应是「我就想听歌，凭什么要我注册」。 */}
+          <p className="gate-slogan">收藏、歌单和听歌记录都存在账号里，换台电脑登录就能接着听</p>
         </div>
 
         <div className="gate-card glass-float">
@@ -164,6 +168,7 @@ export default function LoginGate({ account, onOffline }: LoginGateProps) {
               className={`gate-tab${mode === 'signin' ? ' on' : ''}`}
               onClick={() => {
                 setMode('signin')
+                setForgotOpen(false)
                 reset()
               }}
             >
@@ -178,6 +183,7 @@ export default function LoginGate({ account, onOffline }: LoginGateProps) {
               onClick={() => {
                 setMode('signup')
                 setStep(1)
+                setForgotOpen(false)
                 reset()
               }}
             >
@@ -194,6 +200,8 @@ export default function LoginGate({ account, onOffline }: LoginGateProps) {
                 void doSignIn()
               }}
             >
+              {/* 首次使用者最常卡住的地方：不知道「用户名」从哪来。给他一句明确的下一步。 */}
+              <p className="gate-hint">第一次用？点上方「注册」，邮箱验证一次就有账号了</p>
               <label className="gate-field">
                 <span>用户名</span>
                 <input
@@ -222,6 +230,23 @@ export default function LoginGate({ account, onOffline }: LoginGateProps) {
                 {busy ? <Loader2 size={15} className="gate-spin" /> : <ArrowRight size={15} />}
                 {busy ? '登录中…' : '登录'}
               </button>
+
+              {/* 忘记密码：没有自助重置接口，但不能连入口都不给 —— 用户会以为是自己没找到，
+                  然后在界面上反复翻；不如一次说清「没有」以及「代价是什么」。 */}
+              <button
+                type="button"
+                className="gate-link"
+                aria-expanded={forgotOpen}
+                onClick={() => setForgotOpen((v) => !v)}
+              >
+                {forgotOpen ? '收起' : '忘记密码？'}
+              </button>
+              {forgotOpen && (
+                <p className="gate-note">
+                  目前没有自助重置密码的入口。如果确实想不起来，可以用另一个邮箱注册新账号继续使用；
+                  但旧账号里的收藏、歌单与听歌记录不会自动带过来，请谨慎。
+                </p>
+              )}
 
               {netBlocked && (
                 <button type="button" className="gate-offline" onClick={onOffline}>

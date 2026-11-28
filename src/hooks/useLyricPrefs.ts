@@ -92,3 +92,21 @@ export function useLyricPrefs() {
 
   return { lyricPrefs, applyLyricPrefs }
 }
+
+/**
+ * 恢复默认歌词样式。
+ *
+ * 与 applyLyricPrefs 走同一条落地路径：模块级状态、主进程浮窗、localStorage
+ * 三处一起更新。设置页的「恢复默认」直接调用它，不自己拼一份默认值——
+ * 默认值只允许有一个来源。
+ */
+export function resetLyricPrefs(): void {
+  prefs = defaultLyricPrefs()
+  window.guaq?.lyricSetPrefs(prefs)
+  try {
+    window.localStorage.setItem(scopedKey(LYRIC_PREFS_KEY), JSON.stringify(prefs))
+  } catch {
+    /* 忽略写入失败 */
+  }
+  emit()
+}

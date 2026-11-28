@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>登录页静态复刻</title>
+    <link
+      rel="stylesheet"
+      href="file:///D:/AI use/ai project/TRAE SOLO CN/播放器/src/styles/index.css"
+    />
+    <link
+      rel="stylesheet"
+      href="file:///D:/AI use/ai project/TRAE SOLO CN/播放器/src/styles/components.css"
+    />
+    <style>
+      /* 复刻 GuaqBackground 的光影底：玻璃层需要有东西可模糊 */
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+      }
+      body {
+        background:
+          radial-gradient(900px 520px at 18% 6%, rgba(124, 125, 255, 0.3), transparent 60%),
+          radial-gradient(760px 460px at 88% 92%, rgba(155, 231, 255, 0.2), transparent 62%),
+          linear-gradient(160deg, #0b0b14, #05050a 60%, #0a0a12);
+        color: var(--text-hi);
+        font-family: 'Guaq Sans', 'Segoe UI', system-ui, sans-serif;
+      }
+      /* 预览页自己的辅助线：只在预览里出现，方便肉眼判断是否居中 */
+      .guide {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        z-index: 999;
+        display: none;
+      }
+      .guide.on {
+        display: block;
+      }
+      .guide::before,
+      .guide::after {
+        content: '';
+        position: absolute;
+        background: rgba(255, 90, 140, 0.55);
+      }
+      .guide::before {
+        left: 0;
+        right: 0;
+        top: 50%;
+        height: 1px;
+      }
+      .guide::after {
+        top: 0;
+        bottom: 0;
+        left: 50%;
+        width: 1px;
+      }
+      .hint {
+        position: fixed;
+        left: 12px;
+        bottom: 10px;
+        z-index: 1000;
+        font-size: 11px;
+        color: rgba(255, 255, 255, 0.45);
+        font-family: 'Segoe UI', system-ui, sans-serif;
+      }
+      .hint kbd {
+        padding: 1px 5px;
+        border-radius: 4px;
+        font-size: 10px;
+        background: rgba(255, 255, 255, 0.1);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+      }
+      .win-ctrls button {
+        display: grid;
+        place-items: center;
+      }
+      /* 预览用：真实组件是条件渲染，这里靠 hidden 切换，需压过 .gate-form 的 display */
+      .gate-form[hidden] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app" id="app" data-view="now">
+      <!-- 门禁模式标题栏：只有品牌 + 窗口控件 -->
+      <header class="titlebar is-gate">
+        <div class="titlebar-brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-name">GUAQ</span>
+        </div>
+        <div class="win-ctrls">
+          <button title="最小化">
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+            >
+              <path d="M5 12h14" />
+            </svg>
+          </button>
+          <button title="最大化">
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+            >
+              <rect x="5" y="5" width="14" height="14" rx="2" />
+            </svg>
+          </button>
+          <button class="close" title="关闭">
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+            >
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="app-main">
+        <div class="gate">
+          <div class="gate-inner">
+            <div class="gate-brand">
+              <span class="brand-mark" aria-hidden="true"></span>
+              <h1 class="gate-title">GUAQ</h1>
+              <p class="gate-slogan">登录后同步听歌时长、收藏与歌单</p>
+            </div>
+
+            <div class="gate-card glass-float">
+              <div class="gate-tabs" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="true"
+                  class="gate-tab on"
+                  data-mode="signin"
+                >
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                  >
+                    <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3" />
+                  </svg>
+                  登录
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  class="gate-tab"
+                  data-mode="signup"
+                >
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                  >
+                    <path
+                      d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M19 8v6M22 11h-6"
+                    />
+                  </svg>
+                  注册
+                </button>
+              </div>
+
+              <!-- 登录 -->
+              <form class="gate-form" data-panel="signin" onsubmit="return false">
+                <label class="gate-field">
+                  <span>用户名</span>
+                  <input value="" placeholder="注册时设置的用户名" />
+                </label>
+                <label class="gate-field">
+                  <span>密码</span>
+                  <input type="password" value="" placeholder="8-32 位，含字母和数字" />
+                </label>
+                <button type="submit" class="gate-submit">
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                  >
+                    <path d="M5 12h14M13 6l6 6-6 6" />
+                  </svg>
+                  登录
+                </button>
+              </form>
+
+              <!-- 注册第 1 步 -->
+              <div class="gate-form" data-panel="signup" hidden>
+                <div class="gate-steps"><i class="on"></i><i></i><i></i></div>
+                <label class="gate-field">
+                  <span>邮箱</span>
+                  <input type="email" placeholder="用于接收验证码，注册后不再需要" />
+                </label>
+                <button type="button" class="gate-submit">
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                  >
+                    <rect x="3" y="5" width="18" height="14" rx="2" />
+                    <path d="m3 7 9 6 9-6" />
+                  </svg>
+                  发送验证码
+                </button>
+              </div>
+            </div>
+
+            <p class="gate-foot">账号数据保存在云端 · 本机的听歌记录始终保留</p>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <div class="guide" id="guide"></div>
+    <div class="hint"><kbd>G</kbd> 切换居中辅助线 · <kbd>T</kbd> 切换登录/注册</div>
+    <pre id="metrics" hidden></pre>
+
+    <script>
+      const guide = document.getElementById('guide')
+      const tabs = [...document.querySelectorAll('.gate-tab')]
+      const panels = [...document.querySelectorAll('[data-panel]')]
+
+      function setMode(mode) {
+        tabs.forEach((t) => {
+          const on = t.dataset.mode === mode
+          t.classList.toggle('on', on)
+          t.setAttribute('aria-selected', String(on))
+        })
+        panels.forEach((p) => (p.hidden = p.dataset.panel !== mode))
+      }
+
+      tabs.forEach((t) => t.addEventListener('click', () => setMode(t.dataset.mode)))
+
+      addEventListener('keydown', (e) => {
+        if (e.key === 'g' || e.key === 'G') guide.classList.toggle('on')
+        if (e.key === 't' || e.key === 'T') {
+          const cur = tabs.find((t) => t.classList.contains('on'))
+          setMode(cur.dataset.mode === 'signin' ? 'signup' : 'signin')
+        }
+      })
+
+      // ?guide=1 直接显示辅助线（截图用）；?mode=signup 直接切到注册
+      const qs = new URLSearchParams(location.search)
+      if (qs.has('guide')) guide.classList.add('on')
+      if (qs.get('mode') === 'signup') setMode('signup')
+
+      // 量测：无头浏览器 dump-dom 时读这段数字判断是否真居中
+      function reportMetrics() {
+        const box = (s) => {
+          const el = document.querySelector(s)
+          if (!el) return null
+          const r = el.getBoundingClientRect()
+          return {
+            top: Math.round(r.top),
+            bottom: Math.round(r.bottom),
+            left: Math.round(r.left),
+            right: Math.round(r.right),
+            w: Math.round(r.width),
+            h: Math.round(r.height),
+            cx: Math.round(r.left + r.width / 2),
+            cy: Math.round(r.top + r.height / 2),
+          }
+        }
+        const m = {
+          win: { w: innerWidth, h: innerHeight },
+          titlebar: box('.titlebar'),
+          main: box('.app-main'),
+          gate: box('.gate'),
+          inner: box('.gate-inner'),
+          card: box('.gate-card'),
+          ctrls: box('.win-ctrls'),
+        }
+        const el = document.getElementById('metrics')
+        el.textContent = JSON.stringify(m)
+      }
+      document.fonts?.ready.then(() => requestAnimationFrame(reportMetrics)) ?? reportMetrics()
+    </script>
+  </body>
+</html>

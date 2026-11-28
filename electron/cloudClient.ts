@@ -34,6 +34,15 @@ export interface CloudSession {
   /** 云开发用户唯一标识（JWT 的 sub），也是 guaq_*.user_id 的取值 */
   uid: string
   username: string
+  /**
+   * 注册时填的邮箱。
+   *
+   * 只有 signup 那一步能拿到 —— 平台的 signin 接口只认用户名，返回里没有邮箱，
+   * 也没有「查自己资料」的接口（/auth/v1/user 等路径实测 404）。
+   * 所以邮箱必须在这里随会话记住，再由 pushProfile 顺手写进 guaq_profiles，
+   * 后台才认得出「这一行是谁」。老版本会话文件没有这个字段，缺省即未采集。
+   */
+  email?: string
 }
 
 export interface CloudResult<T = unknown> {
@@ -246,8 +255,20 @@ export function refreshSession(): Promise<CloudSession | null> {
         /* 非 JSON：交给下面统一判失败 */
       }
       if (res.status !== 200 || !json?.access_token || !json?.refresh_token) {
-        dlog('[cloud] 刷新失败，清空会话:', res.status, text.slice(0, 160))
-        clearSession()
+        // 只有「凭证真的失效」才清会话：400/401 表示 refresh_token 过期或已被作废，
+        // 留着也没用，留着反而会一直重试。
+        //
+        // 403 / 429 / 5xx 一律**保留**会话 —— 那是服务端侧的问题，最典型的场景是
+        // 云开发资源点用尽后环境被停服（返回 403/429）。这时清掉会话的后果是：
+        // 用户下次启动直接掉回登录门，而登录同样失败 → **连本地听歌都用不了**。
+        // 听歌取源完全走本地主进程，跟云端一点关系没有，不该被一个统计同步拖下水。
+        // 保留会话后，表现为「播放一切正常，只是同步静默失败」，等额度恢复自动好。
+        const fatal = res.status === 400 || res.status === 401
+        dlog(
+          `[cloud] 刷新失败(status=${res.status})，${fatal ? '清空' : '保留'}会话:`,
+          text.slice(0, 160),
+        )
+        if (fatal) clearSession()
         return null
       }
       const next: CloudSession = {
@@ -257,6 +278,8 @@ export function refreshSession(): Promise<CloudSession | null> {
         expiresAt: Date.now() + (json.expires_in ?? 7200) * 1000,
         uid: json.sub || current.uid,
         username: current.username,
+        // 刷新接口同样不回邮箱：漏了这个字段，两小时后第一次刷新就把邮箱丢了
+        email: current.email,
       }
       setSession(next)
       dlog('[cloud] 令牌已刷新，有效期至', new Date(next.expiresAt).toISOString())

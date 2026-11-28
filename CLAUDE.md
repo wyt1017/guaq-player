@@ -3,7 +3,7 @@
 > **权威完整说明见 [`AGENTS.md`](./AGENTS.md)**，本文件只给 Claude 增补「执行偏好与硬性禁忌」，
 > 不重复架构细节。改动前务必先读 AGENTS.md 第 1/5 节。
 
-GUAQ 是 Electron + React + Vite 的液态玻璃桌面播放器，包名 `liquid-glass-player`（v0.6.5）。
+GUAQ 是 Electron + React + Vite 的液态玻璃桌面播放器，包名 `liquid-glass-player`。当前版本以根目录 `package.json` 为准（1.9.0）；功能、命令与目录地图见根目录 `README.md`，架构与禁区见 `AGENTS.md`。
 
 ## 执行偏好
 

@@ -1,13 +1,21 @@
-import { useState } from 'react'
-import { Check, ListChecks, ListMusic, Trash2, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Check, GripVertical, ListChecks, ListMusic, Trash2, X } from 'lucide-react'
 import { formatTime, keyOf, usePlayer } from '../hooks/usePlayer'
 import type { Song } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
 import { useConfirm } from '../hooks/useConfirm'
 
-/** 侧栏面板：播放队列。列表项可点击切歌；支持多选批量删除。 */
-export default function Sidebar() {
-  const { queue, currentSong, playing, loadAndPlay, removeManyFromQueue } = usePlayer()
+/** 侧栏面板：播放队列。列表项可点击切歌；支持多选批量删除与一键清空。 */
+export default function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }) {
+  const {
+    queue,
+    currentSong,
+    playing,
+    loadAndPlay,
+    moveQueueItem,
+    removeManyFromQueue,
+    clearQueue,
+  } = usePlayer()
   const { confirm, dialog } = useConfirm()
 
   const list: Song[] = queue
@@ -15,6 +23,15 @@ export default function Sidebar() {
   const [multi, setMulti] = useState(false)
   // 多选模式下勾选的歌曲复合主键
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  // 拖拽排序：dragKey 是正在拖的曲目主键，dropAt 记录落点在线前还是线后
+  const [dragKey, setDragKey] = useState<string | null>(null)
+  const [dropAt, setDropAt] = useState<{ key: string; after: boolean } | null>(null)
+  // 拖拽结束浏览器仍可能补一个 click；不拦会把「放下」误当成「点这首歌播放」
+  const suppressClickRef = useRef(false)
+  // 键盘排序后要回到同一行，不能把焦点丢到 body（否则连按第二次 Alt+↓ 没反应）
+  const pendingFocusKey = useRef<string | null>(null)
+  // 当前播放行：长队列打开时需要自动滚到它，否则用户只看到前十首
+  const activeRowRef = useRef<HTMLDivElement>(null)
 
   const enterMulti = () => {
     setMulti(true)
@@ -56,11 +73,21 @@ export default function Sidebar() {
     // 少量（<=3 首）不打断操作，符合常见播放器习惯。
     if (keys.length > 3) {
       const hasCurrent = currentSong ? keys.includes(keyOf(currentSong)) : false
+      // 文案必须分情况：原句不论删几首都说「会继续播完，再切到下一首」，
+      // 但把队列删空时实际是「立刻停播」（实测：确认后 1 秒内变为未在播放）。
+      // 承诺与实际相反，比不说更糟。
+      const deletingAll = keys.length === list.length
+      const lines = deletingAll
+        ? [
+            hasCurrent ? '队列会被清空，正在播放的歌会立即停止。' : '队列会被清空。',
+            '此操作不可撤销。',
+          ]
+        : hasCurrent
+          ? ['其中包含正在播放的歌曲，删除后会继续播完，再切到下一首。', '此操作不可撤销。']
+          : ['此操作不可撤销。']
       const sure = await confirm({
         title: `从队列删除 ${keys.length} 首？`,
-        lines: hasCurrent
-          ? ['其中包含正在播放的歌曲，删除后会继续播完，再切到下一首。', '此操作不可撤销。']
-          : ['此操作不可撤销。'],
+        lines,
         confirmText: '删除',
         danger: true,
       })
@@ -68,6 +95,23 @@ export default function Sidebar() {
     }
     removeManyFromQueue(keys)
     exitMulti()
+  }
+
+  /** 一键清空：原先要「多选 → 全选 → 删除」四步，且界面上根本没有「清空」这个词 */
+  const clearAll = async () => {
+    if (list.length === 0) return
+    const sure = await confirm({
+      title: `清空队列（${list.length} 首）？`,
+      lines: [
+        currentSong ? '队列会被清空，正在播放的歌会立即停止。' : '队列里的歌会全部移除。',
+        '此操作不可撤销。',
+      ],
+      confirmText: '清空',
+      danger: true,
+    })
+    if (!sure) return
+    exitMulti()
+    clearQueue()
   }
 
   // 勾选计数按当前列表过滤，避免陈旧 key 让「已选 N 首」虚高
@@ -81,6 +125,37 @@ export default function Sidebar() {
   // 会以为「播的不是队列里的歌」。这里显式提示。
   const currentKey = currentSong ? keyOf(currentSong) : ''
   const currentOutOfQueue = !!currentSong && !list.some((s) => keyOf(s) === currentKey)
+
+  // 进入队列页时把正在播放的那一首滚进视野（只做一次，不在每次切歌时抢滚动条）：
+  // 队列页是切 tab 重新挂载的，这一次正好覆盖「我打开队列想看看现在放到哪了」。
+  useEffect(() => {
+    activeRowRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [])
+
+  // 键盘排序后把焦点还给同一首歌所在的新行。data-queue-key 是稳定主键，
+  // 不能按「第几行」找——排序后行号已经变了。
+  useEffect(() => {
+    const key = pendingFocusKey.current
+    if (!key) return
+    pendingFocusKey.current = null
+    const row = document.querySelector<HTMLElement>(
+      `.sidebar .row[data-queue-key="${CSS.escape(key)}"]`,
+    )
+    row?.focus()
+  }, [queue])
+
+  const clearDrag = () => {
+    setDragKey(null)
+    setDropAt(null)
+  }
+
+  /** 落点 → 「插到谁前面」；目标行已不在队列时返回 undefined，按无操作处理 */
+  const beforeKeyForDrop = (targetKey: string, after: boolean): string | null | undefined => {
+    const idx = list.findIndex((s) => keyOf(s) === targetKey)
+    if (idx === -1) return undefined
+    if (!after) return targetKey
+    return idx + 1 < list.length ? keyOf(list[idx + 1]) : null
+  }
 
   return (
     <aside className="sidebar">
@@ -126,19 +201,45 @@ export default function Sidebar() {
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              className="icon-btn ghost"
-              title="多选删除"
-              aria-label="多选删除"
-              onClick={enterMulti}
-            >
-              <ListChecks size={14} strokeWidth={2} />
-            </button>
+            <>
+              <button type="button" className="sidebar-clear" onClick={() => void clearAll()}>
+                清空
+              </button>
+              <button
+                type="button"
+                className="icon-btn ghost"
+                title="多选删除"
+                aria-label="多选删除"
+                onClick={enterMulti}
+              >
+                <ListChecks size={14} strokeWidth={2} />
+              </button>
+            </>
           ))}
       </div>
 
-      <div className="sidebar-list">
+      <div
+        className="sidebar-list"
+        onDragOver={(e) => {
+          // 拖到列表上下边缘时自动滚动，否则长队列里没法把歌拖到屏幕外
+          if (!dragKey) return
+          e.preventDefault()
+          const el = e.currentTarget
+          const rect = el.getBoundingClientRect()
+          const edge = 44
+          if (e.clientY < rect.top + edge) el.scrollTop -= 16
+          else if (e.clientY > rect.bottom - edge) el.scrollTop += 16
+        }}
+        onDrop={(e) => {
+          // 只有落在列表空白处才走这里（行上的 drop 会 stopPropagation）：
+          // 空白区 = 队尾
+          if (!dragKey) return
+          e.preventDefault()
+          const key = dragKey
+          clearDrag()
+          moveQueueItem(key, null)
+        }}
+      >
         {/* 幽灵态提示：当前曲已不在队列（删除当前曲后按约定播完再切）。
             不放在 list.map 里，因为它不是队列成员，不该参与多选。 */}
         {currentOutOfQueue && currentSong && (
@@ -167,38 +268,116 @@ export default function Sidebar() {
           </div>
         )}
         {list.length === 0 ? (
-          <p className="sidebar-empty">列表还是空的，去搜索页添加歌曲</p>
+          // 空态必须给一个能点的下一步：原文案「去搜索页添加歌曲」是纯文本，
+          // 用户得自己回到顶部那排图标里找（体验审查 U2-5）。
+          <div className="empty-block">
+            <p className="sidebar-empty">列表还是空的</p>
+            <button type="button" className="empty-act" onClick={onOpenSearch}>
+              去搜索页找歌
+            </button>
+          </div>
         ) : (
           list.map((s, i) => {
-            const active = currentSong ? keyOf(currentSong) === keyOf(s) : false
-            const checked = selected.has(keyOf(s))
+            const k = keyOf(s)
+            const active = currentSong ? keyOf(currentSong) === k : false
+            const checked = selected.has(k)
+            const canDrag = !multi && list.length > 1
+            const dragging = dragKey === k
+            const dropBefore = dropAt?.key === k && !dropAt.after
+            const dropAfter = dropAt?.key === k && dropAt.after
             return (
               <div
-                key={`${keyOf(s)}-${i}`}
-                className={`row${active ? ' on' : ''}${multi ? ' multi' : ''}${multi && checked ? ' sel' : ''}`}
+                key={`${k}-${i}`}
+                data-queue-key={k}
+                ref={active ? activeRowRef : undefined}
+                draggable={canDrag}
+                className={`row${active ? ' on' : ''}${multi ? ' multi' : ''}${multi && checked ? ' sel' : ''}${dragging ? ' dragging' : ''}${dropBefore ? ' drop-before' : ''}${dropAfter ? ' drop-after' : ''}`}
                 role="button"
                 tabIndex={0}
+                aria-keyshortcuts={canDrag ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+                onDragStart={(e) => {
+                  if (!canDrag) return
+                  setDragKey(k)
+                  setDropAt(null)
+                  // 拖拽结束浏览器可能补一个 click，先标记；dragend 后一帧再放开
+                  suppressClickRef.current = true
+                  e.dataTransfer.effectAllowed = 'move'
+                  e.dataTransfer.setData('text/plain', k)
+                }}
+                onDragEnd={() => {
+                  clearDrag()
+                  setTimeout(() => {
+                    suppressClickRef.current = false
+                  }, 0)
+                }}
+                onDragOver={(e) => {
+                  if (!dragKey) return
+                  // 不 stopPropagation：让外层 .sidebar-list 继续做边缘自动滚动
+                  e.preventDefault()
+                  if (k === dragKey) {
+                    setDropAt(null)
+                    return
+                  }
+                  const rect = e.currentTarget.getBoundingClientRect()
+                  const after = e.clientY > rect.top + rect.height / 2
+                  setDropAt((prev) =>
+                    prev?.key === k && prev.after === after ? prev : { key: k, after },
+                  )
+                }}
+                onDrop={(e) => {
+                  if (!dragKey || !dropAt) return
+                  e.preventDefault()
+                  e.stopPropagation()
+                  const key = dragKey
+                  const beforeKey = beforeKeyForDrop(dropAt.key, dropAt.after)
+                  clearDrag()
+                  // 目标行在拖拽期间消失时 beforeKey 为 undefined：不做「移到队尾」的兜底
+                  if (beforeKey !== undefined) moveQueueItem(key, beforeKey)
+                }}
                 onClick={() => {
+                  if (suppressClickRef.current) return
                   if (multi) {
-                    toggleSelect(keyOf(s))
+                    toggleSelect(k)
                     return
                   }
                   loadAndPlay(s, undefined, true)
                 }}
                 onKeyDown={(e) => {
+                  // Alt+↑/↓ 是拖拽的键盘等价操作；排序后焦点回到同一首歌
+                  if (e.altKey && canDrag && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+                    e.preventDefault()
+                    if (e.key === 'ArrowUp' && i > 0) {
+                      pendingFocusKey.current = k
+                      if (!moveQueueItem(k, keyOf(list[i - 1]))) pendingFocusKey.current = null
+                    } else if (e.key === 'ArrowDown' && i < list.length - 1) {
+                      const before = i + 2 < list.length ? keyOf(list[i + 2]) : null
+                      pendingFocusKey.current = k
+                      if (!moveQueueItem(k, before)) pendingFocusKey.current = null
+                    }
+                    return
+                  }
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault()
-                    if (multi) toggleSelect(keyOf(s))
+                    if (multi) toggleSelect(k)
                     else loadAndPlay(s, undefined, true)
                   }
                 }}
               >
+                {canDrag && (
+                  <span
+                    className="row-grip"
+                    title="拖动排序；也可 Alt+↑ / Alt+↓"
+                    aria-hidden="true"
+                  >
+                    <GripVertical size={13} strokeWidth={2} />
+                  </span>
+                )}
                 {multi && (
                   <span
                     className={`row-check${checked ? ' on' : ''}`}
                     onClick={(e) => {
                       e.stopPropagation()
-                      toggleSelect(keyOf(s))
+                      toggleSelect(k)
                     }}
                     aria-hidden="true"
                   >
@@ -206,7 +385,11 @@ export default function Sidebar() {
                   </span>
                 )}
                 <span className="row-thumb">
-                  {s.cover ? <img src={coverUrl(s.cover)} alt="" /> : <i className="thumb-empty" />}
+                  {s.cover ? (
+                    <img src={coverUrl(s.cover)} alt="" draggable={false} />
+                  ) : (
+                    <i className="thumb-empty" />
+                  )}
                   {active && playing && (
                     <i className="row-eq playing" aria-hidden="true">
                       <i />

@@ -43,8 +43,9 @@ const common = {
   platform: 'node',
   target: 'node20',
   format: 'cjs',
-  // electron 与 node 内置模块由运行时提供，不可打包
-  external: ['electron'],
+  // electron 与 node 内置模块由运行时提供，不可打包；
+  // koffi 是带原生二进制的 FFI 依赖（prebuild 在 node_modules/@koromix），必须外置。
+  external: ['electron', 'koffi'],
   sourcemap: true,
   logLevel: 'info',
 }

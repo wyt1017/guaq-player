@@ -11,6 +11,8 @@ export interface SessionInfo {
   loggedIn: boolean
   uid?: string
   username?: string
+  /** 注册时填的邮箱；老会话（升级前登录的）没有，故为可选 */
+  email?: string
   /** 毫秒时间戳，界面可用它提示「登录状态即将过期」 */
   expiresAt?: number
 }
@@ -18,7 +20,13 @@ export interface SessionInfo {
 function toInfo(): SessionInfo {
   const s = getSession()
   if (!s) return { loggedIn: false }
-  return { loggedIn: true, uid: s.uid, username: s.username, expiresAt: s.expiresAt }
+  return {
+    loggedIn: true,
+    uid: s.uid,
+    username: s.username,
+    email: s.email,
+    expiresAt: s.expiresAt,
+  }
 }
 
 export function sessionInfo(): SessionInfo {
@@ -33,17 +41,21 @@ interface TokenResponse {
 }
 
 /** 从认证接口的标准返回里落地会话；缺字段按失败处理，绝不存半个会话 */
-function adoptToken(json: TokenResponse | undefined, username: string) {
+function adoptToken(json: TokenResponse | undefined, username: string, email?: string) {
   if (!json?.access_token || !json.refresh_token || !json.sub) {
     clearSession()
     return { ok: false as const, error: '登录响应缺少令牌字段', code: 'BAD_TOKEN' }
   }
+  const prev = getSession()
   setSession({
     accessToken: json.access_token,
     refreshToken: json.refresh_token,
     expiresAt: Date.now() + (json.expires_in ?? 7200) * 1000,
     uid: json.sub,
     username,
+    // 邮箱只在注册那一步拿得到：登录（signin）传不进来，
+    // 但不能因此把同一账号已记下的邮箱抹掉 —— 所以按 uid 相同来继承。
+    email: email ?? (prev && prev.uid === json.sub ? prev.email : undefined),
   })
   return { ok: true as const, session: toInfo() }
 }
@@ -106,7 +118,8 @@ export async function signUp(args: {
     },
   })
   if (!res.ok) return { ok: false, error: res.error, code: res.code }
-  const adopted = adoptToken(res.data, args.username)
+  // 注册是唯一能拿到邮箱的时刻，务必在这里落进会话（后台靠它认人）
+  const adopted = adoptToken(res.data, args.username, args.email.trim())
   return adopted.ok ? { ok: true, session: adopted.session } : { ok: false, error: adopted.error }
 }
 

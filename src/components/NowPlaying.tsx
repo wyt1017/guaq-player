@@ -56,6 +56,8 @@ interface Props {
   onBgGlass: (v: number) => void
   /** 进入粒子空间（沉浸式点云视图） */
   onOpenParticle: () => void
+  /** 空态「去搜索页找歌」：此前那句「从搜索页添加歌曲」是死文案，用户得自己找 tab */
+  onOpenSearch: () => void
 }
 
 /** 播放页：唱片 + 元信息 + 频谱 + 歌词 + 控制台，全部接usePlayer 真实状态 */
@@ -69,6 +71,7 @@ export default function NowPlaying({
   onCustomBg,
   onBgGlass,
   onOpenParticle,
+  onOpenSearch,
 }: Props) {
   const {
     currentSong,
@@ -131,14 +134,25 @@ export default function NowPlaying({
           </div>
           <div className="np-meta">
             <h1 className="np-title truncate">{currentSong?.name ?? '未在播放'}</h1>
-            <p className="np-artist truncate">{currentSong?.artists ?? '从搜索页添加歌曲'}</p>
+            {currentSong ? (
+              <p className="np-artist truncate">{currentSong.artists}</p>
+            ) : (
+              <>
+                <p className="np-artist">还没有在播放的歌曲</p>
+                {/* 空态给可点的下一步：原文案「从搜索页添加歌曲」不可点，
+                    新用户得自己去标题栏一排图标里找（体验审查遗留项）。 */}
+                <button type="button" className="np-empty-act" onClick={onOpenSearch}>
+                  去搜索页找歌
+                </button>
+              </>
+            )}
             <p className="np-album truncate">
               {currentSong ? `GUAQ 原声 · ${MODE_TEXT[mode]}` : '—'}
             </p>
             <div className="np-tags">
               <span className="chip">GUAQ 原声</span>
               <span className="chip on">{MODE_TEXT[mode]}</span>
-              {loading && <span className="chip">取源中…</span>}
+              {loading && <span className="chip">正在准备…</span>}
             </div>
           </div>
         </div>
@@ -158,7 +172,13 @@ export default function NowPlaying({
             <div className="lyric-scroll">
               <div className="lyric-lines">
                 <div className="lyric-line past">
-                  <span className="txt">{loading ? '正在取源…' : '暂无歌词'}</span>
+                  <span className="txt">
+                    {loading
+                      ? '正在准备音源…'
+                      : currentSong
+                        ? '这首歌暂时没有歌词'
+                        : '选一首歌开始播放'}
+                  </span>
                 </div>
               </div>
             </div>

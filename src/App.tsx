@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { X } from 'lucide-react'
 import { usePlayer } from './hooks/usePlayer'
 import { useCoverPalette } from './hooks/useCoverPalette'
 import { useGlobalShortcuts } from './hooks/useGlobalShortcuts'
@@ -6,8 +7,10 @@ import { useMediaSession } from './hooks/useMediaSession'
 import { usePulse } from './hooks/usePulse'
 import { useAppearance } from './hooks/useAppearance'
 import DesktopLyricBridge from './components/DesktopLyricBridge'
+import MiniTaskbarBridge from './components/MiniTaskbarBridge'
 import ErrorBoundary from './components/ErrorBoundary'
 import GuaqBackground from './components/GuaqBackground'
+import PlaybackStatus from './components/PlaybackStatus'
 import TitleBar from './components/TitleBar'
 import type { View } from './components/TitleBar'
 import NowPlaying from './components/NowPlaying'
@@ -19,6 +22,8 @@ import StatsPage from './components/StatsPage'
 import DailyPage from './components/DailyPage'
 import ParticleSpace from './components/ParticleSpace'
 import LoginGate from './components/LoginGate'
+import SettingsPage from './components/SettingsPage'
+import type { SettingsTab } from './components/settings/types'
 import { useAccount } from './hooks/useAccount'
 import { useCloudSync } from './hooks/useCloudSync'
 
@@ -34,7 +39,8 @@ function loadView(): View {
       v === 'rank' ||
       v === 'queue' ||
       v === 'likes' ||
-      v === 'stats'
+      v === 'stats' ||
+      v === 'settings'
     )
       return v
   } catch {
@@ -51,6 +57,10 @@ function loadView(): View {
  */
 export default function App() {
   const [view, setView] = useState<View>(loadView)
+  /** 设置页当前分类：从统计页入口可直达「账号与数据」，其余情况保留上次选择 */
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('playback')
+  /** 设置页返回目标：进入设置前所在的页面（不把设置本身记进去） */
+  const lastViewRef = useRef<View>('now')
   const {
     currentSong,
     playing,
@@ -86,21 +96,77 @@ export default function App() {
    */
   const [offlineBypass, setOfflineBypass] = useState(false)
 
-  // 门禁只在「有云能力 且 明确未登录」时生效：
-  //  - Web 预览没有主进程，available=false，不拦（否则浏览器里根本进不去）
+  /** 网页端的登录/注册弹窗（桌面端走启动门禁，不会用到它） */
+  const [accountOpen, setAccountOpen] = useState(false)
+
+  // 门禁只在「强制登录 且 明确未登录」时生效：
+  //  - 桌面端 enforced=true：未登录时不挂载主界面（见下方注释）
+  //  - 网页端 enforced=false：登录是可选能力，未登录照常使用
   //  - ready=false 是会话还没读出来的那一瞬，此时不拦也不放行（渲染留空）
   const gateActive =
-    account.state.ready && account.state.available && !account.state.loggedIn && !offlineBypass
+    account.state.ready && account.state.enforced && !offlineBypass && !account.state.loggedIn
+
+  // 弹窗打开时按 Esc 关闭：网页端没有窗口级事件可以兜底，必须自己监听
+  useEffect(() => {
+    if (!accountOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAccountOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [accountOpen])
 
   useEffect(() => {
     try {
-      // 'particle' 是临时模式，不跨启动恢复 —— 直接存 'now'，
-      // 否则上次在粒子空间退出应用，下次启动会在无歌状态直接进去
-      localStorage.setItem(LS_VIEW, view === 'particle' ? 'now' : view)
+      // 'particle' 是临时模式，'settings' 是配置目的地，都不跨启动恢复 ——
+      // 直接存 'now'，否则上次在粒子空间/设置页退出，下次启动会落在非播放页
+      localStorage.setItem(LS_VIEW, view === 'particle' || view === 'settings' ? 'now' : view)
     } catch {
       /* ignore */
     }
   }, [view])
+
+  // 记录「进入设置前在哪」：设置页的返回按钮按它回退。
+  // 不把 settings 本身记进去，否则在设置页里点返回会原地不动。
+  useEffect(() => {
+    if (view !== 'settings') lastViewRef.current = view
+  }, [view])
+
+  // Ctrl+, 打开/关闭设置。组合键不参与输入框让位——它不是字符输入，
+  // 在搜索框里按也应该能打开设置。门禁态不响应：设置页在未登录时不会挂载，
+  // 否则登录完成后会莫名落在设置页。
+  useEffect(() => {
+    if (gateActive) return
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key !== ',') return
+      e.preventDefault()
+      setView((v) => (v === 'settings' ? lastViewRef.current : 'settings'))
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [gateActive])
+
+  // ── 系统托盘状态同步：切歌/暂停时刷新托盘菜单和 tooltip ──
+  // Web 预览无主进程，window.guaq 不存在，直接跳过。
+  useEffect(() => {
+    if (!window.guaq?.trayUpdate) return
+    window.guaq.trayUpdate({
+      title: currentSong?.name ?? '',
+      artist: currentSong?.artists ?? '',
+      playing,
+    })
+  }, [currentSong, playing])
+
+  // ── 托盘菜单命令处理：上一首/暂停继续/下一首 ──
+  useEffect(() => {
+    if (!window.guaq?.onTrayCommand) return
+    const off = window.guaq.onTrayCommand((cmd) => {
+      if (cmd === 'play-pause') toggle()
+      else if (cmd === 'next') next()
+      else if (cmd === 'prev') prev()
+    })
+    return off
+  }, [toggle, next, prev])
 
   // ── 封面取色：随当前歌曲切换（实现见 useCoverPalette） ──
   useCoverPalette(currentSong?.cover)
@@ -109,8 +175,16 @@ export default function App() {
   usePulse()
 
   // ── 外观偏好：歌词主题 + 背景模式（实现见 useAppearance）。
-  // 状态放在 App：背景是整页层级，且设置入口在播放页，需要跨组件共享。 ──
+  // 状态放在 App：背景是整页层级，播放页浮层与设置页都要读写同一份状态。 ──
   const { appearance, setLyricTheme, setBgMode, setCustomBg, setBgGlass } = useAppearance()
+
+  const openSettings = useCallback(() => setView('settings'), [])
+  const closeSettings = useCallback(() => setView(lastViewRef.current), [])
+  /** 统计页的「账号与云同步」入口：直达设置页对应分类 */
+  const openAccountSettings = useCallback(() => {
+    setSettingsTab('account')
+    setView('settings')
+  }, [])
 
   const total = duration || currentSong?.duration || 0
 
@@ -146,8 +220,22 @@ export default function App() {
     // 自定义/封面背景，与下方的黑底舞台形成断层（详见 particle.css）。
     <div className="app" data-view={gateActive ? 'now' : view}>
       <GuaqBackground mode={appearance.bgMode} customBg={appearance.customBg} />
-      <TitleBar view={view} onView={setView} gate={gateActive} />
+      <TitleBar
+        view={view}
+        onView={setView}
+        onSettings={openSettings}
+        gate={gateActive}
+        accountReady={account.state.ready}
+        loggedIn={account.state.loggedIn}
+        onAccount={() => setAccountOpen(true)}
+      />
       <DesktopLyricBridge />
+      {/* 任务栏快捷播控：把歌名/歌词/播控态推给常驻小窗，并接收其指令 */}
+      <MiniTaskbarBridge />
+      {/* 全局播放状态条：起播进度 / 取消 / 失败 / 已跳过。
+          挂在 TitleBar 之外、所有页面之上 —— 它要能在搜索页、日推页起播失败时
+          被看见（历史问题：提示只在「正在播放」页渲染，其它页等于没反馈）。 */}
+      <PlaybackStatus />
       <main className="app-main">
         {/* 视图内容包在 ErrorBoundary 内：单个页面渲染异常只降级该区域，
             不再让整棵树卸载成白屏。TitleBar / 背景 / 歌词桥留在外层，
@@ -173,18 +261,58 @@ export default function App() {
                   bgGlass={appearance.bgGlass}
                   onBgGlass={setBgGlass}
                   onOpenParticle={() => setView('particle')}
+                  onOpenSearch={() => setView('search')}
                 />
               )}
               {view === 'search' && <SearchPage />}
               {view === 'daily' && <DailyPage />}
               {view === 'rank' && <RankingPage />}
-              {view === 'queue' && <Sidebar />}
-              {view === 'likes' && <LikesPage />}
-              {view === 'stats' && <StatsPage account={account} sync={sync} />}
+              {view === 'queue' && <Sidebar onOpenSearch={() => setView('search')} />}
+              {view === 'likes' && <LikesPage onOpenSearch={() => setView('search')} />}
+              {view === 'stats' && <StatsPage onOpenSettings={openAccountSettings} />}
+              {view === 'settings' && (
+                <SettingsPage
+                  tab={settingsTab}
+                  onTab={setSettingsTab}
+                  onBack={closeSettings}
+                  lyricTheme={appearance.lyricTheme}
+                  bgMode={appearance.bgMode}
+                  customBg={appearance.customBg}
+                  bgGlass={appearance.bgGlass}
+                  onLyricTheme={setLyricTheme}
+                  onBgMode={setBgMode}
+                  onCustomBg={setCustomBg}
+                  onBgGlass={setBgGlass}
+                  account={account}
+                  sync={sync}
+                  favorites={favorites}
+                  playlists={playlists}
+                  onOpenAccount={() => setAccountOpen(true)}
+                />
+              )}
             </>
           )}
         </ErrorBoundary>
       </main>
+
+      {/* 网页端登录/注册弹窗：复用启动门禁的同一套表单与校验，避免两处规则漂移。
+          桌面端由 gateActive 覆盖整块主界面，永远不会走到这里。 */}
+      {accountOpen && !gateActive && (
+        <div className="gate-modal" role="dialog" aria-modal="true" aria-label="登录或注册">
+          <div className="gate-modal-backdrop" onClick={() => setAccountOpen(false)} />
+          <div className="gate-modal-card">
+            <button
+              type="button"
+              className="gate-modal-close"
+              aria-label="关闭"
+              onClick={() => setAccountOpen(false)}
+            >
+              <X size={16} strokeWidth={1.8} />
+            </button>
+            <LoginGate account={account} onOffline={() => setAccountOpen(false)} />
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -13,6 +13,7 @@ import { keyOf, sameSong } from './types'
 import type { Song } from './types'
 import { markDirty, playerState } from './state'
 import { saveQueue } from './persistence'
+import { moveSong, remapShuffleOrder } from './queueOrder'
 
 /** 队列移除结果：供调用方判断是否需要停播并复位当前曲 */
 export interface RemoveOutcome {
@@ -136,6 +137,26 @@ export function removeManyFromQueue(keys: string[]): RemoveOutcome {
     playerState.pendingRandom = false
   }
   return { removingCurrent: true, emptied: false }
+}
+
+/**
+ * 数据层排序：把 key 对应的歌移动到 beforeKey 之前（null = 队尾）。
+ *
+ * 排序只改播放顺序，**不碰 currentSong / 播放状态**：正在播放的歌继续播，
+ * 拖动它本身也不会切歌。随机模式必须重映射 shuffleOrder，否则队列下标移动后
+ * 洗牌序列会指向别的歌（见 queueOrder.ts 注释）。
+ */
+export function moveQueueItem(key: string, beforeKey: string | null): boolean {
+  const moved = moveSong(playerState.queue, key, beforeKey)
+  if (!moved) return false
+  playerState.queue = moved.queue
+  // 洗牌序只在长度与队列一致时才可信；过期序列交给 shufflePickIndex 重建
+  if (playerState.shuffleOrder.length === moved.queue.length) {
+    playerState.shuffleOrder = remapShuffleOrder(playerState.shuffleOrder, moved.from, moved.to)
+  }
+  saveQueue(playerState.queue)
+  markDirty()
+  return true
 }
 
 /** 数据层清空队列：重置队列、续播目标与自动跳过计数（停播由壳层完成） */

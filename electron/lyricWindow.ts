@@ -1,7 +1,7 @@
 // 桌面歌词浮窗：独立透明置顶小窗。默认鼠标穿透（锁定），可在设置里解锁拖动移动。
 // 样式（字号/颜色/单双行/锁定）由主窗渲染层经 lyric:prefs IPC 推送，浮窗用 CSS 变量热更。
 import { BrowserWindow, globalShortcut, ipcMain, screen } from 'electron'
-import { PRELOAD } from './window'
+import { PRELOAD, getMainWindow } from './window'
 
 let lyricWindow: BrowserWindow | null = null
 
@@ -234,6 +234,8 @@ function sendLyricPrefs(): void {
 
 // 歌词由主窗按行下发（上一/当前/下一），浮窗直接展示这三行。
 function createLyricWindow(): void {
+  // 上一次 close 后引用可能尚未被 closed 回调清掉；先判销毁，避免直接 return 出空窗
+  if (lyricWindow && lyricWindow.isDestroyed()) lyricWindow = null
   if (lyricWindow) return
   lyricWindow = new BrowserWindow({
     width: 560,
@@ -267,7 +269,31 @@ function createLyricWindow(): void {
 
   lyricWindow.on('closed', () => {
     lyricWindow = null
+    notifyMainVisible()
   })
+}
+
+/** 浮窗此刻是否可见（设置页开关以它为准，而不是前端自己记的布尔值） */
+export function isLyricVisible(): boolean {
+  return !!lyricWindow && !lyricWindow.isDestroyed() && lyricWindow.isVisible()
+}
+
+/** 把可见性推给主窗渲染层：L / Ctrl+Shift+L / 播放页按钮切换后都能同步设置页 */
+function notifyMainVisible(): void {
+  const w = getMainWindow()
+  if (!w || w.isDestroyed() || !w.webContents) return
+  w.webContents.send('lyric:visible', isLyricVisible())
+}
+
+/** 显式显示/隐藏浮窗（不存在时按需创建）。 */
+export function setLyricVisible(open: boolean): void {
+  if (open) {
+    if (!lyricWindow || lyricWindow.isDestroyed()) createLyricWindow()
+    else lyricWindow.showInactive()
+  } else if (lyricWindow && !lyricWindow.isDestroyed()) {
+    lyricWindow.hide()
+  }
+  notifyMainVisible()
 }
 
 /** 桌面歌词载荷：上一句/当前句/下一句，由主窗渲染进程算好下推 */
@@ -280,12 +306,7 @@ interface LyricPayload {
 
 // 显示/隐藏浮窗；不存在则先创建
 function toggleLyric(): void {
-  if (!lyricWindow) {
-    createLyricWindow()
-    return
-  }
-  if (lyricWindow.isVisible()) lyricWindow.hide()
-  else lyricWindow.showInactive()
+  setLyricVisible(!isLyricVisible())
 }
 
 /** 关闭浮窗（主窗关闭时调用，避免只剩置顶浮窗导致 window-all-closed 不触发） */
@@ -302,6 +323,14 @@ export function registerLyricShortcuts(): void {
 
 // 桌面歌词开关（供渲染层按钮 / 主窗体内部快捷键调用）
 ipcMain.on('lyric:toggle', () => toggleLyric())
+
+// 设置页开关：读取/显式设置浮窗可见性。用 invoke 返回真实可见状态，
+// 避免创建失败时前端开关显示「已开启」。
+ipcMain.handle('lyric:get-visible', () => isLyricVisible())
+ipcMain.handle('lyric:set-visible', (_e, open: unknown) => {
+  if (typeof open === 'boolean') setLyricVisible(open)
+  return isLyricVisible()
+})
 
 // 主窗按行（上一/当前/下一）下发当前歌词快照给浮窗
 ipcMain.on('lyric:set', (_e, payload: Partial<LyricPayload>) => {

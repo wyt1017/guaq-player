@@ -1,0 +1,652 @@
+// 播放并发验证：把 src/hooks/player/engine.ts 的 deck 状态机搬进 Node，
+// 用可控的假 <audio> / 可控取源时序，随机交错执行「点歌 / 下一曲 / 暂停 / 播放 /
+// 自然播完 / 加载失败 / 定时器推进」，检测是否出现「两个 deck 同时出声」。
+//
+// 为什么需要它：双 deck + 淡出延时停止 + 多次 await 的模型里，接线错误不会抛异常，
+// 只会「听起来像两首歌一起放」。静态读代码很难覆盖时序，必须可复现地跑。
+//
+// 用法：node scripts/playback-race-verify.mjs [轮数]
+import { build } from 'esbuild'
+import { mkdirSync } from 'node:fs'
+import { join, resolve as resolvePath } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const ROUNDS = Number(process.argv[2] ?? 400)
+
+// ── 打包：真实 types/state + 其余依赖全部替换为可控桩 ──
+const MOCKS = {
+  'mock:analyser': `
+    export function ensureAudioGraph(a) {
+      return new Promise((res) => globalThis.__graphPending.push({ a, res }))
+    }
+    export function isElementWired(a) { return globalThis.__wired.has(a) }
+    export function resetSpectrumSongState() {}
+    export function audioContextState() { return 'running' }
+    export function readEnergy() { return 0 }
+    export function readSpectrumBars() { return [] }
+  `,
+  'mock:fx': `
+    export const fxChain = { isBuilt: true, healthy: true, fadeOut() {}, fadeIn() {} }
+  `,
+  'mock:musicApi': `
+    export function fetchSongUrl(song) {
+      if (globalThis.__traceFetch) console.log('[mock] fetchSongUrl', song && song.id, 'queue=', globalThis.__fetchPending && globalThis.__fetchPending.length)
+      return new Promise((resolve) => globalThis.__fetchPending.push({ song, resolve }))
+    }
+    export function fetchSimilarSongs() { return Promise.resolve([]) }
+  `,
+  'mock:lyric': `
+    export function fetchLyrics() { return Promise.resolve([]) }
+    export function parseLrc() { return [] }
+  `,
+  'mock:playStats': `
+    export function pauseTrack() {}
+    export function stopTrack() {}
+    export function trackPlay() {}
+    export function noteProgress() {}
+  `,
+  'mock:queueStore': `
+    export function addToQueue() { return true }
+    export function removeFromQueue() { return { removingCurrent: false, emptied: false } }
+    export function removeManyFromQueue() { return { removingCurrent: false, emptied: false } }
+    export function clearQueue() {}
+    export function revalidatePendingNext() {}
+  `,
+  'mock:persistence': `
+    export function saveQueue() {}
+    export function saveVolume() {}
+    export function loadQueue() { return [] }
+    export function loadVolume() { return 1 }
+  `,
+  'mock:prefetch': `
+    export function schedulePrefetch() {}
+    export function isPrefetchReady() { return false }
+  `,
+}
+
+// esbuild 的 onResolve 拿到的是 import 声明里的**原文**（'./analyser' / '../../lib/musicApi'）
+// 且不带扩展名，所以必须先用 resolveDir 拼成绝对路径再比对。直接用绝对路径 + .ts
+// 去 endsWith 会一个都命不中，结果是真实模块被打包进来、测试静默空跑（踩过一次）。
+const ROUTES = {
+  'src/hooks/player/analyser': 'mock:analyser',
+  'src/lib/audio/fxChain': 'mock:fx',
+  'src/lib/musicApi': 'mock:musicApi',
+  'src/hooks/player/lyric': 'mock:lyric',
+  'src/lib/playStats': 'mock:playStats',
+  'src/hooks/player/queueStore': 'mock:queueStore',
+  'src/hooks/player/persistence': 'mock:persistence',
+  'src/hooks/player/prefetch': 'mock:prefetch',
+}
+
+const stubPlugin = {
+  name: 'stub',
+  setup(b) {
+    b.onResolve({ filter: /.*/ }, (args) => {
+      const p = args.path.replace(/\\/g, '/')
+      if (p.startsWith('mock:')) return { path: p, namespace: 'mock' }
+      if (args.namespace !== 'file' && args.namespace !== '') return null
+      const abs = resolvePath(args.resolveDir || process.cwd(), p).replace(/\\/g, '/')
+      for (const [frag, ns] of Object.entries(ROUTES)) {
+        if (abs.endsWith('/' + frag)) return { path: ns, namespace: 'mock' }
+      }
+      return null
+    })
+    b.onLoad({ filter: /.*/, namespace: 'mock' }, (args) => {
+      const contents = MOCKS[args.path]
+      if (!contents) return { errors: [{ text: `missing mock: ${args.path}` }] }
+      return { contents, loader: 'js' }
+    })
+  },
+}
+
+// 产物写在项目 logs/ 下（系统临时目录在受限环境不可写）
+const dir = join(process.cwd(), 'logs')
+mkdirSync(dir, { recursive: true })
+const outfile = join(dir, 'playback-race-engine.mjs')
+// 第二份构建打开 DEVDEF，专门验证「HMR 换代清理」：网页端多首歌停不下来的根因就在这条路径，
+// 而它在默认构建（DEV=false）里是死代码。
+const devOutfile = join(dir, 'playback-race-engine-dev.mjs')
+
+const buildOpts = {
+  entryPoints: ['src/hooks/player/engine.ts'],
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  target: 'node18',
+  plugins: [stubPlugin],
+  logLevel: 'silent',
+  // Node 里没有 import.meta.env，必须显式 define，否则 engine 顶部读 DEV 就崩
+  define: { 'import.meta.env.DEV': 'false' },
+}
+await build({ ...buildOpts, outfile })
+await build({
+  ...buildOpts,
+  outfile: devOutfile,
+  define: { 'import.meta.env.DEV': 'true' },
+})
+
+// ── 假定时器（引擎用 setTimeout 做淡出收尾 / 自动跳歌延迟）──
+let now = 0
+let timerSeq = 1
+let timers = []
+const realSetTimeout = globalThis.setTimeout
+
+function installTimers() {
+  now = 0
+  timerSeq = 1
+  timers = []
+  globalThis.setTimeout = (fn, ms = 0, ...args) => {
+    const id = timerSeq++
+    timers.push({ id, at: now + ms, fn, args })
+    return id
+  }
+  globalThis.clearTimeout = (id) => {
+    timers = timers.filter((t) => t.id !== id)
+  }
+}
+
+function advance(ms) {
+  const target = now + ms
+  for (;;) {
+    const due = timers.filter((t) => t.at <= target).sort((a, b) => a.at - b.at)[0]
+    if (!due) break
+    timers = timers.filter((t) => t !== due)
+    now = due.at
+    due.fn(...(due.args ?? []))
+  }
+  now = target
+}
+
+// ── 假音频元素 ──
+let audios = []
+let pendingPlays = []
+let fetchPending = []
+let graphPending = []
+let wiredSet = new Set()
+
+class FakeAudio extends EventTarget {
+  constructor() {
+    super()
+    this.paused = true
+    this.readyState = 4
+    this.duration = 180
+    this.currentTime = 0
+    this.volume = 1
+    this.preload = ''
+    this._src = ''
+    this._plays = []
+    this.playCalls = 0
+    audios.push(this)
+  }
+  get src() {
+    return this._src
+  }
+  set src(v) {
+    this._src = v
+    this.paused = true
+    this.readyState = 4
+    this.currentTime = 0
+    this._abortPlays('src-replaced')
+  }
+  play() {
+    this.playCalls++
+    // 真实 Chromium：对已缓冲媒体（readyState≥3）play() 会立即开始出声，
+    // promise 只是「已开始播放」的确认。这一时刻就是孤儿 deck 的诞生点，
+    // 所以必须立刻把 paused 置 false —— 否则会漏掉「play 了但没人 settle」的情况。
+    if (!this._src) {
+      return Promise.reject(Object.assign(new Error('no src'), { name: 'NotSupportedError' }))
+    }
+    this.paused = false
+    const rec = { audio: this }
+    const p = new Promise((res) => {
+      rec.resolve = res
+    })
+    this._plays.push(rec)
+    pendingPlays.push(rec)
+    return p
+  }
+  pause() {
+    this.paused = true
+    this._abortPlays('paused')
+  }
+  load() {
+    if (!this._src) this.readyState = 0
+    this._abortPlays('load')
+  }
+  removeAttribute(name) {
+    if (name === 'src') {
+      this._src = ''
+      this.paused = true
+    }
+  }
+  _abortPlays(reason) {
+    const list = this._plays.splice(0)
+    for (const r of list) {
+      const i = pendingPlays.indexOf(r)
+      if (i >= 0) pendingPlays.splice(i, 1)
+      if (r.reject) r.reject(Object.assign(new Error(reason), { name: 'AbortError' }))
+    }
+  }
+}
+
+function settlePlay(rec) {
+  const i = pendingPlays.indexOf(rec)
+  if (i >= 0) pendingPlays.splice(i, 1)
+  rec.resolve()
+  return true
+}
+
+function playingNow() {
+  return audios.filter((a) => !a.paused && a._src)
+}
+
+// ── 全局环境 ──
+const w = globalThis
+w.window = w
+w.guaq = {
+  isDesktop: true,
+  onAudioHqReady(cb) {
+    globalThis.__hqCb = cb
+    return () => {
+      if (globalThis.__hqCb === cb) globalThis.__hqCb = null
+    }
+  },
+}
+Object.defineProperty(globalThis, 'location', {
+  value: { href: 'http://localhost:5173/', origin: 'http://localhost:5173' },
+  writable: true,
+  configurable: true,
+})
+w.Audio = FakeAudio
+
+const flush = async (n = 8) => {
+  for (let i = 0; i < n; i++) await Promise.resolve()
+}
+
+const SONGS = Array.from({ length: 6 }, (_, i) => ({
+  id: 1000 + i,
+  name: `S${i}`,
+  artists: `A${i}`,
+  duration: 180,
+  source: 'netease',
+}))
+
+function mulberry32(a) {
+  return function () {
+    a |= 0
+    a = (a + 0x6d2b79f5) | 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+function report(seed, log, detail) {
+  console.log(`\n✗ seed=${seed} 出现并发播放（${detail}）`)
+  console.log('  动作序列：')
+  log.forEach((l, i) => console.log(`   ${String(i).padStart(3)} ${l}`))
+  console.log(
+    '  deck 状态：',
+    audios.map((a, i) => `#${i} paused=${a.paused} src=${a._src || '-'} playCalls=${a.playCalls}`),
+  )
+}
+
+async function runSeed(seed) {
+  installTimers()
+  audios = []
+  pendingPlays = []
+  fetchPending = []
+  graphPending = []
+  wiredSet = new Set()
+  globalThis.__fetchPending = fetchPending
+  globalThis.__graphPending = graphPending
+  globalThis.__wired = wiredSet
+  globalThis.__hqCb = null
+
+  const engine = await import(pathToFileURL(outfile).href + `?seed=${seed}`)
+  engine.setVolume(0.8)
+  const rand = mulberry32(seed)
+  const log = []
+
+  const pick = (arr) => arr[Math.floor(rand() * arr.length)]
+  const songOf = (rec) => SONGS.find((s) => String(s.id) === String(rec.song.id)) ?? rec.song
+
+  // 淡出是设计内行为：切歌后旧 deck 会继续响 ≤200ms。所以并发判定必须放在
+  // 「淡出窗口已过去」的时刻（推进 ≥300ms 后）——否则每次正常切歌都会误报。
+  let sinceAdvance = 0
+  const checkStable = () => {
+    const bad = playingNow()
+    if (bad.length > 1) {
+      report(seed, log, `${bad.length} 个 deck 同时出声（淡出窗口后仍并存）`)
+      return false
+    }
+    return true
+  }
+
+  for (let step = 0; step < 60; step++) {
+    const r = rand()
+    if (r < 0.16) {
+      const s = pick(SONGS)
+      log.push(`loadAndPlay(${s.name}, list)`)
+      engine.loadAndPlay(s, SONGS, rand() < 0.5)
+    } else if (r < 0.22) {
+      log.push('next()')
+      engine.next()
+    } else if (r < 0.26) {
+      log.push('prev()')
+      engine.prev()
+    } else if (r < 0.32) {
+      log.push('toggle()')
+      engine.toggle()
+    } else if (r < 0.38) {
+      log.push('pause()')
+      engine.pause()
+    } else if (r < 0.46 && fetchPending.length) {
+      const rec = fetchPending.shift()
+      const ok = rand() < 0.82
+      log.push(`取源 ${songOf(rec).name} → ${ok ? '成功' : '失败'}`)
+      rec.resolve(
+        ok
+          ? { url: `guaq-media://local?path=${rec.song.id}.mp3` }
+          : { url: null, reason: 'missing' },
+      )
+    } else if (r < 0.56 && graphPending.length) {
+      const rec = graphPending.shift()
+      // 真实环境里 AudioContext 可能还没 running，ensureAudioGraph 会提前返回、
+      // 元素保持原生输出 —— 这里按比例模拟「未接线」的 deck。
+      if (rand() < 0.75) wiredSet.add(rec.a)
+      log.push(`建图 ${rec.a.src || '-'} → ${wiredSet.has(rec.a) ? '已接线' : '未接线(原生输出)'}`)
+      rec.res()
+    } else if (r < 0.72 && pendingPlays.length) {
+      const rec = pick(pendingPlays)
+      log.push(`play() 结算 ${rec.audio.src || '-'} → ${settlePlay(rec) ? '成功' : '缺源失败'}`)
+    } else if (r < 0.84) {
+      // 自然播完：在当前活跃元素上派发 ended
+      const live = playingNow()
+      const target = live[live.length - 1] ?? audios[0]
+      if (target) {
+        log.push(`ended(${target.src || '-'})`)
+        target.paused = true
+        target.dispatchEvent(new Event('ended'))
+      }
+    } else if (r < 0.9) {
+      const target = pick(audios) ?? null
+      if (target) {
+        log.push(`error(${target.src || '-'})`)
+        target.dispatchEvent(new Event('error'))
+      }
+    } else {
+      const ms = pick([0, 20, 200, 240, 2700])
+      log.push(`advance(${ms}ms)`)
+      advance(ms)
+      sinceAdvance += ms
+    }
+
+    await flush()
+
+    // 每 12 步强制把时间推过淡出窗口，保证「持续并存」一定被抓到
+    if (step % 12 === 11) {
+      advance(400)
+      sinceAdvance += 400
+    }
+    if (sinceAdvance >= 300) {
+      sinceAdvance = 0
+      if (!checkStable()) return false
+    }
+  }
+
+  // 收尾：把剩余异步都放行，再检查一次
+  for (let i = 0; i < 8; i++) {
+    while (fetchPending.length)
+      fetchPending.shift().resolve({ url: 'guaq-media://local?path=x.mp3' })
+    while (graphPending.length) graphPending.shift().res()
+    while (pendingPlays.length) settlePlay(pendingPlays[0])
+    await flush()
+  }
+  advance(5000)
+  await flush()
+  const bad = playingNow()
+  if (bad.length > 1) {
+    report(seed, log, `收尾后 ${bad.length} 个 deck 同时出声`)
+    return false
+  }
+  return true
+}
+
+let failed = 0
+
+// ── 专项用例：淡出释放的边界条件 ──
+// 随机时序很难稳定命中「元素未接线」这条分支，但它是真实存在的：
+// AudioContext 首次还没 running 时 ensureAudioGraph 会提前返回，元素走原生输出，
+// fxChain.fadeOut 对它完全无效。若仍按 200ms 延迟停，旧歌会**满音量**和新歌重叠。
+let caseFailed = 0
+function check(name, cond, detail = '') {
+  if (cond) {
+    console.log(`  ✓ ${name}${detail ? `  ${detail}` : ''}`)
+    return true
+  }
+  console.log(`  ✗ ${name}  ${detail}`)
+  caseFailed++
+  return false
+}
+
+async function bootEngine(tag, file = outfile) {
+  installTimers()
+  audios = []
+  pendingPlays = []
+  fetchPending = []
+  graphPending = []
+  wiredSet = new Set()
+  globalThis.__fetchPending = fetchPending
+  globalThis.__graphPending = graphPending
+  globalThis.__wired = wiredSet
+  globalThis.__hqCb = null
+  const engine = await import(pathToFileURL(file).href + `?case=${tag}`)
+  engine.setVolume(0.8)
+  return engine
+}
+
+async function playFirst(engine, song, wire) {
+  engine.loadAndPlay(song, SONGS, true).catch((e) => console.log('  [debug] loadAndPlay 抛错:', e))
+  await flush()
+  const f = fetchPending.shift()
+  f.resolve({ url: `guaq-media://local?path=${song.id}.mp3` })
+  await flush()
+  const g = graphPending.shift()
+  if (wire) wiredSet.add(g.a)
+  g.res()
+  await flush()
+}
+
+console.log('\n专项用例：淡出释放边界')
+{
+  const e = await bootEngine('unwired')
+  await playFirst(e, SONGS[0], false)
+  const deck0 = audios[0]
+  check('首曲在播', !!deck0 && !deck0.paused)
+  e.loadAndPlay(SONGS[1], SONGS, true)
+  await flush()
+  check(
+    '未接线元素切歌后立即静音（不做无效淡出）',
+    deck0.paused === true && deck0._src === '',
+    `paused=${deck0.paused} src=${deck0._src || '-'}`,
+  )
+}
+{
+  const e = await bootEngine('wired')
+  await playFirst(e, SONGS[0], true)
+  const deck0 = audios[0]
+  check('接线元素首曲在播', !!deck0 && !deck0.paused)
+  e.loadAndPlay(SONGS[1], SONGS, true)
+  await flush()
+  check('接线元素切歌后保留 200ms 淡出（不是硬切）', deck0.paused === false)
+  advance(300)
+  await flush()
+  check('淡出结束后旧 deck 已停', deck0.paused === true)
+  const live = playingNow()
+  check('此刻最多一个 deck 出声', live.length <= 1, `${live.length} 个`)
+}
+
+// 网页端多首歌「按暂停也停不下来」的根因：HMR 换代后，上一代的 <audio> 已不在
+// 任何模块闭包里，新实例的 decks 是空池子 —— 只有跨代登记能停掉它们。
+// 这里模拟最坏情况（dispose 没走，直接求值下一代），断言上一代元素被硬停。
+console.log('\n专项用例：HMR 换代清理（网页端多播根因）')
+{
+  const gen1 = await bootEngine('hmr-1', devOutfile)
+  await playFirst(gen1, SONGS[0], false)
+  const orphan = audios[0]
+  check('第一代：元素在播', !!orphan && !orphan.paused)
+  check('第一代：元素已登记到跨代池子', (globalThis.__guaqAudioPool?.size ?? 0) >= 1)
+
+  // 第二代引擎实例启动（模拟 Vite 重新求值 engine.ts，且旧实例的 dispose 未执行）
+  const gen2 = await bootEngine('hmr-2', devOutfile)
+  check(
+    '第二代启动时已硬停上一代仍在播放的元素',
+    orphan.paused === true && orphan._src === '',
+    `paused=${orphan.paused} src=${orphan._src || '-'}`,
+  )
+  // 第二代自己也要把池子登记好，否则下一次换代又会漏
+  check('第二代已接管跨代登记', (globalThis.__guaqAudioPool?.size ?? 0) === 0)
+  // 审计入口存在（用户自查用）
+  check(
+    'debug 入口可用（dump/stopAll）',
+    typeof globalThis.__guaqAudioDebug?.dump === 'function' &&
+      typeof globalThis.__guaqAudioDebug?.stopAll === 'function',
+  )
+  void gen2
+}
+
+// ── 高品质热切专项：主进程 audio:hq-ready → 同曲同进度切 deck ──
+// 这里必须覆盖四条最容易回归的边界：正常切源、暂停态换源、身份不匹配拒绝、
+// 临近结尾拒绝。它们不抛异常，错了只会「切错歌 / 自动播放 / 多一个 deck」。
+console.log('\n专项用例：高品质热切')
+{
+  const e = await bootEngine('hq-live')
+  await playFirst(e, SONGS[0], true)
+  const oldDeck = audios[0]
+  oldDeck.currentTime = 42
+  check('热切前旧 deck 在播', !oldDeck.paused && oldDeck._src.includes('1000'))
+
+  globalThis.__hqCb({
+    id: String(SONGS[0].id),
+    source: 'netease',
+    quality: 'high',
+    url: 'guaq-media://local?path=1000-hi320.mp3',
+  })
+  await flush()
+  const graph = graphPending.shift()
+  if (graph) {
+    wiredSet.add(graph.a)
+    graph.res()
+  }
+  await flush()
+  advance(100)
+  await flush()
+  const nextDeck = audios[1]
+  const playRec = pendingPlays.find((r) => r.audio === nextDeck)
+  if (playRec) settlePlay(playRec)
+  await flush()
+
+  check('热切创建了第二个 deck', !!nextDeck, `audios=${audios.length}`)
+  check(
+    '旧 deck 已停且清空音源',
+    oldDeck.paused === true && oldDeck._src === '',
+    `paused=${oldDeck.paused} src=${oldDeck._src || '-'}`,
+  )
+  check(
+    '新 deck 从旧 deck 同一进度继续播',
+    !!nextDeck && nextDeck.paused === false && nextDeck.currentTime === 42,
+    `paused=${nextDeck?.paused} time=${nextDeck?.currentTime}`,
+  )
+  check('热切后仍只有一个 deck 出声', playingNow().length === 1, `${playingNow().length} 个`)
+  check('播放位置仍为 42s', e.getLiveTime() === 42, `live=${e.getLiveTime()}`)
+
+  // 身份不匹配（同 id 不同平台 / 不同 id）必须拒绝，不得新建第三个 deck
+  const before = audios.length
+  globalThis.__hqCb({
+    id: String(SONGS[1].id),
+    source: 'netease',
+    quality: 'high',
+    url: 'guaq-media://local?path=1001-hi320.mp3',
+  })
+  await flush()
+  check('身份不匹配不触发热切', audios.length === before, `audios=${audios.length}`)
+
+  // 临近结尾：只剩 2 秒，热切没有意义，必须保持当前 deck
+  nextDeck.currentTime = 178
+  globalThis.__hqCb({
+    id: String(SONGS[0].id),
+    source: 'netease',
+    quality: 'high',
+    url: 'guaq-media://local?path=1000-hi320.mp3',
+  })
+  await flush()
+  check('剩余不足 5 秒不热切', audios.length === before && !nextDeck.paused, `audios=${audios.length}`)
+}
+{
+  const e = await bootEngine('hq-paused')
+  await playFirst(e, SONGS[0], true)
+  const oldDeck = audios[0]
+  oldDeck.currentTime = 30
+  e.pause()
+  check('热切前用户已暂停', oldDeck.paused === true)
+
+  globalThis.__hqCb({
+    id: String(SONGS[0].id),
+    source: 'netease',
+    quality: 'lossless',
+    url: 'guaq-media://local?path=1000-flac.mp3',
+  })
+  await flush()
+  const graph = graphPending.shift()
+  if (graph) {
+    wiredSet.add(graph.a)
+    graph.res()
+  }
+  await flush()
+  const nextDeck = audios[1]
+  check('暂停态换源后仍是暂停', !!nextDeck && nextDeck.paused === true)
+  check('暂停态换源保留进度', nextDeck?.currentTime === 30, `time=${nextDeck?.currentTime}`)
+  check('暂停态换源不调用 play()', nextDeck?.playCalls === 0, `playCalls=${nextDeck?.playCalls}`)
+  check('暂停态旧 deck 已释放', oldDeck.paused === true && oldDeck._src === '')
+}
+{
+  const e = await bootEngine('hq-stale')
+  await playFirst(e, SONGS[0], true)
+  e.loadAndPlay(SONGS[1], SONGS, true)
+  await flush()
+  const f = fetchPending.shift()
+  f.resolve({ url: 'guaq-media://local?path=1001.mp3' })
+  await flush()
+  const graph = graphPending.shift()
+  if (graph) {
+    wiredSet.add(graph.a)
+    graph.res()
+  }
+  await flush()
+  const count = audios.length
+  const srcBefore = audios[count - 1]._src
+  globalThis.__hqCb({
+    id: String(SONGS[0].id),
+    source: 'netease',
+    quality: 'high',
+    url: 'guaq-media://local?path=1000-hi320.mp3',
+  })
+  await flush()
+  check('切歌后迟到的旧热切被拒绝', audios.length === count, `audios=${audios.length}`)
+  check('新歌 deck 未被旧事件改源', audios[count - 1]._src === srcBefore)
+}
+if (caseFailed === 0) console.log('  全部通过')
+
+for (let seed = 1; seed <= ROUNDS; seed++) {
+  const ok = await runSeed(seed)
+  if (!ok) {
+    failed++
+    if (failed >= 3) break
+  }
+}
+globalThis.setTimeout = realSetTimeout
+if (failed === 0 && caseFailed === 0)
+  console.log(`\n✓ ${ROUNDS} 轮随机时序 + 专项用例，未出现并发播放`)
+else console.log(`\n✗ 随机时序失败 ${failed} 例 / 专项用例失败 ${caseFailed} 例`)
+process.exit(failed === 0 && caseFailed === 0 ? 0 : 1)

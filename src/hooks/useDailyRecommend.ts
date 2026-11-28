@@ -11,9 +11,10 @@
 // 只出现在事件处理器（refresh / reload）里。
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Song } from './player/types'
-import { getDailyRecommend } from '../lib/dailyRecommend'
+import { getDailyRecommend, swapFailedSong } from '../lib/dailyRecommend'
 import type { DailySnapshot } from '../lib/dailyRecommend'
 import { localDayKey } from '../lib/playStats'
+import { onPlayFailure } from '../lib/playEvents'
 
 export type DailyStatus = 'loading' | 'ready' | 'error'
 
@@ -27,6 +28,13 @@ export interface DailyState {
   refresh: () => void
   /** 重新加载（失败重试用；当天缓存仍存在时直接命中缓存） */
   reload: () => void
+  /**
+   * 「某首播不了，已换成另一首」的瞬时提示（4 秒后自动消失）。
+   *
+   * 与 `error` 分开：这不是错误态——批次本身是好的，只是其中一首被替换了。
+   * 用红色错误条会把一次正常的自我修复渲染成「日推出了问题」。
+   */
+  swapNotice: string
 }
 
 /** 跨天检测的轮询间隔：日推不需要精确到毫秒，1 分钟够用且几乎无成本 */
@@ -44,6 +52,9 @@ export function useDailyRecommend(favorites: Song[]): DailyState {
   const [status, setStatus] = useState<DailyStatus>('loading')
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
+  const [swapNotice, setSwapNotice] = useState('')
+  /** 换歌提示的自动消失定时器：连续几首失败时要重置，卸载时要清 */
+  const swapTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // 序号守卫：切页/卸载后回来的迟到响应不能覆盖新状态
   const seq = useRef(0)
@@ -133,6 +144,39 @@ export function useDailyRecommend(favorites: Song[]): DailyState {
     return () => clearInterval(timer)
   }, [load])
 
+  /**
+   * 播放失败 → 换歌。
+   *
+   * 订阅而不是让播放器回调：`engine.ts` 不认识日推，只广播「这个 key 取不到源」；
+   * 换谁、换不换，由这里根据当日批次决定。
+   * 事件可能来自用户手动搜到的歌（不在批次里）——`swapFailedSong` 会只记缓存、返回 null，
+   * 这里不必预先判断。
+   */
+  useEffect(() => {
+    return onPlayFailure((e) => {
+      // 不判 snapRef.current：批次还没加载完时也要把「这首播不了」记下来，
+      // swapFailedSong 内部在没有缓存时只写缓存、返回 null。
+      const r = swapFailedSong(e.key, e.reason)
+      if (!r) return
+      setSnapshot(r.snapshot)
+      // 用歌名而不是 key：用户只认识曲名
+      setSwapNotice(`《${r.removed.name}》没有可用音源，已换成《${r.added.name}》`)
+      if (swapTimer.current) clearTimeout(swapTimer.current)
+      swapTimer.current = setTimeout(() => {
+        swapTimer.current = null
+        setSwapNotice('')
+      }, 4000)
+    })
+  }, [])
+
+  // 卸载时清掉提示定时器（否则是在已卸载组件上 setState）
+  useEffect(
+    () => () => {
+      if (swapTimer.current) clearTimeout(swapTimer.current)
+    },
+    [],
+  )
+
   const refresh = useCallback(() => {
     setRefreshing(true)
     setError('')
@@ -145,5 +189,5 @@ export function useDailyRecommend(favorites: Song[]): DailyState {
     void load(false)
   }, [load])
 
-  return { status, snapshot, refreshing, error, refresh, reload }
+  return { status, snapshot, refreshing, error, refresh, reload, swapNotice }
 }

@@ -131,6 +131,19 @@ export function fetchGenreLists(): Promise<CachedList[]> {
   return getMany(GENRE_LISTS, TTL_GENRE)
 }
 
+/**
+ * 临时补几个榜（按 defs 给的名字/ID），走与曲风榜同一套缓存。
+ *
+ * 用途：`GENRE_LISTS` 里只有说唱/欧美/电音/古典，**没有华语流行**——听华语歌的人
+ * 亲和度恒为 0，曲风通道一首候选都给不出来（实测 `曲风0`），空位只能被熟悉通道吃掉。
+ * 这里让编排层按榜单目录里的名字（新歌/原创/热歌…）动态补两个华语向榜。
+ */
+export function fetchExtraGenreLists(
+  defs: Array<{ id: number; label: string }>,
+): Promise<CachedList[]> {
+  return getMany(defs, TTL_GENRE)
+}
+
 /** 2 个探索榜，1 天缓存 */
 export function fetchExploreLists(): Promise<CachedList[]> {
   return getMany(EXPLORE_LISTS, TTL_EXPLORE)

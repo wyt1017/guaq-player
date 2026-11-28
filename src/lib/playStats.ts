@@ -1,11 +1,25 @@
-// 本地听歌统计：播放次数 + 累计收听时长 + 时段分布。
+// 本地听歌统计：有效播放次数 + 累计收听时长 + 时段分布。
 // 纯前端 localStorage 实现，无任何后端依赖。
+//
+// ── 两个计数口径（改这里之前先读完这段）──────────────────────────
+// `starts` = 点开次数（进入播放就 +1），`plays` = **有效播放次数**（达标才 +1）。
+//
+// 为什么必须分开：早期实现是「一进播放就 plays +1」，于是「点开 3 秒切走」和
+// 「完整听完」在数据里完全等价。日推的画像、熟悉歌手、曲风分母全建在这份数据上，
+// 误点几次就足以把一个陌生歌手顶进「熟悉歌手」，推荐会越推越偏。业界早就把这两件事
+// 拆成两个事件：Last.fm 规范是「歌长于 30 秒，且播放达到一半时长或 4 分钟（先到者）
+// 才允许 scrobble」，Navidrome/Subsonic 客户端也是起播只报 now playing、达标才提交。
+// 这里照抄这个门槛（见 `playThresholdSeconds`），与规范的差异写在那函数上。
+//
+// 未达标的播放**不会丢**：`seconds` 照常累计（用户听过的每一秒都还在），
+// 只是不计入 `plays`。所以统计页的「听过多久」一如既往，只有「听了几次」变严。
+//
 // 数据结构：
-//   - days : { [day]: { [songKey]: { plays, seconds } } }  按天拆分，只存两个数字
-//   - total: { [songKey]: { key,name,artist,plays,seconds,duration?,cover? } } 累计全集
+//   - days : { [day]: { [songKey]: { plays, starts, seconds } } }  按天拆分，只存三个数字
+//   - total: { [songKey]: { key,name,artist,plays,starts,seconds,duration?,cover? } } 累计全集
 //   - hours: { [day]: number[24] }                         按小时分桶的收听秒数
 //
-// 为什么 days 只存两个数字：曲目身份在 total 里已有全集，每天再存一份 name/artist/
+// 为什么 days 只存数字：曲目身份在 total 里已有全集，每天再存一份 name/artist/
 // cover 是这份存档唯一的膨胀源（cover 是 80~120 字符的图床直链，180 天 × 50 首
 // ≈ 9000 条重复）。展示时由 hydrateDay() 从 total 补齐，**一条记录都不丢**。
 // 旧存档的 days 仍带完整字段，读取时兼容；首次进统计页会由 compactDays() 剥掉冗余
@@ -21,9 +35,20 @@ export interface PlayStatsEntry {
   key: string
   name: string
   artist: string
+  /**
+   * **有效播放次数**（达标才 +1，门槛见 `playThresholdSeconds`）。
+   * 旧存档里这个数是「点开次数」（早期实现的脏口径），读取侧一律用
+   * `isValidPlay()` 配合 seconds 再判一次，不能直接信它。
+   */
   plays: number
+  /** 点开次数。旧存档无此字段，读取时按 `starts ?? plays` 兼容。 */
+  starts?: number
   seconds: number
-  /** 曲目时长（毫秒）。旧存档无此字段，故可选——用于统计页重建 Song 时恢复进度条总长。 */
+  /**
+   * 曲目时长（**秒**，与 `Song.duration` 同单位）。
+   * 旧存档无此字段，故可选——用于统计页重建 Song 时恢复进度条总长，
+   * 以及判定有效播放门槛（没有它就只能按 30 秒兜底）。
+   */
   duration?: number
   /**
    * 封面地址（远端原始 URL，非 guaq-media 包装）。旧存档无此字段，故可选。
@@ -41,7 +66,7 @@ type SongMap = Record<string, PlayStatsEntry>
 /**
  * 天记录（`days[日期][曲目主键]`）。
  *
- * **只存两个数字**。曲目身份（name / artist / cover / duration）在 `total` 里已有
+ * **只存三个数字**（plays / starts / seconds）。曲目身份（name / artist / cover / duration）在 `total` 里已有
  * 全集副本，每天再存一遍是这份存档最主要的空间浪费：cover 是 80~120 字符的图床
  * 直链，180 天 × 50 首 ≈ 9000 条，光 cover 就占几百 KB，而且每天都在涨。
  *
@@ -51,6 +76,11 @@ type SongMap = Record<string, PlayStatsEntry>
  */
 interface DayEntry {
   plays: number
+  /**
+   * 当天的点开次数。**新字段，不是旧存档遗留**，compactDays 必须保留它
+   * （漏保留会让「点开 10 次 / 听完 3 次」在精简后变成两个 0）。
+   */
+  starts?: number
   seconds: number
   /** ↓ 旧存档遗留字段：只读兼容，新写入不再产生 */
   key?: string
@@ -74,11 +104,78 @@ interface StatsStore {
 
 const LS_STATS = 'guaq.stats'
 const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/
-// 正在收听的活跃时段：用于把「播放起始 → 现在」按真实墙钟累计进 seconds。
-// paused 表示用户暂停中：暂停期间停表（不计入），恢复时重新起算但不重复计次。
-// 必须区分「结算秒数」与「结束活跃段」——若暂停直接清空 active，恢复时
-// trackPlay 的「同段去重」守卫失效，会把一次收听记成多次。
-let active: { key: string; start: number; paused: boolean } | null = null
+
+// ── 有效播放门槛 ────────────────────────────────────────────────────
+//
+// 照抄 Last.fm scrobble 规范：「播放达到时长的一半，或 4 分钟，先到者算达标」。
+// 与规范的两处**有意差异**：
+//  1. 规范要求歌长于 30 秒才允许上报，短于此不计。本地曲库是正常单曲，但也有
+//     十来秒的间奏/试听片段，直接判「永不计次」会让这类曲目在榜单里始终 0 次、
+//     看起来像坏了。这里对短歌退化为「播到一半」，低于 30 秒的歌依然要真的听一半。
+//  2. 时长未知时（旧存档没有 duration）按 30 秒兜底 —— 宁可宽一点，也不要让
+//     一首确实听完的老歌永远进不了播放次数。
+const FALLBACK_THRESHOLD_SECONDS = 30
+const MAX_THRESHOLD_SECONDS = 240
+
+/**
+ * 两次 timeupdate 之间允许的最大位置增量（秒）。超过就当作拖动进度条。
+ *
+ * 原生 timeupdate 在 4~60Hz 之间，正常播放的增量远小于 1 秒；3 秒的余量是为了
+ * 容忍后台节流、主线程卡顿造成的漏拍——那些情况下增量会偏大，但仍是真实播放，
+ * 不该被误判成 seek 而丢掉秒数。
+ */
+const SEEK_TOLERANCE_SECONDS = 3
+
+/**
+ * 一首歌「算一次有效播放」所需的秒数。
+ *
+ * @param duration 曲目时长（秒）。缺失/非法时按 30 秒兜底。
+ */
+export function playThresholdSeconds(duration?: number): number {
+  const d = duration && Number.isFinite(duration) && duration > 0 ? duration : 0
+  if (d <= 0) return FALLBACK_THRESHOLD_SECONDS
+  // 短歌（< 1 分钟）也取一半即可，不再额外加 30 秒地板
+  return Math.min(d / 2, MAX_THRESHOLD_SECONDS)
+}
+
+/**
+ * 一段收听是否构成「有效播放」。
+ *
+ * 这是**判断口径的唯一入口**：日推的画像、熟悉歌手、曲风分母都调它，
+ * 不要在别处另写一份 `seconds > x`，否则两处口径会慢慢分叉（改一处忘另一处）。
+ */
+export function isValidPlay(seconds: number, duration?: number): boolean {
+  if (!Number.isFinite(seconds) || seconds <= 0) return false
+  return seconds >= playThresholdSeconds(duration)
+}
+
+/** 正在统计的曲目身份（与 trackPlay 入参同形） */
+interface TrackIdentity {
+  key: string
+  name: string
+  artist: string
+  duration?: number
+  cover?: string
+}
+
+// 正在收听的活跃段。
+//   - start    ：本段**墙钟**起点，只用于把秒数按小时桶拆分（跨整点/午夜要用）
+//   - playedMs ：本段**真实播放**毫秒，由 noteProgress 按音频时钟增量累加
+//   - lastPos  ：上一次 noteProgress 的 currentTime（秒），用于算增量；null = 刚开段/刚恢复
+//   - counted  ：本段是否已计过一次有效播放（达标即刻计数，避免等到切歌才落盘）
+//   - paused   ：暂停中。暂停期间不累计 playedMs，恢复时重新对齐 lastPos
+//
+// 为什么秒数不能再用墙钟差：墙钟把缓冲卡顿、拖进度条、后台挂起都算成「在听」，
+// 而有效播放门槛正是拿它当判据 —— 虚高的秒数会让「点开就拖到结尾」也达标。
+// 音频时钟只在解码推进时走，天然排除这些情况。
+let active: {
+  song: TrackIdentity
+  start: number
+  playedMs: number
+  lastPos: number | null
+  counted: boolean
+  paused: boolean
+} | null = null
 
 /**
  * 本地时区的 YYYY-MM-DD。
@@ -170,6 +267,8 @@ function hydrateDay(day: DayMap, key: string, total: SongMap): PlayStatsEntry {
     name: d?.name ?? t?.name ?? '',
     artist: d?.artist ?? t?.artist ?? '',
     plays: d?.plays ?? 0,
+    // 旧存档没有 starts：退回到 plays（历史上点开即计数，两者本是同一个数）
+    starts: d?.starts ?? t?.starts ?? d?.plays ?? t?.plays ?? 0,
     seconds: d?.seconds ?? 0,
     duration: d?.duration ?? t?.duration,
     cover: d?.cover ?? t?.cover,
@@ -188,34 +287,55 @@ function dayEntriesOf(store: StatsStore, day: string): PlayStatsEntry[] {
   return out
 }
 
-function bump(
-  store: StatsStore,
-  dayKey: string,
-  song: { key: string; name: string; artist: string; duration?: number; cover?: string },
-): void {
-  // total 保留完整身份（它是全集，只存一份，代价可忽略）
+/**
+ * 确保 total 与当天都有一条该曲目的记录（只建骨架，不计数）。
+ *
+ * 为什么必须单独拆出来：`starts` 在**起播当刻**写，`plays` 要等达标才写，两者
+ * 之间隔着几十秒。若都靠「先建完整对象再 +1」的写法，中间那段 `addSeconds()`
+ * 会落在没有 key 的表上——秒数静默丢失，而统计页只会显示「听了 0 秒」。
+ */
+function ensureEntry(store: StatsStore, day: string, song: TrackIdentity): void {
   const prev = store.total[song.key]
   store.total[song.key] = {
     key: song.key,
     name: song.name,
     artist: song.artist,
-    plays: (prev?.plays ?? 0) + 1,
+    plays: prev?.plays ?? 0,
+    // 旧存档没有 starts：历史上每次点开都记了一次 plays，拿它当初值最接近事实。
+    // 这只是给展示用的补齐，不会回改任何已有数字。
+    starts: prev?.starts ?? prev?.plays ?? 0,
     seconds: prev?.seconds ?? 0,
     // 保留已有时长；本次有新值时覆盖（首次播放时拿到的最准）
     duration: song.duration ?? prev?.duration,
     // 同 duration：本次拿到封面就更新，拿不到则沿用存档里的（避免被空值抹掉）
     cover: song.cover ?? prev?.cover,
   }
+  const days = store.days[day] ?? {}
+  // 天记录只存三个数字，曲目身份去 total 取（见 DayEntry 注释）。
+  // 这里刻意不写 name/cover，否则每次播放都会把冗余字段重新写回去，精简就白做了。
+  if (!days[song.key]) days[song.key] = { plays: 0, starts: 0, seconds: 0 }
+  store.days[day] = days
+}
 
-  // 天记录只记两个数字，曲目身份去 total 取（见 DayEntry 注释）。
-  // 注意用 `prev?.plays` 而不是先建完整对象再赋值：这里刻意不让 name/cover
-  // 混进 days，否则每次播放都会把冗余字段重新写回去，精简就白做了。
-  const days = store.days[dayKey] ?? {}
-  days[song.key] = {
-    plays: (days[song.key]?.plays ?? 0) + 1,
-    seconds: days[song.key]?.seconds ?? 0,
-  }
-  store.days[dayKey] = days
+/** 点开次数 +1（起播时调用；此时还谈不上「听过」） */
+function countStart(store: StatsStore, day: string, song: TrackIdentity): void {
+  ensureEntry(store, day, song)
+  const t = store.total[song.key]
+  t.starts = (t.starts ?? 0) + 1
+  const d = store.days[day][song.key]
+  // 天记录也走同一条兼容规则：旧存档当天没有 starts 时，用当天的 plays（历史上
+  // 点开即计数）当初值。不这么做，「点开 3 次」的历史天会从 1 开始重数，
+  // 和 total 的口径对不上，用户会看到「今天点开 1 次、累计点开 4 次」的矛盾。
+  d.starts = (d.starts ?? d.plays ?? 0) + 1
+}
+
+/** 有效播放次数 +1（达到 playThresholdSeconds 时调用） */
+function countPlay(store: StatsStore, day: string, song: TrackIdentity): void {
+  ensureEntry(store, day, song)
+  const t = store.total[song.key]
+  t.plays = (t.plays ?? 0) + 1
+  const d = store.days[day][song.key]
+  d.plays = (d.plays ?? 0) + 1
 }
 
 function addSeconds(store: StatsStore, dayKey: string, key: string, seconds: number): void {
@@ -228,46 +348,93 @@ function addSeconds(store: StatsStore, dayKey: string, key: string, seconds: num
 }
 
 /**
- * 开始统计一首歌的演唱：首次进入时计播放次数 + 1，并开启活跃计时。
- * 同一首歌的连续播放段只计一次次数（播放中途 pause/resume 不重复计）。
- * force 为 true 表示「重新开始播放」（单曲循环重播 / 手动重播），即使仍在该歌
- * 的活跃段也再一次计数并重置计时起点。
+ * 开始一段收听：只记「点开」并开表，**不记播放次数**。
+ *
+ * 计数交给 `noteProgress` —— 等真实播放时长达到门槛才 +1。同一首歌的连续播放段
+ * 只计一次（暂停后恢复不重复计）；force=true 表示重新开始播放（单曲循环重播 /
+ * 手动重播），此时会开一段新的统计，重新计时也重新等门槛。
  */
-export function trackPlay(
-  song: { key: string; name: string; artist: string; duration?: number; cover?: string },
-  force = false,
-): void {
+export function trackPlay(song: TrackIdentity, force = false): void {
   if (!song) return
-  if (!force && active && active.key === song.key) {
+  if (!force && active && active.song.key === song.key) {
     // 已在该歌的活跃段里：暂停后恢复只重新开表，绝不重复计一次播放次数
     if (active.paused) {
       active.paused = false
       active.start = Date.now()
+      // 恢复时把位置基准清掉：暂停期间 currentTime 没动，但保险起见让下一拍重新对齐，
+      // 避免「暂停前拖过进度条」留下的旧基准算出一次巨量增量。
+      active.lastPos = null
     }
     return
   }
-  active = { key: song.key, start: Date.now(), paused: false }
+  // 换曲或重播：先把上一段结算掉。原实现在这里直接覆盖 active，
+  // 于是「ended → 单曲循环重播」路径上最后一整首歌的秒数会随手消失
+  // （settle 只在停播/暂停时跑，ended 时没跑）。
+  if (active) settleActive()
+  active = {
+    song,
+    start: Date.now(),
+    playedMs: 0,
+    lastPos: null,
+    counted: false,
+    paused: false,
+  }
   const store = load()
-  bump(store, dayKey(), song)
+  countStart(store, dayKey(), song)
   save(store)
 }
 
 /**
- * 把 active 自 start 起的秒数结算进统计，并把 start 前移到当前时刻（保留活跃段）。
+ * 上报当前播放位置（秒），由 `<audio>` 的 timeupdate 驱动。
+ *
+ * 为什么按「位置增量」而不是「墙钟差」：缓冲卡住时墙钟照样在走，拖动进度条时
+ * 位置一次跳很大。前者会凭空多出收听秒数，后者会让人「一拖就达标」——两者都会
+ * 直接污染有效播放判定。这里只认 0 < 增量 ≤ `SEEK_TOLERANCE_SECONDS` 的推进，
+ * 那才是真正解码播放出去的部分；更大的跳变一律当 seek，不计入，但要把基准
+ * 对齐到新位置，否则下一次增量会算出负数。
+ *
+ * 秒数不在这里落盘（那是 settleActive 的事），只有**首次达标**时才写一次盘：
+ * 用户可能听完一首就关窗口，那时 stopTrack 已经没机会执行了。
+ */
+export function noteProgress(key: string, position: number): void {
+  if (!active || active.song.key !== key || active.paused) return
+  if (!Number.isFinite(position) || position < 0) return
+  if (active.lastPos === null) {
+    active.lastPos = position
+    return
+  }
+  const delta = position - active.lastPos
+  active.lastPos = position
+  if (delta <= 0 || delta > SEEK_TOLERANCE_SECONDS) return
+  active.playedMs += delta * 1000
+  if (active.counted) return
+  if (active.playedMs / 1000 < playThresholdSeconds(active.song.duration)) return
+  active.counted = true
+  const store = load()
+  countPlay(store, dayKey(), active.song)
+  save(store)
+}
+
+/**
+ * 把活跃段里已累计的真实播放秒数结算进统计，并把起点前移到当前时刻（保留活跃段）。
  * 供「暂停」与「结束」共用：暂停只结算、不清段；结束结算后再清段。
+ *
+ * 结算的是 `playedMs`（音频时钟累计），**不是墙钟差**——墙钟会把缓冲、挂起、
+ * 拖进度条都算成收听。未达门槛的段落照样计入 seconds，只是不加 plays。
  */
 function settleActive(): void {
   if (!active) return
   const startMs = active.start
-  const elapsed = Math.max(0, (Date.now() - startMs) / 1000)
+  const played = active.playedMs / 1000
+  active.playedMs = 0
   active.start = Date.now()
-  if (elapsed < 0.5) return // 忽略 <0.5s 的瞬断
+  if (played < 0.5) return // 忽略 <0.5s 的瞬断
   const store = load()
-  addSeconds(store, dayKey(), active.key, elapsed)
+  addSeconds(store, dayKey(), active.song.key, played)
   // 时段桶用**收听段真实起点**拆分，而不是当天整体归属：
   // 23:50 听到 00:10 的一段必须分别落进「昨天 23 点」和「今天 0 点」，
   // 整段记进当日会让地图在整点/午夜处明显错位（这正是「深夜」结论的依据）。
-  addHours(store, startMs, elapsed)
+  addHours(store, startMs, played)
   save(store)
 }
 
@@ -282,10 +449,10 @@ export function pauseTrack(): void {
   active.paused = true
 }
 
-/** 结束当前活跃聆听段，把墙钟时长累计进秒数。切歌/结束/出错都应调用。 */
+/** 结束当前活跃聆听段，把已累计的真实播放秒数结算进统计。切歌/结束/出错都应调用。 */
 export function stopTrack(): void {
   if (!active) return
-  // 暂停期间不产生收听，其墙钟不计入：只结算未暂停的那一段
+  // 暂停期间不产生收听（暂停时已结算过），只结算未暂停的那一段
   if (!active.paused) settleActive()
   active = null
 }
@@ -324,9 +491,13 @@ function addHours(store: StatsStore, startMs: number, seconds: number): void {
 /** 汇总到概览（秒数向上取整）。 */
 export interface StatsSummary {
   todaySong: PlayStatsEntry | null
+  /** 今日**有效播放**次数（达标才计） */
   todayPlayCount: number
+  /** 今日点开次数（起播即计，含没听完就切走的） */
+  todayStartCount: number
   todaySeconds: number
   totalPlayCount: number
+  totalStartCount: number
   totalSeconds: number
   topToday: PlayStatsEntry[]
   topAll: PlayStatsEntry[]
@@ -353,8 +524,11 @@ export function summarize(store: StatsStore): StatsSummary {
   return {
     todaySong: topToday[0] ?? null,
     todayPlayCount: todayEntries.reduce((s, e) => s + e.plays, 0),
+    // 点开次数用 starts；旧存档缺这个字段时 hydrateDay 已退回到 plays
+    todayStartCount: todayEntries.reduce((s, e) => s + (e.starts ?? e.plays), 0),
     todaySeconds: todayEntries.reduce((s, e) => s + e.seconds, 0),
     totalPlayCount: Object.values(store.total).reduce((s, e) => s + e.plays, 0),
+    totalStartCount: Object.values(store.total).reduce((s, e) => s + (e.starts ?? e.plays ?? 0), 0),
     totalSeconds: Object.values(store.total).reduce((s, e) => s + e.seconds, 0),
     topToday,
     topAll,
@@ -678,7 +852,13 @@ function compactDays(store: StatsStore): number {
         e.cover !== undefined ||
         e.duration !== undefined
       if (!hasLegacy) continue
-      map[key] = { plays: e.plays ?? 0, seconds: e.seconds ?? 0 }
+      // starts 是新字段、不是冗余身份信息，必须原样保留：
+      // 漏掉它会让「点开 10 次 / 听完 3 次」在精简后变成 0 次点开。
+      map[key] = {
+        plays: e.plays ?? 0,
+        seconds: e.seconds ?? 0,
+        ...(e.starts !== undefined ? { starts: e.starts } : {}),
+      }
       stripped++
     }
   }
@@ -777,61 +957,22 @@ export function getTodayRow(): TodayRow {
  * 回填是覆盖写（按 (用户, 日期) 主键 upsert），重复执行不会把数字算大，
  * 所以不需要「只跑一次」的强保证，标记只用来省掉无谓的重复请求。
  */
-export function getAllDailyRows(limitDays = 180): Array<TodayRow & { topSongs?: TopSong[] }> {
+export function getAllDailyRows(limitDays = 180): TodayRow[] {
   const store = load()
-  const today = dayKey()
   const days = Object.keys(store.days)
     .filter((k) => DAY_RE.test(k) && dayHasPlay(store.days[k]))
     .sort()
     .slice(-Math.max(1, limitDays))
-  return days.map((d) => {
-    const row = rowOf(store, d)
-    // 今天额外带上曲目榜：回填是覆盖写，不带上 top_songs 会把当天已经上报的
-    // 榜单冲成空，要等下一次定时上报（最多 5 分钟）才补得回来。
-    // 历史天本来就没有明细，留空即可。
-    return d === today ? { ...row, topSongs: getTodayTopSongs(10) } : row
-  })
-}
-
-/** 当天播放次数最多的一首（后台榜单用） */
-export interface TopSong {
-  key: string
-  name: string
-  artist: string
-  plays: number
-  seconds: number
+  return days.map((d) => rowOf(store, d))
 }
 
 /**
- * 今日播放次数最多的前 N 首。
- *
- * 为什么只传给云端前 10 首、而不是全量曲目明细：
- * 「今天听得最多的是什么」只需要榜首和近似榜单；而按 (用户, 日期, 曲目) 存明细
- * 是每用户每天几十行、一个月几百行，免费额度会被这一张表吃掉。
- * 代价是后台看到的是「各用户前 10 的并集」，不是完整统计 —— 这一点要在后台里写明。
+ * 注：原本这里有一组 `TopSong` / `getTodayTopSongs()`，用于把「当天播放最多的前 10 首」
+ * 随每日上报一起推到 `guaq_daily.top_songs`。2026-11 已整套移除 —— 云开发按 CU 计费后，
+ * 上报一次的成本几乎全是「实例冷启动」（约 32 点），多传 10 首歌的 JSON 一分钱不省，
+ * 而它带来的「后台今日最常听」价值远小于多一次唤醒的代价。
+ * 数据库里的 `top_songs` 列保留（历史数据还在），但不再写入。
  */
-export function getTodayTopSongs(limit = 10): TopSong[] {
-  const store = load()
-  const day = store.days[dayKey()]
-  if (!day) return []
-  const out: TopSong[] = []
-  for (const key of Object.keys(day)) {
-    const e = day[key]
-    // 天记录精简后只有 plays/seconds，曲目名要从 total 补齐（hydrateDay）
-    if (!e || !(e.plays > 0)) continue
-    const h = hydrateDay(day, key, store.total)
-    if (!h.name) continue
-    out.push({
-      key,
-      name: h.name,
-      artist: h.artist,
-      plays: h.plays,
-      seconds: Math.round(h.seconds),
-    })
-  }
-  out.sort((a, b) => b.plays - a.plays || b.seconds - a.seconds)
-  return out.slice(0, Math.max(1, limit))
-}
 
 /** 每日推荐的画像输入：一次 load 出「全量 + 近 N 天」两视图 */
 export interface StatsWindow {

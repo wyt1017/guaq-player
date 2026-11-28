@@ -145,7 +145,9 @@ check('存档体积确实下降', () => {
   const beforeLen = legacyJson.length
   const afterLen = JSON.stringify(after).length
   assert.ok(afterLen < beforeLen, `未下降：${beforeLen} → ${afterLen}`)
-  console.log(`      体积 ${beforeLen} → ${afterLen} 字符（-${(((beforeLen - afterLen) / beforeLen) * 100).toFixed(1)}%）`)
+  console.log(
+    `      体积 ${beforeLen} → ${afterLen} 字符（-${(((beforeLen - afterLen) / beforeLen) * 100).toFixed(1)}%）`,
+  )
 })
 
 console.log('\n[2] 是否误删了记录（用户硬约束）')
@@ -237,13 +239,23 @@ check('重复取报表不会反复写盘（无变化即不 save）', () => {
   assert.equal(mem.get(LS_STATS), afterFirst, '存档被重复改写')
 })
 check('新播放写入的天记录也是精简格式（不会把冗余写回去）', () => {
-  S.trackPlay({ key: 'netease:1', name: '晴天', artist: '周杰伦', duration: 269000, cover: COVER_A })
+  S.trackPlay({
+    key: 'netease:1',
+    name: '晴天',
+    artist: '周杰伦',
+    duration: 269000,
+    cover: COVER_A,
+  })
   const store = JSON.parse(mem.get(LS_STATS))
   const todayKey = Object.keys(store.days).find((d) => d === D0)
   const todayMap = store.days[todayKey]
-  // 注意：今天是 D0，上面已有记录，本次会覆盖成 {plays+1, seconds}
-  assert.deepEqual(Object.keys(todayMap['netease:1']).sort(), ['plays', 'seconds'])
-  assert.equal(todayMap['netease:1'].plays, 4) // 之前 3
+  // 三个字段：plays / starts / seconds。starts 是**业务字段**（点开次数），
+  // 不是 name/cover 那种冗余身份副本，精简时必须留着。
+  assert.deepEqual(Object.keys(todayMap['netease:1']).sort(), ['plays', 'seconds', 'starts'])
+  // 起播只记「点开」，**不再立刻加一次播放次数**：能否算一次要等播放时长达标
+  assert.equal(todayMap['netease:1'].plays, 3, '起播不应增加 plays')
+  // 旧存档没有 starts，按 plays（历史点开即计数）补齐 3，本次点开 +1
+  assert.equal(todayMap['netease:1'].starts, 4)
 })
 check('新播放后 total 仍保留完整身份（供 hydrate 兜底）', () => {
   const store = JSON.parse(mem.get(LS_STATS))
@@ -255,7 +267,9 @@ check('setCovers 只写 total，不再往每天灌一份 cover', () => {
     LS_STATS,
     JSON.stringify({
       days: { [D0]: { 'netease:7': { plays: 1, seconds: 30 } } },
-      total: { 'netease:7': { key: 'netease:7', name: '无封面曲', artist: '某人', plays: 1, seconds: 30 } },
+      total: {
+        'netease:7': { key: 'netease:7', name: '无封面曲', artist: '某人', plays: 1, seconds: 30 },
+      },
       hours: {},
     }),
   )
@@ -264,6 +278,68 @@ check('setCovers 只写 total，不再往每天灌一份 cover', () => {
   const store = JSON.parse(mem.get(LS_STATS))
   assert.equal(store.total['netease:7'].cover, COVER_B, 'total 没写上封面')
   assert.equal(store.days[D0]['netease:7'].cover, undefined, 'days 又被灌了 cover')
+})
+
+console.log('\n[5] 有效播放门槛（点开 ≠ 听过）')
+// 门槛先按纯函数钉死：一半时长与 4 分钟取先到者，短歌按一半，缺时长按 30 秒兜底。
+// 这组数字是日推画像的唯一入口，改它等于改推荐质量，必须有断言把守。
+check('playThresholdSeconds：一半 / 4 分钟封顶 / 短歌 / 缺时长', () => {
+  assert.equal(S.playThresholdSeconds(200), 100) // 3 分 20 秒 → 100 秒
+  assert.equal(S.playThresholdSeconds(600), 240) // 10 分钟 → 封顶 4 分钟
+  assert.equal(S.playThresholdSeconds(20), 10) // 短歌 → 播到一半
+  assert.equal(S.playThresholdSeconds(undefined), 30)
+  assert.equal(S.playThresholdSeconds(0), 30)
+})
+check('isValidPlay：差一秒都不算', () => {
+  assert.equal(S.isValidPlay(99, 200), false)
+  assert.equal(S.isValidPlay(100, 200), true)
+  assert.equal(S.isValidPlay(0, 200), false)
+})
+
+// 从干净存档开始跑端到端，避免上面的合成数据干扰计数
+mem.set(LS_STATS, JSON.stringify({ days: {}, total: {}, hours: {} }))
+
+check('端到端：播到一半才计 1 次，同一段不重复计', () => {
+  S.trackPlay({ key: 'netease:9', name: '测试曲', artist: '测试歌手', duration: 200 }, true)
+  S.noteProgress('netease:9', 0)
+  for (let t = 1; t < 99; t++) S.noteProgress('netease:9', t)
+  let store = JSON.parse(mem.get(LS_STATS))
+  assert.equal(store.days[D0]['netease:9'].plays, 0, '未达标就计次了')
+  assert.equal(store.days[D0]['netease:9'].starts, 1, '点开次数没记')
+  S.noteProgress('netease:9', 99.5)
+  S.noteProgress('netease:9', 100.2)
+  store = JSON.parse(mem.get(LS_STATS))
+  assert.equal(store.days[D0]['netease:9'].plays, 1, '达标后没有计次')
+  // 继续播到结尾：同一段只算一次，不能因为 timeupdate 多就多算
+  for (let t = 101; t <= 198; t++) S.noteProgress('netease:9', t)
+  store = JSON.parse(mem.get(LS_STATS))
+  assert.equal(store.days[D0]['netease:9'].plays, 1, '同一段被重复计次')
+})
+
+check('端到端：拖进度条不算听（跳变不计入）', () => {
+  S.stopTrack()
+  S.trackPlay({ key: 'netease:10', name: '拖拽曲', artist: '测试歌手', duration: 200 }, true)
+  S.noteProgress('netease:10', 0)
+  // 直接跳到 150 秒：这是 seek，不是收听
+  S.noteProgress('netease:10', 150)
+  let store = JSON.parse(mem.get(LS_STATS))
+  assert.equal(store.days[D0]['netease:10'].plays, 0, '拖动进度条被当成收听了')
+  // 跳变之后基准必须对齐到新位置，否则下一拍算出负数、永远达不了标
+  for (let t = 151; t <= 260; t++) S.noteProgress('netease:10', t)
+  store = JSON.parse(mem.get(LS_STATS))
+  assert.equal(store.days[D0]['netease:10'].plays, 1, 'seek 之后正常播放没能重新达标')
+})
+
+check('端到端：没达标的秒数照样记账（不丢历史）', () => {
+  S.stopTrack()
+  S.trackPlay({ key: 'netease:11', name: '半截曲', artist: '测试歌手', duration: 200 }, true)
+  S.noteProgress('netease:11', 0)
+  for (let t = 1; t <= 30; t++) S.noteProgress('netease:11', t)
+  S.stopTrack()
+  const store = JSON.parse(mem.get(LS_STATS))
+  const d = store.days[D0]['netease:11']
+  assert.equal(d.plays, 0, '未达标却计次')
+  assert.ok(d.seconds >= 29.5 && d.seconds <= 31, `秒数没记上：${d.seconds}`)
 })
 
 console.log('')

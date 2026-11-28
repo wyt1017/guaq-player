@@ -43,11 +43,24 @@ export default tseslint.config(
       'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
     },
   },
-  // Node 环境：Electron 主进程、preload、服务端
+  // Node 环境：Electron 主进程、preload、服务端、可独立发布的插件包
   {
-    files: ['electron/**/*.ts', 'server/**/*.ts', 'vite.config.ts', 'scripts/**/*.mjs'],
+    files: [
+      'electron/**/*.ts',
+      'server/**/*.ts',
+      'vite.config.ts',
+      'scripts/**/*.mjs',
+      'packages/**/*.{js,mjs,cjs}',
+    ],
     languageOptions: {
       globals: { ...globals.node },
+    },
+  },
+  // 插件包是 CommonJS（.cjs）
+  {
+    files: ['packages/**/*.cjs'],
+    languageOptions: {
+      sourceType: 'commonjs',
     },
   },
   // 根配置脚本

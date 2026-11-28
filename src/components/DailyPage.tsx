@@ -1,7 +1,11 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2, Play, RefreshCw, Sparkles } from 'lucide-react'
 import { keyOf, usePlayer } from '../hooks/usePlayer'
+import type { Song } from '../hooks/usePlayer'
 import { useDailyRecommend } from '../hooks/useDailyRecommend'
 import { isExploreSong } from '../lib/dailyRecommend'
+import { addDislike } from '../lib/dailyDislikes'
+import { titleArtistKey } from '../lib/recommend'
 import SongRow from './SongRow'
 
 /**
@@ -13,9 +17,43 @@ import SongRow from './SongRow'
  */
 export default function DailyPage() {
   const { favorites, toggleFavorite, addToQueue, loadAndPlay, playList } = usePlayer()
-  const { status, snapshot, refreshing, error, refresh, reload } = useDailyRecommend(favorites)
+  const { status, snapshot, refreshing, error, refresh, reload, swapNotice } =
+    useDailyRecommend(favorites)
 
-  const songs = snapshot?.songs ?? []
+  // 本批次内被点过「不喜欢」的歌（titleArtistKey 集合）——立即从列表移除，给用户即时反馈。
+  // 负反馈本身已写入 localStorage（跨批次生效），这里只是 UI 层的临时过滤。
+  const [dislikedKeys, setDislikedKeys] = useState<Set<string>>(new Set())
+  const [dislikeNotice, setDislikeNotice] = useState(false)
+  /** 提示的自动消失定时器：连点时要重置，卸载时要清（否则是在已卸载组件上 setState） */
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(
+    () => () => {
+      if (noticeTimer.current) clearTimeout(noticeTimer.current)
+    },
+    [],
+  )
+
+  const handleDislike = useCallback((song: Song) => {
+    addDislike(song)
+    const key = titleArtistKey(song.name, song.artists)
+    setDislikedKeys((prev) => new Set(prev).add(key))
+    setDislikeNotice(true)
+    // 提示 3 秒后自动消失。连点两首时重置计时——否则第一个定时器会把
+    // 第二次的提示提前掐掉，看起来像「点了没反应」。
+    if (noticeTimer.current) clearTimeout(noticeTimer.current)
+    noticeTimer.current = setTimeout(() => {
+      noticeTimer.current = null
+      setDislikeNotice(false)
+    }, 3000)
+  }, [])
+
+  // 过滤掉被点过不喜欢的歌
+  const songs = useMemo(
+    () =>
+      (snapshot?.songs ?? []).filter((s) => !dislikedKeys.has(titleArtistKey(s.name, s.artists))),
+    [snapshot, dislikedKeys],
+  )
   const cold = snapshot?.origin === 'cold'
   const profile = snapshot?.profile
 
@@ -91,10 +129,18 @@ export default function DailyPage() {
                   <b>{snapshot.breakdown.similar}</b> 首同曲风新歌
                 </span>
                 {snapshot.breakdown.genre > 0 && (
-                  <span className="daily-chip" title="来自你的曲风占比最高的官方榜">
-                    <b>{snapshot.breakdown.genre}</b> 首曲风榜
+                  <span className="daily-chip" title="曲风位：网易曲风榜为主，酷狗免费曲补充">
+                    <b>{snapshot.breakdown.genre}</b> 首曲风
                   </span>
                 )}
+                {/* 只有真有酷狗曲目入选时才挂标签：标签是从酷狗挑的，但那一批可能全是
+                    会员曲被过滤光——这时挂出来就是假的「因为你在听华语流行」。 */}
+                {(snapshot.kgUsed ?? 0) > 0 &&
+                  profile?.kgTags?.map((t) => (
+                    <span key={t} className="daily-chip genre" title={`酷狗风格日推：${t}`}>
+                      {t}
+                    </span>
+                  ))}
                 {snapshot.breakdown.familiar > 0 && (
                   <span className="daily-chip" title="你常听的歌手，仅保底 2 首">
                     <b>{snapshot.breakdown.familiar}</b> 首常听
@@ -127,6 +173,25 @@ export default function DailyPage() {
                 </button>
               </p>
             )}
+
+            {/* 负反馈成功提示：点了「不喜欢」后临时出现 3 秒 */}
+            {dislikeNotice && (
+              <p className="daily-dislike-notice" role="status" aria-live="polite">
+                已减少此类推荐，下次日推会避开这首歌
+              </p>
+            )}
+
+            {/* 换歌提示：某首取不到源，已用替补顶上（4 秒自动消失）。
+                用中性色而不是错误红：批次本身是好的，这是系统在自我修复。 */}
+            {swapNotice && (
+              <p
+                className="daily-dislike-notice daily-swap-notice"
+                role="status"
+                aria-live="polite"
+              >
+                {swapNotice}
+              </p>
+            )}
           </header>
 
           {status === 'loading' && (
@@ -152,6 +217,7 @@ export default function DailyPage() {
                 onToggleLike={toggleFavorite}
                 onEnqueue={addToQueue}
                 onPlay={(song) => loadAndPlay(song, songs, true)}
+                onDislike={handleDislike}
               />
             </div>
           ))}

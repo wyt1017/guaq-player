@@ -28,6 +28,19 @@ interface GuaqAudioResolvePayload {
   via?: string
   size?: number
   error?: string
+  /** true = 本次为标准音质起播，高品质版本正在后台缓存（就绪后自动切源） */
+  degraded?: boolean
+}
+
+/** 高品质后台落盘完成：同曲、同进度的无感切源信号 */
+interface GuaqAudioHqReadyPayload {
+  /** 平台 id，字符串化后与当前曲 id 比对 */
+  id: string
+  /** 平台来源，必须与当前曲身份一起匹配 */
+  source: string
+  quality: 'high' | 'lossless'
+  /** 已包成 guaq-media://local 的可播放地址 */
+  url: string
 }
 
 /** 桌面歌词浮窗载荷：上一句/当前句/下一句 + 播放状态 */
@@ -51,6 +64,24 @@ interface GuaqLyricPrefs {
   showTrans: boolean
 }
 
+/** 任务栏快捷播控：主窗 → 小窗的展示数据（歌词与进度走独立通道） */
+interface GuaqMiniTaskbarPayload {
+  title: string
+  artist: string
+  cover: string
+  playing: boolean
+  liked: boolean
+}
+
+/** 任务栏快捷播控指令 */
+type GuaqMiniTaskbarCommand = 'prev' | 'next' | 'toggle' | 'like'
+
+/** 任务栏快捷播控形态 */
+type GuaqMiniTaskbarMode = 'docked' | 'free'
+
+/** 任务栏快捷播控主题 */
+type GuaqMiniTaskbarTheme = 'dark' | 'light'
+
 /** 背景图导入结果：ok=false 且无 error 表示用户取消 */
 interface GuaqBackgroundImportPayload {
   ok: boolean
@@ -73,6 +104,8 @@ interface GuaqCloudSessionInfo {
   loggedIn: boolean
   uid?: string
   username?: string
+  /** 注册时填的邮箱（升级前建立的会话没有该字段） */
+  email?: string
   /** 毫秒时间戳 */
   expiresAt?: number
 }
@@ -84,14 +117,6 @@ interface GuaqCloudDailyRow {
   plays: number
   songs: number
   hours: number[]
-  /** 当天播放最多的前 10 首 */
-  topSongs?: Array<{
-    key?: string
-    name: string
-    artist?: string
-    plays: number
-    seconds?: number
-  }>
 }
 
 /** 资料行可变字段（只传变化的部分） */
@@ -140,6 +165,11 @@ interface GuaqApi {
   }) => Promise<GuaqAudioResolvePayload>
   /** 把本地缓存音频路径包成可走 Range 的协议地址 */
   audioUrl: (path: string) => string
+  /**
+   * 订阅「当前曲的高品质版本已在后台落盘完成」。
+   * 返回取消订阅函数，供 StrictMode / 热更新清理。
+   */
+  onAudioHqReady: (cb: (payload: GuaqAudioHqReadyPayload) => void) => () => void
   /** 查询音频缓存占用（字节 / 文件数） */
   cacheUsage: () => Promise<{ bytes: number; count: number }>
   /** 释放音频缓存（保留在播曲），返回本次释放量与释放后占用 */
@@ -151,6 +181,59 @@ interface GuaqApi {
   minimize: () => Promise<void>
   toggleMaximize: () => Promise<boolean>
   close: () => Promise<void>
+
+  // ── 系统托盘 ──
+  /** 更新托盘菜单和 tooltip 的播放状态（切歌/暂停时调用） */
+  trayUpdate: (payload: { title: string; artist: string; playing: boolean }) => void
+  /** 订阅托盘菜单命令，返回取消订阅函数 */
+  onTrayCommand: (cb: (cmd: 'play-pause' | 'next' | 'prev') => void) => () => void
+  // ── 任务栏快捷播控 ──
+  // 契约与 electron/preload.ts 的 mini 段逐一对齐（公共 API，改动必须同步双方）。
+  // 拖拽/悬停由主进程轮询原生光标驱动，渲染层不参与，故没有 drag / showMenu。
+  mini: {
+    /** 主窗 → 小窗：推送歌名/歌手/封面/播放与收藏态 */
+    update: (payload: GuaqMiniTaskbarPayload) => void
+    /** 小窗订阅展示数据，返回取消订阅函数 */
+    onUpdate: (cb: (payload: GuaqMiniTaskbarPayload) => void) => () => void
+    /** 小窗 → 主窗：播放指令 */
+    command: (cmd: GuaqMiniTaskbarCommand) => void
+    /** 主窗订阅小窗指令，返回取消订阅函数 */
+    onCommand: (cb: (cmd: GuaqMiniTaskbarCommand) => void) => () => void
+    /** 下发整份歌词行（切歌/歌词就绪时一次），小窗自己按时钟选行 */
+    setLyrics: (payload: { lines: Array<{ time: number; text: string }> }) => void
+    /** 小窗订阅歌词行 */
+    onLyrics: (cb: (data: { lines: Array<{ time: number; text: string }> }) => void) => () => void
+    /** 下发播放时钟锚点，小窗本地插值到帧级 */
+    setClock: (payload: {
+      position: number
+      playing: boolean
+      loading: boolean
+      offset: number
+    }) => void
+    /** 小窗订阅播放时钟 */
+    onClock: (
+      cb: (data: { position: number; playing: boolean; loading: boolean; offset: number }) => void,
+    ) => () => void
+    /** 小窗订阅形态变化（停靠 / 自由），返回取消订阅函数 */
+    onMode: (cb: (mode: GuaqMiniTaskbarMode) => void) => () => void
+    /** 小窗订阅任务栏主题（深/浅） */
+    onTheme: (cb: (theme: GuaqMiniTaskbarTheme) => void) => () => void
+    /** 小窗订阅悬停态（主进程原生光标判定，不靠 CSS :hover） */
+    onHover: (cb: (data: { hover: boolean; inDragRegion: boolean }) => void) => () => void
+    /** 小窗订阅宽度档位（1=248 / 2=388） */
+    onVariant: (cb: (variant: number) => void) => () => void
+    /** 单击封面：显示并聚焦主窗 */
+    openMain: () => void
+    /** 关闭快捷播控：停用一个功能并记住偏好，托盘菜单可再开 */
+    close: () => void
+    /** 设置页：读取任务栏快捷播控是否启用（看偏好，不看窗口此刻可见性） */
+    getEnabled: () => Promise<boolean>
+    /** 设置页：启用/停用整个功能（内部落偏好并同步托盘） */
+    setEnabled: (enabled: boolean) => Promise<boolean>
+    /** 订阅启用态变化（托盘、小窗 ✕ → 设置页开关） */
+    onEnabled: (cb: (enabled: boolean) => void) => () => void
+  }
+
   /** 图库列表：内置预设 + 用户自加 */
   listBackgrounds: () => Promise<GuaqBgListItem[]>
   /** 弹文件对话框选背景图/视频，拷入 userData 后返回纯文件名 */
@@ -161,6 +244,12 @@ interface GuaqApi {
   bgUrl: (file: string) => string
   /** 开关桌面歌词浮窗 */
   lyricToggle: () => void
+  /** 设置页：查询浮窗是否可见 */
+  lyricGetVisible: () => Promise<boolean>
+  /** 设置页：显式显示/隐藏浮窗，返回落地后的真实状态 */
+  lyricSetVisible: (open: boolean) => Promise<boolean>
+  /** 订阅浮窗可见性（L / Ctrl+Shift+L / 播放页按钮 → 设置页开关） */
+  onLyricVisible: (cb: (visible: boolean) => void) => () => void
   /** 下发一组歌词给浮窗 */
   lyricSet: (payload: GuaqLyricPayload) => void
   /** 订阅浮窗歌词数据（仅供浮窗页面自身使用） */

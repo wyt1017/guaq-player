@@ -24,8 +24,14 @@ function enterScope(uid: string | null): void {
 }
 
 export interface AccountState {
-  /** 是否具备云能力（Web 预览为 false） */
+  /** 是否具备云能力（桌面端与网页端都为 true，纯 SSR 为 false） */
   available: boolean
+  /**
+   * 是否强制登录。
+   * 桌面端：启动门禁，未登录不挂载主界面。
+   * 网页端：登录是可选能力（用户可在标题栏/统计页主动登录），未登录照常使用。
+   */
+  enforced: boolean
   /** 是否已经读过一次会话（避免界面先闪「未登录」再跳成已登录） */
   ready: boolean
   loggedIn: boolean
@@ -35,7 +41,7 @@ export interface AccountState {
   expiresAt?: number
 }
 
-const INITIAL: AccountState = { available: false, ready: false, loggedIn: false }
+const INITIAL: AccountState = { available: false, enforced: false, ready: false, loggedIn: false }
 
 export interface ActionResult {
   ok: boolean
@@ -63,7 +69,7 @@ export function useAccount() {
     const session = bridge ? await bridge.session().catch(() => null) : null
     if (!alive.current) return
     if (!bridge) {
-      setState({ available: false, ready: true, loggedIn: false })
+      setState({ available: false, enforced: false, ready: true, loggedIn: false })
       return
     }
     // 校正作用域：会话里的账号必须和本地数据仓一致。
@@ -80,6 +86,8 @@ export function useAccount() {
     }
     setState({
       available: true,
+      // 只有桌面端把登录当门禁；网页端是可选能力，不能把未登录用户挡在主界面外
+      enforced: Boolean(window.guaq?.isDesktop),
       ready: true,
       loggedIn: Boolean(session?.loggedIn && session.uid),
       uid: session?.uid,
@@ -112,20 +120,17 @@ export function useAccount() {
     })
   }, [])
 
-  const signIn = useCallback(
-    async (username: string, password: string): Promise<ActionResult> => {
-      const bridge = cloudBridge()
-      if (!bridge) return { ok: false, error: '当前环境不支持登录（请使用桌面客户端）' }
-      const res = await bridge.signIn({ username: username.trim(), password })
-      if (res.ok) {
-        // 切到该账号的数据仓并重载；下面的 return 只是让类型完整，
-        // 页面此刻已经在重载了
-        enterScope(res.session?.uid ?? null)
-      }
-      return { ok: res.ok, error: res.error, code: res.code }
-    },
-    [],
-  )
+  const signIn = useCallback(async (username: string, password: string): Promise<ActionResult> => {
+    const bridge = cloudBridge()
+    if (!bridge) return { ok: false, error: '当前环境不支持登录（请使用桌面客户端）' }
+    const res = await bridge.signIn({ username: username.trim(), password })
+    if (res.ok) {
+      // 切到该账号的数据仓并重载；下面的 return 只是让类型完整，
+      // 页面此刻已经在重载了
+      enterScope(res.session?.uid ?? null)
+    }
+    return { ok: res.ok, error: res.error, code: res.code }
+  }, [])
 
   /** 第一步：发邮箱验证码（60 秒一次） */
   const sendCode = useCallback(

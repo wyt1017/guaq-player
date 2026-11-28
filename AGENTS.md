@@ -1,9 +1,9 @@
 # AGENTS.md — GUAQ 桌面音乐播放器
 
-> 面向 AI 编程代理的项目说明书。人类开发者请同步参考 `docs/` 下的设计/方案/记录文档。
+> 面向 AI 编程代理的项目说明书。人类开发者请先读 `README.md`，再按需查阅 `docs/` 下的设计/方案/记录文档。
 > 本文件是**权威入口**：架构、命令、规范、禁区、调试方式都在这里集中说明。
 
-项目代号 **GUAQ**（包名 `liquid-glass-player`），一个基于 Electron + React + Vite 的液态玻璃风格桌面音乐播放器。音乐数据来自网易云（`@meting/core` eapi 加密）及腾讯/酷狗补充曲库，取源走多级回退与完整性体检。
+项目代号 **GUAQ**（包名 `liquid-glass-player`），当前版本 **1.9.0**。一个基于 Electron + React + Vite 的液态玻璃风格桌面音乐播放器。音乐数据来自网易云（`@meting/core` eapi 加密）及腾讯/酷狗补充曲库，取源走多级回退与完整性体检。
 
 ---
 
@@ -19,21 +19,31 @@
 │  ├─ window.ts             主窗口创建 / 窗口控制 IPC（min/max/close）
 │  ├─ tray.ts               系统托盘
 │  ├─ lyricWindow.ts        桌面歌词浮窗 + 快捷键
+│  ├─ cloudAuth.ts / cloudClient.ts / cloudHost.ts / cloudSync.ts
+│  │                        账号登录门禁、会话加密、云端统计/收藏/歌单同步
+│  ├─ background.ts         自定义背景图导入与落盘
+│  ├─ miniTaskbar.ts        Windows 任务栏播控服务：窗口构造/停靠轮询/吸附/hover/呈现淡入淡出
+│  ├─ miniGeometry.ts       播控纯函数判定层（档位/停靠矩形/稳定化/吸附/缓动，零 Electron/DOM/IO）
+│  ├─ miniWidgetHtml.ts     播控小窗与吸附预览窗的内联 HTML（data: URL 加载）
 │  ├─ musicHost.ts          音乐 API 宿主 IPC（music:request）+ 封面代理 IPC（media:fetch）
-│  ├─ audioResolve.ts       取源编排：resolveAudio → 下载落地，返回本地文件路径
+│  ├─ audioResolve.ts       取源编排：resolveAudio → 下载落地，返回本地文件路径；高品质后台就绪发 audio:hq-ready
 │  ├─ audioCache.ts         缓存目录/路径、完整性复检、下载落盘(.part→rename)、体积限额清理
 │  ├─ mediaProtocol.ts      guaq-media 自定义协议（本地音频 Range 流 + 远端封面代理 + SSRF 防护）
 │  ├─ log.ts                主进程日志 dlog（中文日志，[dbg]/[resolve]/[stream] 前缀）
 │  └─ assets/               窗口/托盘图标（guaq.ico、icon.png）
 ├─ server/
-│  └─ music.ts              音乐 API 实现（无框架，纯函数 handleMusicRequest），被主进程与 vite 中间件共用
+│  ├─ music.ts              音乐 API 实现（无框架，纯函数 handleMusicRequest），被主进程与 vite 中间件共用
+│  ├─ kugou.ts              酷狗网关（android 签名 + 风格日推），只读、由 music.ts 的 type=kgStyle 调用
+│  ├─ textMatch.ts          「同名异版」甄别共用口径（归一化/歌手集合/伴奏标记），酷我与同名重搜共用
+│  └─ sources/              跨源兜底注册表：types.ts（契约）/ registry.ts（顺序）/ kuwo.ts（实现）
 ├─ src/                     渲染层（React + 纯 CSS）
 │  ├─ main.tsx              入口：createRoot 挂 <App/>
 │  ├─ App.tsx               骨架：视图路由 + 全局 hook（取色/光影/快捷键/MediaSession）+ 桌面歌词桥
-│  ├─ components/           UI 组件（NowPlaying/SearchPage/Sidebar/Lyric*/Scrubber/...）
+│  ├─ components/           UI 组件（NowPlaying/SearchPage/Sidebar/LikesPage/RankingPage/DailyPage/StatsPage/...）
 │  ├─ hooks/
-│  │  ├─ usePlayer.ts         播放核心（状态 + AnalyserNode 频谱），其余播放 hook 在 player/ 子目录
-│  │  ├─ player/              transport.ts（musicJson 底层 transport）/ types.ts / 播放相关 hook
+│  │  ├─ usePlayer.ts         播放壳层（状态 + AnalyserNode 频谱），其余播放逻辑在 player/ 子目录
+│  │  ├─ player/              engine.ts（双 deck）/ state.ts / queueStore.ts / queueOrder.ts / transport.ts / types.ts
+│  │  ├─ useAccount.ts / useCloudSync.ts  登录态与云同步状态
 │  │  ├─ useCoverPalette.ts   封面取色 → 注入 --guaq-* CSS 变量
 │  │  ├─ usePulse.ts          实时频谱能量 → --guaq-pulse
 │  │  ├─ useFxSettings.ts     音效偏好（模块级 store + localStorage，命令式驱动 FxChain）
@@ -56,6 +66,7 @@
 ├─ .prettierrc.json         格式化（semi:false, singleQuote, printWidth:100）
 ├─ package.json             name=liquid-glass-player, type=module, main=dist-electron/main.js
 ├─ index.html               渲染层 HTML 入口（base 由 vite 设为相对路径，勿改）
+├─ README.md                人类入口：功能清单、快速开始、命令与文档地图
 ├─ docs/                    设计/方案/记录（DESIGN.md、PLAN.md、修复方案.md、实施记录.md 等）
 ├─ tools/                   用户数据备份/恢复（备份恢复用户数据.bat）+ 诊断工具分发包（GUAQ播放诊断工具.zip）与 诊断播放.bat（双击启动器）
 ├─ .userdata-backup/        用户数据快照（听歌历史/收藏/歌单的 LevelDB），已 gitignore，个人数据绝不入库
@@ -89,21 +100,100 @@
    现行实现按 300s 一段、50Hz 采样成 `setValueCurveAtTime` 曲线，定时器只负责提前补段；
    改速率/模式必须 `cancelAndHoldAtTime` 截断旧曲线再从当前相位续排（`cancelScheduledValues`
    对正在播放的曲线无效，会导致新曲线调度被拒、改了没反应）。
+   **空间四个模式必须各占一个「维度」，不许只是同一条曲线调参数**（用户反馈过「3D 旋转和环绕没区别」，
+   当时两者横向位移相关系数 0.999：同周期、同一条正弦）。现行分工写在 `src/lib/audio/spatial.ts`：
+   旋转 = HRTF 单源绕**倾斜轨道**（`positionY` 有 ±0.5 的俯仰，前后靠高度差分开）；
+   环绕 = **不走 panner**，改由「M/S 展宽（宽 1.5× + 响度补偿）+ StereoPanner 慢摆」承担，
+   因为单源 HRTF 无论怎么调都只是「左右晃」，包围感只能来自宽度这个维度。
+   两条硬约束：① `ChannelSplitter` 收到单声道输入**不会**上行混音（实测输出口 1 恒静音，
+   重构后只剩左声道、响度直掉 6dB），所以 `wIn` 必须显式 `channelCount=2 & explicit`；
+   ② 展宽必须带 `widenTrim` 补偿，否则「一开环绕就变响」。这两条由 `npm run fx:verify`
+   的「轨迹契约」段把守（俯仰幅度、环绕 y≡0、端点停顿占比、展宽补偿）。
+   **切歌淡入淡出走 `fxChain.fadeOut/fadeIn`（调的是 `outGate` 总增益），但淡出不能紧跟 `disposeAudio()`**：
+   `pause()` 是同步生效的，元素一停，斜坡就没有声源可作用，听感仍是硬切（曾经就这么「实现」过一版）。
+   现行做法见 `engine.ts` 的 `fadeOutAndRelease`：立刻摘 `audio` 引用（防事件误判）、延迟 200ms 再停声，
+   且延时回调必须判 `audio === a` —— deck 池只有两个元素，旧 deck 可能已被下一首复用，停了就把新歌掐断。
+   `outGate` 是**所有 deck 共用**的出口增益，所以新歌起播前要先 `stopFadingDeck()`，
+   否则 `fadeIn` 会把还在淡出的旧歌一起抬回满音量。这条由 `npm run fx:verify` 的淡入/淡出包络用例把守。
+
+   **「同一时刻只有一首歌出声」是硬不变量，由 `silenceOtherDecks()` 在所有起播点兑现**
+   （`startPlayback` / `play()` / `loop` 重播）。为什么必须有它：双 deck 池最危险的失效不是抛错，
+   而是**漏停**——旧元素还在播，却已经不在 `audio` 上，任何「只停当前 audio」的代码都命中不到它，
+   用户按暂停/切歌也无效，听感就是「几首歌一起放」。逐分支读代码看不出这类问题（每支都对），
+   所以用不变量兜底：起播前遍历池子，非本次 deck、非淡出中的元素只要还在响就硬停，并打
+   `[dbg] 检测到非活跃 deck 仍在出声` 日志。新增起播路径时**必须**同样走 `silenceOtherDecks`。
+
+   **淡出延迟停声的判据是「这个元素是否真接在图上」（`isElementWired`），不能只看 `fxChain.isBuilt`**：
+   首次播放时 AudioContext 可能还是 suspended，`ensureAudioGraph` 会提前返回、元素保持**原生输出**；
+   之后 `isBuilt` 已为 true 但该元素从未接线，`fxChain.fadeOut` 对它完全无效 —— 延迟 200ms 只会让它
+   **满音量**和新歌叠在一起（我实测到的「有时两首歌并行」就是这个）。未接线一律立即 `hardStopDeck`。
+
+   **开发期热更新必须收尾**：媒体元素播放期间不会被 GC，Vite 替换 `engine.ts` 后旧 `decks`/`audio`
+   随模块消失，新实例是空池子 —— 那几首歌会一直响，且**按暂停/切歌都命中不到它们**（网页端最明显）。
+   现在有三层，缺一不可：① **跨代登记**——`createDeck` 把元素塞进 `window.__guaqAudioPool`，
+   新实例求值时先把上一代登记的元素**全部硬停**；② `import.meta.hot.dispose` 正常替换路径硬停整池；
+   ③ **运行期审计**——每 1.5s 扫一遍池子，把「非活跃、非淡出、却在响」的元素硬停
+   （起播点的 `silenceOtherDecks` 只在有新起播时兑现不变量，审计补上时间维度）。
+   两个必须踩过的坑：① 不能把「跨代登记」写成 `import.meta.hot.dispose` 的 `else` 分支——
+   dev 下 `hot` 一定存在，写成 if/else 会让它**永远不执行**（网页端一直复现的真凶）；
+   ② `IS_DEV` 必须写成 `import.meta.env.DEV`（不加 `?.`），Vite 的 define 是文本替换，
+   写成 `import.meta.env?.DEV` 就退化成运行期变量，生产包里那整段 dev 兜底 tree-shake 不掉。
+   网页端自查：控制台 `__guaqAudioDebug.dump()` 列出每个音轨（active/fading/paused/src），
+   `__guaqAudioDebug.stopAll()` 一键全停。回归验证：`npm run play:verify`
+   （可复现时序回放 + 未接线/淡出边界 + HMR 换代清理专项用例）。
 
 6. **每日推荐的策略层全在渲染层，服务端只允许「通用只读端点」**：
-   曲库没有 genre 字段，曲风用两条信号——①「历史曲目 ∩ 各曲风榜」的命中率
-   （`computeGenreAffinity`，榜单当分类器）；②网易云「相似歌曲」（`type=simi`，按 songId 查，
-   返回同风格**其他歌手**，是「不要只推听过的歌手」的唯一正牌信号）。
-   `simi` 是唯一为推荐新增的服务端端点，特征与 `url`/`lrc` 一致：只读、**必须校验 token**、
-   不写任何推荐逻辑。除它之外不要在 `server/music.ts` 里加推荐相关代码。
+   曲库没有 genre 字段，曲风判断仍以「历史曲目 ∩ 网易官方榜」的命中率为主
+   （`computeGenreAffinity`，用于界面上的「曲风占比」）；**候选池另有来源**，见下。
+   **酷狗「今日风格日推」是曲风位的补充，不是主力**（`server/kugou.ts` → `type=kgStyle`）：
+   上游给 18 个风格标签（华语流行/粤语/国风/ACG/摇滚/民谣/嘻哈/电子/R&B/爵士/古典/乡村…）
+   + 6 语种 + 6 心情 + 6 场景，每标签每天 28~30 首、匿名可用。**但实测每标签只有 0~2 首
+   `pay_type=0`（免费）**，其余是会员曲——本项目没有酷狗账号，取源拿不到地址（`pay_type=0`
+   的曲目经 `kugou-meting` 取源 4/4 成功，`pay_type=1/3` 为 0/2）。因此：
+   - `fetchKugouStyleSongs` 在**数据入口就丢掉 `pay_type !== 0`**，每批通常只剩 0~2 首；
+   - 曲风位 = 酷狗免费曲 + 网易曲风榜（后者主力），`pools.genre` 是两者合并；
+   - 标签由 `src/lib/kugouTags.ts` 的 `pickKugouTags` 选：首位按 `zhRatio` 定语种方向
+     （≥0.35 华语流行，否则英语流行），其余只在**非语种风格**里按 salt 轮换，并排除
+     DJ(S9)/纯音乐(S20)——否则整批会同时出现国语/粤语/日语，或被 remix/器乐占位。
+   **不要接酷狗 `/recommend` 的「以歌推歌」**：`recommend_source` 在 `userid=0` 匿名态被服务端
+   忽略（5 组不同种子 / `source_type` 返回的首曲完全相同），接进来只会得到「看起来个性化、
+   实际是公共流」。同理不要接需要登录的网易 `/v1/discovery/recommend/songs`（匿名返回空数组）。
+   **熟悉通道仍是网易搜索**（`searchSongs(name)`）：酷狗搜索结果里主流歌手几乎全是会员曲
+   （实测「周杰伦」前 10 条 `pay_type` 全为 3），换过去只会把「能播但一般」变成「好听但播不了」，
+   最后落到网易同名重传——那正是「推了播错版本」的来源。
+
+   服务端允许的两个推荐相关端点：`simi` 与 `kgStyle`，特征一致——只读、**必须校验 token**、
+   不写任何推荐策略（选标签/配比/排序全在渲染层）。除它们之外不要在 `server/music.ts` 里加推荐代码。
    配额写死在 `recommend.DAILY_QUOTA`（熟悉 2 / 相似 10 / 曲风 4 / 探索 4），
    **单歌手全局限 2 首且统计曲目里所有歌手（含 feat）**——只算第一歌手会出现
    「合作曲里同一个人占三行」，用户视角仍是重复。榜单曲目走 `toplistCache` 两级 TTL
    （曲风榜 7 天、探索榜 1 天），生成结果按「当天日期 + salt」落缓存——**同一天不得重复召回**。
+   负反馈（`src/lib/dailyDislikes.ts`，按 `titleArtistKey` 存、30 天 TTL）除了在召回时并入排除集，
+   **命中当日缓存时也必须再过滤一遍**：用户完全可能「先看日推 → 点不喜欢 → 重启应用」，
+   只做召回侧排除会让这首歌原样端回来，用户视角就是「点了没用」。
    「换一批」必须在**召回层换血**，不是只洗牌：种子从加权 top10 抽 5、熟悉歌手从 top6 抽 2
    （`weightedSample`，由独立的 `recallRand = day#salt#guaq-recall` 驱动），且生成新批前把
    上一批 20 首并入排除集（只排紧邻上一批，累计排除会把相似通道排空）。只改重排的话
-   相似候选池恒为 ~15 首，用户看到的就是「换一批大多数相同」。
+   相似候选池恒为 ~15 首，用户看到的就是「换一批大多数相同」。酷狗标签同样由 `recallRand`
+   驱动，所以「换一批」会换曲风方向。
+   **酷狗候选上桌前必须验证能取到源**（`replaceUnplayableKugou`）：探测 `type=url`（不下载），
+   失败的用网易曲风榜候选原地补位。`pay_type` 过滤 + 探测是两道独立的关，缺一道就会让
+   「点了播不了」的曲目混进日推。
+   **候选进池前必须过两道过滤**：`isUsableKugouSong`（时长 <45s 视为片段）+ `isNonVocalTitle`
+   （伴奏/卡拉OK/纯享/翻奏）。`isNonVocalTitle` 内部先做**全角归一化**再匹配，
+   否则「(卡拉ＯＫ版）」这类全角标题会漏判（实测漏过一次，日推第 1 首就是卡拉OK版）；
+   该函数与 `server/music.ts` 的 `isNonVocalVersion` 同源同口径，**改一处必须同步另一处**。
+   **播放失败必须能自愈**：日推每批多排 20 首替补（计划表拼两遍，`RESERVE_SIZE`），
+   `engine.ts` 在取源失败分支 `emitPlayFailure`（只加一行，不改播放逻辑），
+   `useDailyRecommend` 订阅后调 `swapFailedSong` 原地换歌，并在界面上用中性色提示
+   「已换成《Y》」。三条约束：① 订阅方异常必须被吞掉（`playEvents` 内部 try/catch），
+   播放提示不能因为推荐模块出错而消失；② 换歌优先选**不同歌手**——同歌手/同版权方的歌
+   常常一起失效，用它补位会连着失败两次；③ `breakdown` 不随换歌重算（快照没有逐曲通道），
+   界面上「相似 10/曲风 4」可能有 ±1 误差，这是刻意的取舍。
+   确认「播不了」的结论写入 `src/lib/daily/playability.ts`（7 天 TTL、上限 500 条），
+   下次生成时直接排除。**只信真实取源结果**：实测 `privilege.pl/fee` 与可播性无关
+   （热歌榜 `pl=0` 的 6 首抽样全部能播），拿它当筛子会误杀能播的歌。
+
    并发去重必须**复用同一 Promise 并让两次调用一起 await**（`useDailyRecommend` 的 `inflight`）
    ——`src/main.tsx` 是 StrictMode，effect 双执行，「看到在飞就 return」会让第二次空转、
    第一次结果被序号守卫丢弃，表现为永远停在「正在生成」。
@@ -121,6 +211,78 @@
    ② 展示层忘了 `hydrateDay` → 统计页今日榜首、日推的「最近听过」变空白行；
    ③ `setCovers` 又往每天灌一份 cover → 精简白做（24 条 × 180 天 ≈ 4300 份重复 URL）。
 
+   **`plays` 只统计「有效播放」，`starts` 才是点开次数**（门槛在 `isValidPlay` /
+   `playThresholdSeconds`，照 Last.fm 规范：一半时长或 4 分钟取先到者）。
+   起播只 `countStart`；`noteProgress`（由 `<audio>` 的 timeupdate 驱动，**按音频时钟增量**）
+   判达标后才 `countPlay`。未达标的播放照常把秒数记进 `seconds`，**一条记录都不丢**，
+   只是不计入次数——统计页因此同时展示「点开 N 次 · 听完 M 次」。
+   日推的画像 `entryWeight` / `heardArtists` / `computeGenreAffinity` 一律只认 `isValidPlay`：
+   早前「点开就 plays+1」让 3 秒切走与完整听完等价，误点几次就能把陌生歌手顶进「熟悉歌手」。
+   新增的三条回归（`npm run stats:verify` 覆盖）：
+   ④ 用墙钟算收听 → 缓冲卡顿、窗口挂起、拖进度条都被当成「在听」，门槛形同虚设；
+   ⑤ 在门槛之外另写一份 `seconds > x` → 两处口径迟早分叉（判定只有一个入口）；
+   ⑥ `compactDays` 顺手把新字段 `starts` 剥掉 → 「点开 10 次」在精简后变 0。
+
+8. **取源回退的「同名重搜」（`via=netease-alt`）必须逐条甄别版本**：交给 `<audio>` 的
+   必须是这首歌的**演唱版**。这条 lane 的失效方式是**静默播错歌**——不报错、体检也过。
+   - 背景（实测 2026-11-15）：gdstudio 搜「晴天 周杰伦」返回 20 条，**没有一条是周杰伦原唱**
+     （`晴天 (弦乐版)`、`晴天 (钢琴版) [原唱: 周杰伦]`、`晴天 (伴奏)`、各种翻唱）。
+     器乐/伴奏版**时长与原曲几乎一致**，所以 `isPreviewSize` 的字节数比值永远判它「完整」；
+     旧实现只排除了当前曲目 id，于是「版权受限拿不到原唱」会变成「播放纯伴奏」——
+     用户听到的就是「只有伴奏、没有人声」。
+   - 四道关，任一不过即弃用（`server/music.ts` 的 `pickAltCandidates`）：
+     ① 标题归一化后与原曲完全相等；② 非演唱版标记（`BAD_VERSION_MARKERS` 全文 +
+     `BAD_BRACKET_MARKERS` 只查括号内，避免误杀「吉他手」这类真实曲名）；③ **歌手必须有交集**
+     （没有它上表 19/20 条都会被放行）；④ 时长接近。③④ 双失守（无歌手且无时长）→ 整条 lane 放弃。
+   - 召回分两级：官方 eapi 搜索优先（结果准、带时长），gdstudio 中继仅作兜底；甄别口径只有一份。
+   - **同一套「非演唱版」判定有两份实现，改动必须同步**：服务端 `isNonVocalVersion`
+     （取源甄别）与渲染层 `isNonVocalTitle`（`src/hooks/player/types.ts`，搜索结果去重时
+     防止「晴天 (伴奏)」同键顶掉「晴天」）。跨进程不能共享模块（server 侧带 `node:crypto` /
+     `@meting/core`，不能进渲染层 bundle），所以用 `npm run alt:smoke` 拿同一组样例把两处钉住。
+   - 排查：`via=netease-alt` 命中时主进程会打 `picked=标题 — 歌手`。用户反馈「播的不是原唱」
+     时先看这条日志，能直接看出播了谁的哪一版。
+
+9. **高品质热切只走「同曲、同进度、一次」**：高品质/无损档为了先出声，会先用标准档返回并标
+   `degraded=true`；目标档在后台落盘完成后，`audioResolve.ts` 向发起窗口发 `audio:hq-ready`
+   （id/source/quality/path）。渲染层只能通过 `preload.onAudioHqReady` 订阅，path 在 preload 内
+   立刻包成 `guaq-media://local`，不得把本地绝对路径交给页面。
+   `engine.ts` 的 `runHqSwap` 必须同时匹配 `id + source`（同 id 跨平台是两首歌）；切换进度读旧
+   deck 的实时 `currentTime`，不能读可能滞后的 state；剩余 ≤5s 不切；切歌/清队列/自动续播用
+   generation 作废在途热切；暂停态只换源、不自动恢复播放；任何失败都静默保持标准档。
+   共用 `outGate` 没有 per-deck 增益，所以只能「短淡出 → 旧 deck pause → 新 deck 同进度 play →
+   淡入」，**不要试图做双 deck 交叉淡化**（会变成两路叠加）。新增起播/切歌路径必须调
+   `cancelHqSwap`；改动这条链路后跑 `npm run play:verify` + `npm run hq:verify` + `npm run fx:verify`。
+
+10. **任务栏快捷播控按「汽水音乐 3.7.0 判定链」实现，不是自创布局**。
+    判定规格来自其 `main.js.map` 还原的服务端源码（临时副本不进仓库），分成两层：
+    `electron/miniGeometry.ts` 只放纯函数（零 Electron/DOM/IO，可在 Node 里单测），
+    `electron/miniTaskbar.ts` 只放生命周期与 IPC。以下几条是踩过坑后定下来的，**别改回去**：
+    - **只认贴任务栏左/右端的空白候选**（插件层 `findBlanksPhysical` 已把中间缺口 `side:null`
+      丢掉）。早期把中间缺口也当选区，停靠窗会横跨在图标之间，NOACTIVATE + 置顶导致那些图标点不到。
+    - **候选为空一律 `hide()`**，不许「保留上一轮位置」。任务栏被图标占满时窗口必须让位。
+    - **左右两侧都要内缩 `DOCKED_EDGE_MARGIN_DIP`(12)**：left 是 `x += 12, width -= 12`，
+      right 是 `x` 不动、`width -= 12`（右缘内缩）。曾经写成「右侧贴右缘不留白」，
+      实机断言立刻失败（右缘 1521 ≠ 1536）。
+    - **候选变化要稳定化**：本轮枚举结果与缓存不一致时**只调度 250ms 复查、本轮流程继续走**，
+      不能 `return` 掉整轮（否则任务栏重排期间窗口会僵在半旧位置）；判空用的是**本轮新值**，
+      不是稳定化后的缓存，否则图标刚占满时会多停 250ms。
+    - **拖拽与悬停由主进程 16ms 轮询原生光标驱动**（`getCursorPos` + `IsLeftButtonDown` +
+      `isHovering`），小窗 HTML 里**不声明 `-webkit-app-region: drag`**、也不用 CSS `:hover`——
+      X11/Windows 下 app-region 的拖拽会吞掉点击，且窗口 `focusable:false` 时 CSS hover 与
+      鼠标事件都不可靠。吸附判定是**两段式**：先选出最近的可用候选（跳过放不下 nano 的），
+      再对该候选算一次 preview/confirm（相交即 confirm，否则按边距 10DIP 确认、99999DIP 预览）。
+    - **✕ = 关掉整个功能**（`setEnabled(false)` 落偏好 + 通知托盘重建菜单），不是 hide；
+      同时用 `hookWindowMessage(WM_INITMENU)` 主动屏蔽系统右键菜单——汽水刻意不做小窗右键菜单。
+      托盘勾选态必须靠 `refreshTrayMiniState()` 同步，否则会出现「小窗已关、托盘仍打勾」。
+    - **主题/档位/模式在 `did-finish-load` 后必须重推一次**（`pushAll()`）：窗口是 data: URL
+      内联页面，加载前发的 IPC 全丢。preload 路径是 `join(__dirname,'preload.cjs')`，
+      任何把主进程游标挪出 `dist-electron` 的做法都会让 preload 静默加载失败——
+      窗口照样显示、按钮全死，`npm run mini:smoke` 的页面探针就是为抓这个而存在。
+    - 歌词按**行级**实现（GUAQ 只有 LRC，无逐字数据）：本行整行着色、未到本行 start 时宽 0，
+      **不做横向滚动**（汽水 KRC 分支才有横向滚动）。
+    - `MiniPref` 只持久化 `enabled` + `preferredSide`；**自由态位置一律不存**，重启从 docked 起。
+    - 改动这一层后跑 `npm run mini:verify`（纯函数 + 跨文件契约）与 `npm run mini:smoke`（真窗口）。
+
 ---
 
 ## 2. 入口文件速查
@@ -136,22 +298,42 @@
 | 主进程装配 | `electron/main.ts` |
 | 主进程↔渲染桥 | `electron/preload.ts`（`window.guaq`） |
 | 取源落地 | `electron/audioResolve.ts` + `electron/audioCache.ts` |
+| 高品质热切 | `electron/audioResolve.ts`（`audio:hq-ready`）+ `electron/preload.ts`（`onAudioHqReady`）+ `src/hooks/player/engine.ts`（`runHqSwap`） |
+| 队列排序 | `src/hooks/player/queueStore.ts` + `queueOrder.ts`（拖拽/键盘排序，随机模式重映射洗牌序） |
+| 账号/云同步 | `electron/cloudAuth.ts` / `cloudClient.ts` / `cloudHost.ts` / `cloudSync.ts` + `src/hooks/useAccount.ts` / `useCloudSync.ts` |
+| 迷你任务栏 | `electron/miniTaskbar.ts` + `src/components/MiniTaskbarBridge.tsx` |
+| 迷你任务栏 · 几何判定 | `electron/miniGeometry.ts`（档位/停靠矩形/稳定化/吸附，纯函数） |
+| 迷你任务栏 · 小窗 UI | `electron/miniWidgetHtml.ts`（`miniHtml()` / `previewHtml()`，data: URL 内联页） |
+| 迷你任务栏 · 原生能力 | `packages/electron-taskbar-widget/index.cjs`（koffi：任务栏矩形/空白格/光标/置顶） |
+| 迷你任务栏 · 自检 | `scripts/mini-verify.mjs` → `npm run mini:verify`；`scripts/mini-window-smoke.mjs` → `npm run mini:smoke` |
 | 自定义协议/代理 | `electron/mediaProtocol.ts` |
 | 构建配置 | `vite.config.ts`、`scripts/build-electron.mjs` |
 | 诊断入口 | `scripts/diagnose-playback.mjs`（开发）→ `diagnose-standalone.mjs`（核心） |
 | 音效链引擎 | `src/lib/audio/fxChain.ts`（建图/setter/旁路/降级）+ `fxPresets.ts`（频点与预设数据） |
 | 音效设置 store | `src/hooks/useFxSettings.ts`（模块级 + localStorage，setter 命令式驱动 FxChain） |
 | 音效菜单 UI | `src/components/FxMenu.tsx`（入口在 `NowPlaying` 的 `.np-controls`，AppearanceMenu 右侧） |
+| 播放并发验证 | `scripts/playback-race-verify.mjs` → `npm run play:verify`（可复现时序回放 engine 的 deck 状态机） |
 | 音效链验证 | `scripts/fx-verify.mjs` → `npm run fx:verify` |
+| 取源版本甄别 | `server/textMatch.ts`（唯一口径）+ `src/hooks/player/types.ts`（`isNonVocalTitle`，渲染层同口径） |
+| 跨源兜底源 | `server/sources/registry.ts`（加源只改数组）+ `server/sources/kuwo.ts` |
+| 版本甄别自检 | `scripts/alt-pick-smoke.mjs` → `npm run alt:smoke`（喂真实上游快照，断言伴奏/翻唱不会当选） |
 | 每日推荐 · 画像/重排（纯函数） | `src/lib/recommend.ts`（完播权重、曲风占比、同歌手打散、探索位、种子 PRNG） |
-| 每日推荐 · 编排与当日缓存 | `src/lib/dailyRecommend.ts`（三通道召回 + 缓存 + salt 换一批） |
+| 每日推荐 · 编排与当日缓存 | `src/lib/dailyRecommend.ts`（四通道召回 + 缓存 + salt 换一批；酷狗候选含可播性探测） |
+| 每日推荐 · 酷狗风格标签 | `src/lib/kugouTags.ts`（18 个风格标签表 + 按语种/轮换选标签，纯函数） |
+| 每日推荐 · 酷狗日推服务端 | `server/kugou.ts`（android 签名 + `/everydayrec.service/everyday_style_recommend`，只读） |
 | 每日推荐 · 榜单缓存 | `src/lib/toplistCache.ts`（曲风榜 7 天 / 探索榜 1 天） |
 | 每日推荐 · UI | `src/components/DailyPage.tsx` + `src/hooks/useDailyRecommend.ts` |
-| 每日推荐 · 自检 | `scripts/daily-verify.mjs` → `npm run daily:verify` |
+| 每日推荐 · 可播性缓存 | `src/lib/daily/playability.ts`（7 天 TTL，只信真实取源结论） |
+| 每日推荐 · 换歌策略 | `src/lib/daily/swap.ts`（纯函数：优先不同歌手的替补） |
+| 播放失败事件 | `src/lib/playEvents.ts`（引擎单向广播，日推订阅，避免反向依赖） |
+| 每日推荐 · 自检 | `scripts/daily-verify.mjs` → `npm run daily:verify`（零网络纯函数） |
+| 每日推荐 · 端到端 | `scripts/daily-e2e.mjs` → `npm run daily:e2e`（走真实上游，打印各通道产出与来源分布） |
 | 频谱频段映射 | `src/lib/audio/spectrumBands.ts`（对数 40Hz~16kHz + 粉噪补偿 + 静音门控，纯函数） |
 | 频谱映射自检 | `scripts/spectrum-verify.mjs` → `npm run spectrum:verify` |
 | 听歌统计存档 | `src/lib/playStats.ts`（`days` 只存 plays+seconds，曲目身份由 `total` 经 `hydrateDay()` 补齐） |
 | 统计存档自检 | `scripts/stats-verify.mjs` → `npm run stats:verify` |
+| 云后台建表/迁移 | `docs/cloud-schema.sql`（**幂等，可无限次整段重跑**；改 schema 只在末尾追加新段，勿删表重建） |
+| 云后台体检 | `scripts/db-check.mjs` → `npm run db:check`（**纯只读**：表/字段/行数/最近写库时间；验证用它，不要靠重跑 DDL） |
 
 ---
 
@@ -197,6 +379,32 @@ npm run diagnose -- --song "晴天|周杰伦|269"   # 自定义测试歌
 # 改动 fxChain 或 fxPresets 后必跑——Web Audio 接错线不会抛异常，只会「听起来没差」。
 npm run fx:verify
 
+# 播放并发验证（约 10 秒，零网络、零音频设备）：把 engine.ts 的 deck 状态机搬到 Node，
+# 用可控的假 <audio> + 可控取源/建图时序随机交错跑几百轮，检测「两个 deck 同时出声」，
+# 并带未接线/淡出边界专项用例。改动 deck 池、fadeOutAndRelease、startPlayback 后必跑。
+npm run play:verify
+npm run play:verify -- 800        # 自定义轮数
+
+# 高品质热切事件自检（约 1 秒，零网络、零 Electron）：用假上游跑「标准档先到 → 目标档后台落盘」，
+# 断言只在降级路径发一次 audio:hq-ready；标准档、窗口销毁、目标档失败都不发。
+npm run hq:verify
+
+# 队列排序纯函数自检（约 1 秒，零网络、零 DOM）：覆盖原位/目标消失/随机模式洗牌序保持/跨平台同 id。
+npm run queue:verify
+
+# 任务栏播控自检（约 2 秒，零 Electron）：几何纯函数（档位门槛/停靠矩形/12DIP 边距/
+# 稳定化/两段式吸附/把手命中）+ 跨文件契约（preload ↔ d.ts 方法表、小窗 HTML 调用的方法是否都存在、
+# 推送通道是否有订阅、内联脚本能否解析）+ 实机任务栏几何。改 miniGeometry / miniWidgetHtml /
+# miniTaskbar / preload 的 mini 段后必跑。--dump 可打印当前任务栏与候选。
+npm run mini:verify
+
+# 任务栏播控真窗口冒烟（约 3 秒，**需要真实桌面会话**）：不抢单实例锁、userData 指临时目录，
+# 可以和你正在跑的 dev:desktop 并存。验「窗口是否真的落在任务栏带内、是否可见、淡入是否跑完、
+# preload 是否真的注入（没注入时界面正常但按钮全死，只有这个探针能发现）」。
+# 只改纯函数跑 mini:verify 就够；动了窗口构造/preload 路径/呈现状态机再加跑它。
+npm run mini:smoke
+npm run mini:smoke -- --keep    # 跑完不退出，肉眼确认效果（Ctrl+C 结束）
+
 # 频谱频段映射自检（约 1 秒，零网络、零音频设备）：用合成频谱量化「高频柱子有没有内容 /
 # 会不会跟音乐变化 / 静音时会不会被补偿抬起来」。改动 spectrumBands 或 readSpectrumBars 后必跑。
 npm run spectrum:verify
@@ -210,6 +418,20 @@ npm run stats:verify
 # 同歌手打散 / 探索位落点 / 同日可复现」。改动 recommend.ts 后必跑——
 # 这类问题不会抛异常，只会让推荐「看起来变差」。
 npm run daily:verify
+
+# 取源版本甄别自检（约 1 秒，零网络）：喂 gdstudio「晴天 周杰伦」的真实快照（20 条里
+# 没有一条原唱），断言伴奏/纯器乐/翻唱一律不当选，同时把服务端 isNonVocalVersion 与
+# 渲染层 isNonVocalTitle 钉在同一套样例上。改动 pickAltCandidates / 标记词表后必跑——
+# 这类失效是静默的：代码跑通、体检通过，只是用户听到纯伴奏。
+npm run alt:smoke
+
+# 云后台体检（约 2 秒，纯只读、一个字节都不写）：走 PostgREST 查三张表是否齐全 /
+# 字段是否完整 / 有多少行 / 最后一次写库时间。**验证 schema 用这个，不要重跑建表 SQL**——
+# 每跑一次 DDL 都会唤醒冷实例并让 PostgREST 重载 schema 缓存，免费体验版 3000 点/月很吃紧。
+npm run db:check
+
+# 本地数据迁移/账号分仓自检（零网络）：验证 key 加 @uid 后缀、登录前数据认领与重复执行安全。
+npm run migrate:verify
 ```
 
 > 各命令的 npm script 定义在 `package.json`，改动脚本语义前先读对应 `scripts/*.mjs`。
@@ -257,7 +479,7 @@ npm run daily:verify
 
 5. **不要动 `tsconfig*.json` 的 strict / noUnused* 开关**：它们是有意设严的，用来拦截「开发能跑、打包崩」的隐患。
 
-6. **不要做迁移类大改**：本项目已稳定运行（v0.6.5）。在没有明确需求时，不要：
+6. **不要做迁移类大改**：本项目已稳定运行（v1.9.0）。在没有明确需求时，不要：
    - 把音乐 API 从 `server/music.ts` 搬到 vite 中间件或外部服务；
    - 把纯 CSS 换成 Tailwind / UI 框架；
    - 把 React 状态迁移到外部 store（当前播放状态在 hook 内，频谱刻意绕开 React）；
@@ -284,6 +506,10 @@ npm run daily:verify
   并多级回退（eapi → gdstudio → injahow → 网易云同名重搜）。
 - 排查：`npm run diagnose` 看每首歌的 `via`/rejected 分布；或渲染层控制台 `[dbg] resolveAudio 返回 …`。
 - 注意：`isPreviewSize` 故意「宁漏不误」——时长/码率未知时一律放行，避免把低码率完整曲误杀。
+- **「只有伴奏 / 人声不是原唱」是另一类问题，不是体检能发现的**（伴奏版时长与原曲一致，
+  `isPreviewSize` 一定放行）：先看日志里 `via=netease-alt` 与 `picked=标题 — 歌手`，
+  它直接说明播了谁的哪一版；再把该版本加进 `scripts/alt-pick-smoke.mjs` 的快照作为回归。
+  规则见「关键架构约定」第 8 条。
 
 ### 6.2 桌面端启动即退 / 黑屏
 - 启动秒退且退出码 `0x80000003`（STATUS_BREAKPOINT）：Chromium 沙箱在受限环境起不来。

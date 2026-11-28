@@ -9,6 +9,10 @@ import aesjs from 'aes-js'
 import { createHash } from 'node:crypto'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
+import { fetchKugouStyleSongs } from './kugou'
+import type { KugouSongItem } from './kugou'
+import { artistSet, isNonVocalVersion, normTitle } from './textMatch'
+import { resolveByMetaSources } from './sources/registry'
 
 type Json = Record<string, unknown>
 
@@ -108,6 +112,8 @@ const TYPES = [
   'pic',
   'toplist',
   'simi',
+  // 酷狗「今日风格日推」：日推的曲风填充池（见 ./kugou.ts 顶部说明）
+  'kgStyle',
 ]
 
 // url/lrc 接口的访问令牌（前端同源请求携带，避免接口被外部无谓调用）。
@@ -276,7 +282,10 @@ async function gdJson(path: string): Promise<Json | null> {
 /** gdstudio 的空结果（非 netease 平台、或上游未给出 url 时使用），避免各处重复字面量 */
 const EMPTY_GD = { url: '', br: 0, size: 0 }
 
-async function gdstudioUrl(id: string, br = GDSTUDIO_BR): Promise<{ url: string; br: number; size: number }> {
+async function gdstudioUrl(
+  id: string,
+  br = GDSTUDIO_BR,
+): Promise<{ url: string; br: number; size: number }> {
   const j = await gdJson(`?types=url&id=${encodeURIComponent(id)}&source=netease&br=${br}`)
   if (!j?.url) return EMPTY_GD
   const real = Number(j.br)
@@ -503,239 +512,149 @@ async function _kugou(hash: string): Promise<string> {
   return ''
 }
 
-// ── 酷我（kuwo）兜底取源 ──
-//
-// 定位：**版权受限曲的垫底渠道**。排在网易云系三条链路（eapi / gdstudio / injahow）之后、
-// 同名重搜（netease-alt）之前。中文曲覆盖较好，是当前唯一**不依赖自建服务**的跨平台来源。
-//
-// 两个公开接口，均无需鉴权：
-//   1. search.kuwo.cn/r.s      —— 搜索，返回**单引号伪 JSON**（不是合法 JSON，只能正则取值）
-//   2. antiserver.kuwo.cn/anti.s —— 取直链，纯文本返回 url（已是 https，无需升级）
-//
-// 为什么必须做严格匹配（本 lane 最关键的约束）：
-//   实测酷我搜索**极不精确，且永不返回空**——查询不存在的歌名它照样返回一堆无关歌曲
-//   （实测搜「zzzqqq不存在的歌名xyzabc」仍返回一个 1.1MB 的真实音频文件）。例如：
-//     · 搜「晴天 周杰伦」→ 首条是「晴天 (KTV版伴奏)」/「周杰伦&五月天」/787s（真曲 272s）
-//     · 搜「起风了」    → 首条是六首歌的串烧
-//     · 搜「稻香 周杰伦」→ 严格同名的全是 10~21s 的片段
-//   直接取首条 = **播错歌**，比「取不到源」严重得多。因此这里要求三者同时成立：
-//     标题归一化后完全相等 + 歌手有交集 + 时长接近（±max(10s, 5%)）
-//   宁可这条 lane 命中率低，也绝不返回一首不相干的歌。
-//
-// 为什么码率按「未知」处理：实测 anti.s 的 mp3 档返回的是 ~139/161/175/180kbps 不等的真实文件
-// （并非固定 128），且 `format=128/320/flac` 一律返回 "res not found" / "refuse request!"，
-// 只有 `format=mp3|aac` 有效。故 br 传 0，让 isPreviewSize 走「码率未知」的宽松分支
-// （阈值 0.3），避免按错误码率算期望字节数把完整音频误判成片段。
-const KUWO_SEARCH = 'http://search.kuwo.cn/r.s'
-const KUWO_ANTI = 'http://antiserver.kuwo.cn/anti.s'
-const KUWO_TIMEOUT_MS = 8000
-const KUWO_RN = 10 // 搜索返回条数：要给「严格匹配」留出足够多的候选去筛
-const KUWO_MAX_TRIES = 3 // 匹配后最多实际取几条直链（每条要一次 anti.s + 一次 HEAD）
-// 调研记录的固定占位音频字节数（「查无此曲」时返回的同一份文件）。实测本轮未复现，
-// 但成本为零，留作保险——它体积正常，骗得过「有 url 就算成功」的粗检。
-const KUWO_PLACEHOLDER_SIZE = 181521
-// 明显的「非原曲」标记，命中即弃用。只拦「换了个东西」的（伴奏/铃声/教学…），
-// 放行 live/现场/演唱会/翻唱 —— 它们是同一首歌的另一种录音，仍由时长+歌手把关。
-//
-// 刻意不收 `钢琴`/`吉他` 这类「编曲方式」词：它们几乎总是出现在括号里（如「晴天（吉他弹唱）」），
-// 而括号内容已被 kuwoNormTitle 剥掉、会因标题不等而自然落选；收进来反而会误杀
-// 「吉他手」这类**真实曲名**含该词的歌（该曲将永远用不上本 lane）。
-const KUWO_BAD_MARKERS =
-  /伴奏|卡拉ok|karaoke|instrumental|纯音乐|铃声|彩铃|片段|串烧|教学|口琴|八音盒|remix|dj版/i
+// 同名重搜的召回与取源并发参数（见 altCandidates / url 分支第二轮的说明）。
+const ALT_SEARCH_LIMIT = 30 // 召回条数：**必须多取**——上游结果里大半是翻唱与器乐版，把关会筛掉绝大多数
+const ALT_CANDIDATE_LIMIT = 8 // 把关通过后最多取几个候选去要直链
+const ALT_URL_CONCURRENCY = 3 // 每批同时向上游要几个直链（压制请求突发）
 
-/** 从酷我伪 JSON 片段里取单引号字段值（如 'NAME':'起风了'） */
-function kuwoField(chunk: string, field: string): string {
-  const m = new RegExp(`'${field}':'([^']*)'`).exec(chunk)
-  return m ? m[1] : ''
-}
-
-/** 解酷我文本里的 HTML 实体与转义反斜杠（&nbsp; 与 \\u0026 都在实测中出现） */
-function kuwoUnescape(s: string): string {
-  return s
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/\\+u([0-9a-f]{4})/gi, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
-    .replace(/\\+/g, '')
+/** 同名重搜的候选。带上标题/歌手是为了「播的是谁的版本」这件事可查——命中后写进日志。 */
+interface AltCandidate {
+  id: string
+  name: string
+  artist: string
 }
 
 /**
- * 归一化曲名：去括号注释 → 只留字母数字（含 CJK）→ 小写。
- * 去括号是为了让「晴天」能匹配上「晴天 (KTV版伴奏)」这类同曲异名——但单靠标题不足以判真，
- * 是否放行最终由歌手与时长共同决定。
- */
-function kuwoNormTitle(s: string): string {
-  return kuwoUnescape(s)
-    .replace(/\([^)]*\)|（[^）]*）|\[[^\]]*\]|【[^】]*】/g, ' ')
-    .replace(/[^\p{L}\p{N}]+/gu, '')
-    .toLowerCase()
-}
-
-/** 归一化歌手串并拆成集合：酷我用 & 连接、网易云用 / 分隔，统一按多值处理 */
-function kuwoArtists(s: string): Set<string> {
-  return new Set(
-    kuwoUnescape(s)
-      .split(/[&/,、;；]|feat\.?|ft\.?/i)
-      .map((x) => x.replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase())
-      .filter(Boolean),
-  )
-}
-
-/** 取一条直链（anti.s 返回纯文本 url）；失败返回空串 */
-async function kuwoDirectUrl(rid: string, signal: AbortSignal): Promise<string> {
-  const res = await fetch(
-    `${KUWO_ANTI}?type=convert_url&rid=${encodeURIComponent(rid)}&format=mp3&response=url`,
-    { headers: { 'User-Agent': NETBASE_UA }, signal },
-  )
-  if (!res.ok) return ''
-  const text = (await res.text()).trim()
-  if (!/^https?:\/\//i.test(text)) return ''
-  // /nf/ 路径 = 无此资源（占位）；实测的可用直链形如 .../resource/n2/28/88/xxx.mp3
-  if (/\/nf\//i.test(text)) return ''
-  return text
-}
-
-/**
- * 酷我兜底取源：按「歌名 + 歌手 + 时长」严格匹配后返回一条通过完整性体检的直链。
+ * 从上游「同名搜索」结果里挑出**确实是这首歌演唱版**的候选。
  *
- * 自行完成 anti.s 取链 + HEAD 体积自检，返回带 `size` 的候选，使 acceptCandidate 免于二次 HEAD。
- * 任何异常一律吞掉返回空候选 —— 这条 lane 必须**失败静默**，绝不能让酷我的一次抖动
- * 影响本来能正常播放的歌。
+ * 为什么必须逐条甄别（本次修复的核心）：旧实现只排除当前曲目 id，其余照单全收，
+ * 于是「按歌名重搜」拿到的第一条往往不是原曲。实测（2026-11-15）gdstudio 搜
+ * 「晴天 周杰伦」返回的 20 条里**没有一条是周杰伦原唱**：
+ *   `晴天 (原唱 周杰伦)/RyaVocal`、`晴天 (女声版)/GYBeat`、`晴天/梦里啥都有`、
+ *   `晴天 (弦乐版)`、`晴天(DJ版)`、`晴天 (钢琴版) [原唱: 周杰伦]` …
+ * 而器乐版/伴奏版的**时长与原曲几乎一致**，`isPreviewSize` 的字节数体检完全拦不住，
+ * 于是一首版权受限的歌会「成功」播出纯伴奏——用户听到的就是「只有伴奏、没有人声」。
+ *
+ * 四道关，任一不过即弃用：
+ *   ① 标题归一化后与原曲完全相等（挡串烧、同名不同曲）
+ *   ② 非演唱版标记（挡伴奏/卡拉OK/纯器乐，含括号里的「钢琴版」「弦乐版」）
+ *   ③ 歌手必须有交集（挡翻唱——没有它，上表里 19/20 条都会被放行）
+ *   ④ 时长接近（挡片段、现场超长版；两侧任一未知则跳过）
+ *
+ * 双失守（既没歌手信息、也不知道时长）时整条 lane 放弃：那样只剩标题在把关，
+ * 而标题连「晴天 (弦乐版)」都放得过去。宁可这首取不到源，也不播错歌。
  */
-async function kuwoUrl(
+export function pickAltCandidates(
+  list: Array<Record<string, unknown>>,
   name: string,
   artist: string,
   durationSec: number,
-): Promise<{ url: string; br: number; size: number }> {
-  const EMPTY = { url: '', br: 0, size: 0 }
-  if (!name) return EMPTY
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), KUWO_TIMEOUT_MS)
-  try {
-    const res = await fetch(
-      `${KUWO_SEARCH}?all=${encodeURIComponent(`${name} ${artist}`.trim())}` +
-        `&ft=music&itemset=web_2013&client=kt&pn=0&rn=${KUWO_RN}&rformat=json&encoding=utf8`,
-      { headers: { 'User-Agent': NETBASE_UA }, signal: ctrl.signal },
-    )
-    if (!res.ok) return EMPTY
-    const text = await res.text()
-    // 伪 JSON：切成「每条记录一段」。
-    //
-    // 为什么锚点是 'AARTIST' 而不是更直观的 'MUSICRID'：酷我字段顺序实测为
-    //   NAME …(约 90 个字段)… AARTIST ALBUM ALBUMID ARTIST ARTISTID … DURATION … MUSICRID …
-    // 即 MUSICRID 落在记录的**末尾**，而 ARTIST/DURATION 在它之前。按 'MUSICRID' 切时，
-    // 每段从「下一条记录的 MUSICRID」开始，段内只含下一条的 MUSICRID 却带着**上一条**的
-    // NAME/ARTIST/DURATION —— kuwoField 取首个匹配，于是每条记录的歌手与时长都读成了
-    // 上一条的值（整条记录错位一格）。实测「晴天」那条真实 DURATION=269，旧切法读成 787。
-    // 后果：③④ 两重把关被污染。实测最危险的一例是「晴天（周杰伦）」（真实歌手=青崖、
-    // 时长=329 的翻唱），旧切法偷到上一条的 ARTIST=周杰伦、DURATION=261 → 三重把关全过
-    // → 翻唱被当成原曲返回，这正是「播错歌」。
-    // 'AARTIST' 在每条记录里都出现、且紧邻 ARTIST 之前，以它为锚点即可让
-    // NAME/ARTIST/DURATION/MUSICRID 全部落在**同一条**记录内。
-    const chunks = text.split(/(?='AARTIST':)/).slice(1)
-    const wantTitle = kuwoNormTitle(name)
-    const wantArtists = kuwoArtists(artist)
-    // 时长容差：酷我 DURATION 是整秒，与网易云 dt 相差 1~3s 属正常
-    const tol = Math.max(10, Math.round(durationSec * 0.05))
+  excludeId: string,
+): AltCandidate[] {
+  const wantTitle = normTitle(name)
+  const wantArtists = artistSet(artist)
+  const tol = Math.max(10, Math.round(durationSec * 0.05))
+  if (!wantTitle || (wantArtists.size === 0 && durationSec <= 0)) return []
 
-    const matched: Array<{ rid: string; dur: number }> = []
-    for (const c of chunks) {
-      const rawName = kuwoField(c, 'NAME')
-      const rid = kuwoField(c, 'MUSICRID').replace(/^MUSIC_/, '')
-      const dur = Number(kuwoField(c, 'DURATION')) || 0
-      if (!rid || !dur) continue
-      // ① 标题：归一化后必须完全相等（排除串烧、同名片段混入）
-      if (kuwoNormTitle(rawName) !== wantTitle) continue
-      // ② 非原曲标记：伴奏/铃声/教学等一律弃用
-      if (KUWO_BAD_MARKERS.test(kuwoUnescape(rawName))) continue
-      // ③ 歌手：有交集即可（酷我常带合唱者，如「周杰伦&五月天」）
-      if (wantArtists.size > 0) {
-        const got = kuwoArtists(kuwoField(c, 'ARTIST'))
-        let inter = false
-        for (const a of got)
-          if (wantArtists.has(a)) {
-            inter = true
-            break
-          }
-        if (!inter) continue
-      }
-      // ④ 时长：必须接近。时长未知时跳过
-      if (durationSec > 0 && Math.abs(dur - durationSec) > tol) continue
-      // ⑤ 兜底把关：③④ 都是「信息齐备才生效」的条件校验，若上游既没给歌手、
-      // 我们也没拿到时长，则只剩 ①② 生效——此时归一化标题相等极易误配（同名不同曲、
-      // 翻唱、DJ 版等）。这种「双失守」状态下直接弃用该候选，宁可漏判不可误判。
-      if (wantArtists.size === 0 && durationSec <= 0) continue
-      matched.push({ rid, dur })
+  const scored: Array<{ c: AltCandidate; gap: number }> = []
+  for (const it of list) {
+    const rawId = it?.url_id ?? it?.id
+    if (rawId == null || (typeof rawId !== 'string' && typeof rawId !== 'number')) continue
+    const id = String(rawId)
+    // 排除当前这首：它已被判定为只给试听片段，再取一次是重复劳动
+    if (id === excludeId) continue
+    const rawName = String(it?.name ?? it?.title ?? '')
+    if (!rawName) continue
+    // ① 同名（去括号后完全相等）
+    if (normTitle(rawName) !== wantTitle) continue
+    // ② 排除伴奏 / 纯器乐
+    if (isNonVocalVersion(rawName)) continue
+    const rawArtist = Array.isArray(it?.artist)
+      ? (it.artist as unknown[]).map((a) => String(a ?? '')).join('/')
+      : String(it?.artist ?? '')
+    // ③ 歌手交集
+    if (wantArtists.size > 0) {
+      const got = artistSet(rawArtist)
+      let inter = false
+      for (const a of got)
+        if (wantArtists.has(a)) {
+          inter = true
+          break
+        }
+      if (!inter) continue
     }
-    if (!matched.length) return EMPTY
-
-    // 时长最接近的优先
-    matched.sort((a, b) => Math.abs(a.dur - durationSec) - Math.abs(b.dur - durationSec))
-
-    for (const m of matched.slice(0, KUWO_MAX_TRIES)) {
-      let url = ''
-      try {
-        url = await kuwoDirectUrl(m.rid, ctrl.signal)
-      } catch {
-        continue
-      }
-      if (!url) continue
-      // 体积自检：占位文件精确命中，或按「码率未知」比例判为片段 → 换下一条
-      // 先做解析后地址复检：酷我直链来自上游，防内网地址被塞进来当 HEAD 目标。
-      if (!(await assertPublicTarget(url))) continue
-      let size = 0
-      try {
-        const head = await fetch(url, { method: 'HEAD', signal: ctrl.signal })
-        if (head.ok) size = Number(head.headers.get('Content-Length') || 0)
-      } catch {
-        // HEAD 失败不代表不可用（部分 CDN 不响应 HEAD），交给 acceptCandidate 复检
-      }
-      if (size === KUWO_PLACEHOLDER_SIZE) continue
-      if (size > 0 && isPreviewSize(size, durationSec, 0)) continue
-      return { url, br: 0, size }
-    }
-    return EMPTY
-  } catch {
-    // 超时/网络异常/解析异常：静默降级
-    return EMPTY
-  } finally {
-    clearTimeout(timer)
+    // ④ 时长接近
+    const dur = Number(it?.duration ?? 0) || 0
+    if (durationSec > 0 && dur > 0 && Math.abs(dur - durationSec) > tol) continue
+    const gap = durationSec > 0 && dur > 0 ? Math.abs(dur - durationSec) : Number.POSITIVE_INFINITY
+    scored.push({ c: { id, name: rawName, artist: rawArtist }, gap })
   }
+  // 时长最接近的优先：同一首歌的重传/现场版里，与原曲等长的那条最可能是原版音源
+  scored.sort((a, b) => a.gap - b.gap)
+  return scored.slice(0, ALT_CANDIDATE_LIMIT).map((s) => s.c)
 }
 
-// 同名重搜的取源并发参数（见 altSearchIds / url 分支第二轮的说明）。
-const ALT_CANDIDATE_LIMIT = 8 // 从同名搜索结果里最多取几个候选 id
-const ALT_URL_CONCURRENCY = 3 // 每批同时向上游要几个直链（压制请求突发）
-
 /**
- * 用「歌名 + 歌手」在网易云重搜同曲目的其他上传版本，返回候选 id 列表。
+ * 用「歌名 + 歌手」重搜同曲目的**其他可播版本**，返回通过甄别的候选。
  *
  * 背景：gdstudio 上游现已只支持 netease/joox 搜索，且 joox 搜得到却取不到直链
  * （types=url 返回空 url），原「酷我以歌搜歌」跨源方案彻底失效；改为主源受限时
- * 重搜网易云的其他资源——翻唱、重传、现场版常不受同一份版权限制。
+ * 重搜网易云的其他资源——同一艺人重新上传的版本、现场版常不受同一份版权限制。
  *
  * 这是**当前唯一真正有效的回退**：实测（2026-10）腾讯/酷狗自研直链对这批版权受限曲
  * 16/16 全部失败，最终供源的仍是本路径（via=netease-alt）。因此它的耗时直接决定
  * 「取源很久」的体感。
  *
- * 只返回 id 不返回直链：直链获取由调用方**分批 + 边取边验**进行（见 url 分支），
- * 避免「先把 8 条直链全取完再体检」——体检端只需第一条可用的，多取的每条都要
+ * 召回分两级，都是「先召回、后甄别」，甄别口径只有 `pickAltCandidates` 一份：
+ *   A. 官方 eapi 搜索：结果准确，且带歌手与时长（时长是 ④ 那道关的前提）
+ *   B. gdstudio 中继搜索：仅在 A 失败/零命中时兜底；它的网易云搜索质量极差
+ *      （见 pickAltCandidates 注释），所以不能当主召回
+ *
+ * 只返回候选不返回直链：直链获取由调用方**分批 + 边取边验**进行（见 url 分支），
+ * 避免「先把候选直链全取完再体检」——体检端只需第一条可用的，多取的每条都要
  * 白等约 1.3s 上游耗时（这正是旧实现 5-10 秒的主要来源）。
  */
-async function altSearchIds(name: string, artist: string, excludeId: string): Promise<string[]> {
+async function altCandidates(
+  name: string,
+  artist: string,
+  durationSec: number,
+  excludeId: string,
+): Promise<AltCandidate[]> {
   const keyword = `${name} ${artist}`.trim() || name
+
+  // 召回 A：官方 eapi 搜索
+  try {
+    const m = new Meting('netease')
+    patchNetease(m)
+    m.format(true)
+    const raw = await withTimeout(m.search(keyword, { type: 1, limit: ALT_SEARCH_LIMIT }))
+    const arr = JSON.parse(raw) as unknown
+    if (Array.isArray(arr)) {
+      const picked = pickAltCandidates(
+        arr as Array<Record<string, unknown>>,
+        name,
+        artist,
+        durationSec,
+        excludeId,
+      )
+      if (picked.length) return picked
+    }
+  } catch {
+    // 风控 / 超时 / 响应非 JSON：退召回 B
+  }
+
+  // 召回 B：gdstudio 中继
   const list = await gdJson(
     `?types=search&source=netease&name=${encodeURIComponent(keyword)}&count=20&pages=1&br=${GDSTUDIO_BR}`,
   )
   if (!Array.isArray(list)) return []
-
-  const ids: string[] = []
-  for (const it of (list as Json[]).slice(0, ALT_CANDIDATE_LIMIT)) {
-    const nid = it?.url_id ?? it?.id
-    if (nid == null || (typeof nid !== 'string' && typeof nid !== 'number')) continue
-    // 排除当前这首：它已被判定为只给试听片段，再取一次是重复劳动
-    if (String(nid) === excludeId) continue
-    ids.push(String(nid))
-  }
-  return ids
+  return pickAltCandidates(
+    list as Array<Record<string, unknown>>,
+    name,
+    artist,
+    durationSec,
+    excludeId,
+  )
 }
 
 // ── 音源完整性体检 ──
@@ -904,6 +823,38 @@ interface SimiSong {
 }
 
 /**
+ * 酷狗风格日推条目 → 与 search 同构的曲目。
+ *
+ * 三处必须归一，否则前端拿到的字段与其它源不一致：
+ *   - 曲名：`songname` 是干净的；`ori_audio_name` 有时带「歌手 - 」前缀，只作兜底；
+ *   - 歌手：`author_name` 用「、」分隔（`splitArtists` 认得），统一拆成数组；
+ *   - 时长：`time_length` 已是**秒**，不要再换算。
+ * 没有 hash 或曲名的条目直接丢弃——酷狗的 `hash` 就是播放主键，缺了它取不了源。
+ */
+function toKugouSongs(list: KugouSongItem[]): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = []
+  for (const t of list) {
+    const hash = String(t.hash || '')
+    const name = String(t.songname || t.ori_audio_name || '').trim()
+    if (!hash || !name) continue
+    const artist = String(t.author_name || t.singername || '')
+      .split(/[、/&,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const dur = Number(t.time_length || t.duration || 0)
+    out.push({
+      id: hash,
+      name,
+      artist,
+      duration: Number.isFinite(dur) && dur > 0 ? Math.round(dur) : 0,
+      cover: String(t.sizable_cover || '').replace('{size}', '300'),
+      source: 'kugou',
+    })
+  }
+  return out
+}
+
+/**
  * 取「相似歌曲」——日推里负责「相似曲风但不同歌手」的召回通道。
  *
  * 实测（2026-10）：该端点**每个种子固定返回 5 首**，`limit` 传 10/30/50 都一样，
@@ -974,11 +925,11 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
 
   if (!SERVERS.includes(server)) return json({ error: 'invalid server' }, 400)
   if (!TYPES.includes(type)) return json({ error: 'invalid type' }, 400)
-  // 只有 toplist 不需要 id
-  const needsId = type !== 'toplist'
+  // 只有 toplist 不需要 id；kgStyle 用 tags 参数定位，也不用 id
+  const needsId = type !== 'toplist' && type !== 'kgStyle'
   if (!id && needsId) return json({ error: 'missing id' }, 400)
   // 自研/高成本端点一律校验 token：它们绕过 meting、直连上游，最容易被当成公开代理
-  if (type === 'url' || type === 'lrc' || type === 'simi') {
+  if (type === 'url' || type === 'lrc' || type === 'simi' || type === 'kgStyle') {
     if (query.get('token') !== MUSIC_TOKEN) return json({ error: 'unauthorized' }, 401)
   }
 
@@ -991,6 +942,22 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
   if (type === 'simi') {
     try {
       return json(await fetchSimilarSongs(id))
+    } catch (e) {
+      return json({ error: 'upstream error', detail: String(e) }, 502)
+    }
+  }
+
+  // 酷狗「今日风格日推」：日推的曲风候选池。
+  // 只做取数与字段归一（`tags` → 一批歌），不决定「用哪几个标签」「配几首」——
+  // 那是渲染层策略（src/lib/kugouTags.ts + dailyRecommend.ts），与 simi 同一分层。
+  if (type === 'kgStyle') {
+    const tags = (query.get('tags') || id || '')
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean)
+    if (tags.length === 0) return json({ error: 'missing tags' }, 400)
+    try {
+      return json(toKugouSongs(await fetchKugouStyleSongs(tags)))
     } catch (e) {
       return json({ error: 'upstream error', detail: String(e) }, 502)
     }
@@ -1176,13 +1143,19 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
     // gdstudio / injahow 都是网易云系中继，只对 netease 的歌曲 id 有效；
     // 对 tencent/kugou 的 mid/hash 只会白白多两次无效上游请求，故仅网易云开启
     // （非 netease 时对应 promise 已解析为空候选，下面的空值判断会跳过）。
-    // 酷我兜底：与其它候选**同时**发起，但排在 lanes 末尾，只有在前面几条全落空后
+    // 跨源兜底（酷我）：与其它候选**同时**发起，但排在 lanes 末尾，只有在前面几条全落空后
     // 才会被 await —— 那时它早已就绪，等于零额外等待。
-    // 必须在 durationSec 确定之后再发起：严格匹配需要时长（见 kuwoUrl 的 ④）。
-    // catch 兜底：酷我是第三方公开接口，任何抖动都不允许影响本可正常播放的歌。
-    const kuwoPromise = kuwoUrl(name, artist, durationSec).catch(() => EMPTY_GD)
+    // 必须在 durationSec 确定之后再发起：严格匹配需要时长（见 sources/kuwo.ts 的 ④）。
+    // 源自己保证失败静默（返回 null），这里再 catch 一层兜住实现 bug。
+    const metaPromise = resolveByMetaSources(
+      { name, artist, duration: durationSec },
+      { assertPublic: assertPublicTarget, isPreview: isPreviewSize },
+    ).catch(() => null)
 
-    const lanes: Array<{ promise: Promise<Omit<Candidate, 'via'>>; via: string }> = [
+    const lanes: Array<{
+      promise: Promise<Omit<Candidate, 'via'> & { via?: string }>
+      via: string
+    }> = [
       // 平台自研直链优先：tencent 走 vkey，kugou 走 tracker
       { promise: selfUrlPromise.then((url) => ({ url, br: 128 })), via: `${server}-self` },
       {
@@ -1204,7 +1177,13 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
       // 酷我：跨平台兜底（按歌名+歌手搜索，与 server 无关），严格匹配通过才会命中。
       // 排在 netease-alt 之前 —— 它匹配的是**原曲**（标题/歌手/时长三重把关），
       // 而 netease-alt 拿到的是同名异传（翻唱/重传/现场），原曲优先。
-      { promise: kuwoPromise, via: 'kuwo' },
+      // via 用源自己上报的 id（注册表里的 source.id），新加源不必改这里
+      {
+        promise: metaPromise.then((h) =>
+          h ? { url: h.url, br: h.br, size: h.size, via: h.via } : { url: '', br: 0, size: 0 },
+        ),
+        via: 'meta',
+      },
     ]
 
     // 音质档位重排：high / lossless 时把 gdstudio 提到**最前**。
@@ -1223,7 +1202,8 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
     for (const lane of lanes) {
       const c = await lane.promise
       if (!c.url) continue
-      const hit = await acceptCandidate({ ...c, via: lane.via }, durationSec)
+      // 优先用候选自报的渠道（跨源注册表会给出 'kuwo' 这类真实源名），否则用 lane 的标签
+      const hit = await acceptCandidate({ ...c, via: c.via || lane.via }, durationSec)
       if (hit) {
         fast = hit
         break
@@ -1248,12 +1228,12 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
     // 分批（3 条/批）还有一个副作用上的好处：并发峰值压在 3，不容易触发
     // gdstudio 的 Cloudflare 限流（503）。
     if (name) {
-      const altIds = await altSearchIds(name, artist, id)
-      for (let i = 0; i < altIds.length; i += ALT_URL_CONCURRENCY) {
-        const batch = altIds.slice(i, i + ALT_URL_CONCURRENCY)
+      const altList = await altCandidates(name, artist, durationSec, id)
+      for (let i = 0; i < altList.length; i += ALT_URL_CONCURRENCY) {
+        const batch = altList.slice(i, i + ALT_URL_CONCURRENCY)
         // catch 兜底：任一候选异常不应拖垮整条回退链，只当它是空候选
         const got = await Promise.all(
-          batch.map((nid) => gdstudioUrl(nid, gdBr).catch(() => EMPTY_GD)),
+          batch.map((c) => gdstudioUrl(c.id, gdBr).catch(() => EMPTY_GD)),
         )
         // 码率与字节数都带上游响应值（见 gdstudioUrl 说明），体检因此不必发 HEAD
         const alts: Candidate[] = got
@@ -1262,7 +1242,12 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
         const altHit = await firstAcceptable(alts, durationSec)
         if (altHit) {
           cacheSet(cacheKey, altHit.url, altHit.via)
-          return json({ url: altHit.url, via: altHit.via, rejected: previewRejected })
+          // picked：命中的是**哪个版本**。这条 lane 拿到的是「同名异传」，
+          // 一旦用户反馈「播的不是原唱」，日志里必须能直接看出播了谁唱的哪一版，
+          // 否则只能靠复现猜（旧实现只打 via，无法归因）。
+          const k = got.findIndex((g) => g.url === altHit.url)
+          const picked = k >= 0 ? `${batch[k].name} — ${batch[k].artist}` : ''
+          return json({ url: altHit.url, via: altHit.via, rejected: previewRejected, picked })
         }
       }
     }

@@ -33,7 +33,11 @@
         background: var(--bg);
         color: var(--text);
         font-family:
-          system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+          system-ui,
+          -apple-system,
+          'Segoe UI',
+          'Microsoft YaHei',
+          sans-serif;
         font-size: 14px;
         line-height: 1.6;
       }
@@ -200,6 +204,21 @@
         font-size: 12px;
         color: var(--mid);
       }
+      /* 邮箱：可能很长，单行截断 + title 给全文；没有值时显示可点击的「补录」 */
+      .mail {
+        display: inline-block;
+        max-width: 190px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        vertical-align: bottom;
+        color: var(--mid);
+      }
+      .mail.missing {
+        color: var(--low);
+        border-bottom: 1px dashed var(--line-hi);
+        cursor: pointer;
+      }
       .empty {
         color: var(--dim);
         font-size: 13px;
@@ -242,63 +261,6 @@
       .section-head span {
         font-size: 12px;
         color: var(--dim);
-      }
-      .toplist {
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        display: flex;
-        flex-direction: column;
-      }
-      .toplist li {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        padding: 9px 4px;
-        border-bottom: 1px solid var(--line);
-      }
-      .toplist li:last-child {
-        border-bottom: 0;
-      }
-      .toplist .rank {
-        width: 20px;
-        text-align: center;
-        font-variant-numeric: tabular-nums;
-        font-weight: 600;
-        color: var(--accent-2);
-      }
-      .toplist .song {
-        flex: 1;
-        min-width: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 1px;
-      }
-      .toplist .song b {
-        font-weight: 500;
-        font-size: 13.5px;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .toplist .song em {
-        font-style: normal;
-        font-size: 12px;
-        color: var(--low);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .toplist .stat {
-        font-size: 12.5px;
-        color: var(--mid);
-        font-variant-numeric: tabular-nums;
-        white-space: nowrap;
-      }
-      .toplist .stat i {
-        font-style: normal;
-        color: var(--dim);
-        margin-left: 8px;
       }
       .err {
         color: var(--bad);
@@ -406,6 +368,7 @@
           <code>localStorage</code>；在公用电脑上用完请点「清除」。
         </p>
         <p id="status" class="hint"></p>
+        <p id="warn" class="hint" style="color: var(--warn)" hidden></p>
         <p id="error" class="err"></p>
       </section>
 
@@ -448,44 +411,39 @@
 
         <section class="panel">
           <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>用户</th>
-                <th>昵称</th>
-                <th style="text-align: right">今日</th>
-                <th style="text-align: right">近 7 天</th>
-                <th style="text-align: right">近 30 天</th>
-                <th style="text-align: right">收藏</th>
-                <th style="text-align: right">歌单</th>
-                <th>今日最常听</th>
-                <th>收藏备份</th>
-                <th>最近上报</th>
-              </tr>
-            </thead>
-            <tbody id="tbody"></tbody>
-          </table>
+            <table>
+              <thead>
+                <tr>
+                  <th>用户</th>
+                  <th>昵称</th>
+                  <th>邮箱</th>
+                  <th style="text-align: right">今日</th>
+                  <th style="text-align: right">近 7 天</th>
+                  <th style="text-align: right">近 30 天</th>
+                  <th style="text-align: right">收藏</th>
+                  <th style="text-align: right">歌单</th>
+                  <th>收藏备份</th>
+                  <th>最近上报</th>
+                </tr>
+              </thead>
+              <tbody id="tbody"></tbody>
+            </table>
           </div>
-          <div id="empty" class="empty" hidden>还没有任何上报数据。客户端登录并播放一段时间后会自动出现。</div>
-        </section>
-
-        <section class="panel">
-          <div class="section-head">
-            <h2>今日最常听</h2>
-            <span id="topSub"></span>
+          <div id="empty" class="empty" hidden>
+            还没有任何上报数据。客户端登录并播放一段时间后会自动出现。
           </div>
-          <ol id="topList" class="toplist"></ol>
-          <div id="topEmpty" class="empty" hidden>今天还没有曲目上榜。</div>
         </section>
 
         <p class="note">
+          <b>昵称 / 邮箱：</b>昵称由用户在客户端「账号」面板自己改，随时会变；
+          邮箱是客户端<b>注册时</b>上报的账号邮箱（登录只用用户名，所以邮箱只在注册那一次拿得到）。
+          升级前注册的老账号没有这个值，显示为「补录」，点一下可手填 ——
+          那只影响后台显示，不改账号本身。
+          <br />
           <b>听歌时长：</b>由客户端上报「当日累计」，云端按 (用户, 日期) 覆盖写入，
           因此重复上报不会翻倍；同一天多台设备共用同一账号时，以最后上报的那台为准。
           <br />
           <b>收藏 / 歌单数：</b>客户端实时上报的当前数量，随操作变化（不是快照）。
-          <br />
-          <b>今日最常听：</b>取每人当天播放次数最多的一首。云端只存每人前 10 首，
-          所以下方榜单是「各用户前 10 的并集」，不等于全站精确排名。
           <br />
           <b>收藏备份：</b>点客户端「备份收藏与歌单」后写入
           <code>guaq_blobs</code> 表（每用户一行，含 favorites / playlists / prefs 整包）。
@@ -588,6 +546,7 @@
           map.set(p.user_id, {
             user_id: p.user_id,
             nickname: p.nickname || '',
+            email: p.email || '',
             last_active: p.last_active_at || null,
             fav: Number(p.favorites_count) || 0,
             pl: Number(p.playlists_count) || 0,
@@ -606,6 +565,7 @@
             u = {
               user_id: row.user_id,
               nickname: '',
+              email: '',
               last_active: null,
               fav: 0,
               pl: 0,
@@ -628,7 +588,6 @@
           u.days.set(day, {
             seconds: sec,
             hours: Array.isArray(row.hours) ? row.hours : [],
-            top: Array.isArray(row.top_songs) ? row.top_songs : [],
           })
         }
         return [...map.values()].sort((a, b) => b.d30 - a.d30 || b.today - a.today)
@@ -650,23 +609,20 @@
         for (const u of users) {
           const tr = document.createElement('tr')
           tr.className = 'user'
-          // 每人今日最常听的那一首（各用户前 10 里的第一名）
-          const topOne = u.days.get(today)?.top?.[0] || null
-          const topCell = topOne
-            ? `<span class="cell-song" title="${escapeHtml(topOne.name)} · ${escapeHtml(
-                topOne.artist || '',
-              )} · ${topOne.plays} 次">${escapeHtml(topOne.name)}<i>${topOne.plays} 次</i></span>`
-            : '<span style="color:var(--dim)">—</span>'
 
           tr.innerHTML = `
             <td><span class="uid">${u.user_id}</span></td>
             <td>${u.nickname ? escapeHtml(u.nickname) : '<span style="color:var(--dim)">—</span>'}</td>
+            <td>${
+              u.email
+                ? `<span class="mail" title="${escapeHtml(u.email)}（点击修改）">${escapeHtml(u.email)}</span>`
+                : '<span class="mail missing" title="该账号注册时还没采集邮箱，点这里补录">补录</span>'
+            }</td>
             <td class="num">${u.today ? fmt(u.today) : '—'}</td>
             <td class="num">${u.d7 ? fmt(u.d7) : '—'}</td>
             <td class="num">${u.d30 ? fmt(u.d30) : '—'}</td>
             <td class="num">${u.fav || 0}</td>
             <td class="num">${u.pl || 0}</td>
-            <td>${topCell}</td>
             <td>${
               u.backup
                 ? `<span class="cell-song" title="最后备份 ${new Date(u.backup).toLocaleString()}">${fmtTime(u.backup)}</span>`
@@ -676,6 +632,11 @@
           tr.addEventListener('click', () => {
             state.expanded = state.expanded === u.user_id ? null : u.user_id
             render()
+          })
+          // 邮箱单元格自己吃掉点击：否则点「补录」会连带展开这一行
+          tr.querySelector('.mail').addEventListener('click', (e) => {
+            e.stopPropagation()
+            void editEmail(u)
           })
           tbody.appendChild(tr)
 
@@ -690,7 +651,6 @@
           }
         }
         $('export').disabled = users.length === 0
-        renderTop(users, today)
         renderTrend()
       }
 
@@ -734,45 +694,6 @@
         $('trendFoot').textContent = total ? `日均 ${fmt(total / 14)}` : ''
       }
 
-      /**
-       * 今日最常听：把每个用户当天的前 10 首按 (key 或 歌名+歌手) 合并，播放次数相加。
-       *
-       * 必须说明口径：云端只存「各用户前 10」，不是全量曲目明细，
-       * 所以这张榜是「各用户前 10 的并集」，不等于全站精确排名 ——
-       * 一个用户把某首歌听进前 10 才会出现在这里。页面的说明里已写明。
-       */
-      function renderTop(users, today) {
-        const map = new Map()
-        for (const u of users) {
-          const rec = u.days.get(today)
-          if (!rec || !rec.top.length) continue
-          for (const s of rec.top) {
-            const name = String(s.name || '').trim()
-            if (!name) continue
-            const k = s.key || `${name}|${s.artist || ''}`
-            const cur = map.get(k) || { name, artist: s.artist || '', plays: 0, users: 0 }
-            cur.plays += Number(s.plays) || 0
-            cur.users += 1
-            map.set(k, cur)
-          }
-        }
-        const list = [...map.values()].sort((a, b) => b.plays - a.plays).slice(0, 8)
-        const ol = $('topList')
-        ol.innerHTML = ''
-        $('topEmpty').hidden = list.length > 0
-        $('topSub').textContent = list.length
-          ? `共 ${map.size} 首上榜 · 按各用户今日前 10 合并`
-          : ''
-        for (const [i, s] of list.entries()) {
-          const li = document.createElement('li')
-          li.innerHTML = `
-            <span class="rank">${i + 1}</span>
-            <span class="song"><b>${escapeHtml(s.name)}</b><em>${escapeHtml(s.artist || '未知歌手')}</em></span>
-            <span class="stat">${s.plays} 次<i>${s.users} 人</i></span>`
-          ol.appendChild(li)
-        }
-      }
-
       /** 歌名/歌手来自用户播放记录，必须转义后再进 innerHTML */
       function escapeHtml(s) {
         return String(s).replace(
@@ -781,10 +702,57 @@
         )
       }
 
+      /** 写操作（补录邮箱用）：只改指定行的那一列，其它字段不动 */
+      async function patchRow(table, query, body) {
+        const base = `https://${state.env}.api.tcloudbasegateway.com/v1/rdb/rest`
+        const r = await fetch(`${base}/${table}?${query}`, {
+          method: 'PATCH',
+          headers: {
+            authorization: `Bearer ${state.key}`,
+            'content-type': 'application/json',
+            prefer: 'return=minimal',
+          },
+          body: JSON.stringify(body),
+        })
+        if (!r.ok) throw new Error(`HTTP ${r.status} · ${(await r.text()).slice(0, 160)}`)
+      }
+
+      /**
+       * 补录邮箱。
+       *
+       * 为什么需要手动补：邮箱只在「注册」那一步出现过一次，客户端把它记在会话里
+       * 随资料上报；老账号（升级前注册的）会话里没有这个值，云端也就永远收不到。
+       * 而云开发的认证服务没有「查用户资料」的接口（/auth/v1/user 等实测 404），
+       * 后台无从反查 —— 所以留一个手填入口。它只影响这一行的显示，不改账号本身。
+       */
+      async function editEmail(u) {
+        const input = prompt(
+          `补录 ${u.nickname || u.user_id} 的邮箱（仅用于后台识别，不改登录方式）`,
+          u.email || '',
+        )
+        if (input === null) return
+        const value = input.trim()
+        if (!value) return
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+          $('error').textContent = '邮箱格式不对，没有写入'
+          return
+        }
+        try {
+          await patchRow('guaq_profiles', `user_id=eq.${encodeURIComponent(u.user_id)}`, {
+            email: value,
+          })
+          // 回写本地副本即可，不必为了一列重新拉全量
+          const row = state.profiles.find((p) => p.user_id === u.user_id)
+          if (row) row.email = value
+          $('error').textContent = ''
+          render()
+        } catch (e) {
+          $('error').textContent = `补录失败：${e.message || e}`
+        }
+      }
+
       /** 单用户明细：近 14 天柱子 + 今日 24 时段 */
       function detailHtml(u, today) {
-        // 该用户今天的曲目榜（云端只存前 10 首）
-        const tops = u.days.get(today)?.top || []
         const days = []
         for (let i = 13; i >= 0; i--) {
           const k = shiftDay(new Date(), i)
@@ -823,27 +791,7 @@
             <span style="font-size:12px;color:var(--dim)">峰值 ${fmt(Math.max(...hours))}</span>
           </div>
           <div class="hours">${cells}</div>
-          <div class="legend"><span>00:00</span><span>12:00</span><span>23:00</span></div>
-          <div class="detail-head" style="margin-top:14px">
-            <b>今日最常听</b>
-            <span style="font-size:12px;color:var(--dim)">${
-              tops.length ? `前 ${tops.length} 首` : '暂无'
-            }</span>
-          </div>
-          ${
-            tops.length
-              ? `<ol class="toplist">${tops
-                  .map(
-                    (s, i) =>
-                      `<li><span class="rank">${i + 1}</span><span class="song"><b>${escapeHtml(
-                        s.name,
-                      )}</b><em>${escapeHtml(s.artist || '未知歌手')}</em></span><span class="stat">${
-                        Number(s.plays) || 0
-                      } 次<i>${fmt(s.seconds)}</i></span></li>`,
-                  )
-                  .join('')}</ol>`
-              : '<p class="empty" style="padding:6px 0">今天还没有曲目上榜</p>'
-          }`
+          <div class="legend"><span>00:00</span><span>12:00</span><span>23:00</span></div>`
       }
 
       async function connect() {
@@ -862,11 +810,30 @@
         const t0 = Date.now()
         try {
           const since = shiftDay(new Date(), 29)
-          const [profiles, daily, blobs] = await Promise.all([
-            fetchAll('guaq_profiles', 'select=user_id,nickname,last_active_at,favorites_count,playlists_count'),
+          // 邮箱列是后加的（docs/cloud-schema.sql 第五段）：没跑过 SQL 时
+          // 带 email 的 select 会 400（PGRST204 列不存在），整个后台就打不开了。
+          // 所以降级重试一次旧字段，只在顶部提示「去加列」，不阻断使用。
+          let noEmailCol = false
+          const profileCols = 'user_id,nickname,last_active_at,favorites_count,playlists_count'
+          let profiles
+          try {
+            profiles = await fetchAll('guaq_profiles', `select=${profileCols},email`)
+          } catch (e) {
+            if (
+              !String(e.message || e)
+                .toLowerCase()
+                .includes('email')
+            )
+              throw e
+            noEmailCol = true
+            profiles = await fetchAll('guaq_profiles', `select=${profileCols}`)
+          }
+          const [daily, blobs] = await Promise.all([
             fetchAll(
               'guaq_daily',
-              `select=user_id,day,seconds,plays,songs,hours,top_songs,updated_at&day=gte.${since}`,
+              // 不再选 top_songs：2026-11 起客户端不再上报曲目榜（省掉一次唤醒的成本），
+              // 列还在、历史数据也在，但看板不再显示「今日最常听」。
+              `select=user_id,day,seconds,plays,songs,hours,updated_at&day=gte.${since}`,
             ),
             // 只取时间戳，不拉 favorites/playlists 的 JSON 体：
             // 那些整包可能有几百 KB，只为显示「备份于何时」不值得。
@@ -877,11 +844,17 @@
           state.daily = daily
           state.blobs = blobs
           state.expanded = null
-          $('status').textContent = `已连接 · ${profiles.length} 个用户 / ${daily.length} 条日记录 / ${blobs.length} 份收藏备份 · 耗时 ${Date.now() - t0}ms`
+          $('status').textContent =
+            `已连接 · ${profiles.length} 个用户 / ${daily.length} 条日记录 / ${blobs.length} 份收藏备份 · 耗时 ${Date.now() - t0}ms`
+          $('warn').hidden = !noEmailCol
+          $('warn').textContent = noEmailCol
+            ? 'guaq_profiles 还没有 email 列：请在控制台 SQL 编辑器执行 docs/cloud-schema.sql 第五段（一行 ALTER），否则邮箱永远显示为空。'
+            : ''
           $('dash').hidden = false
           render()
         } catch (e) {
           $('status').textContent = ''
+          $('warn').hidden = true
           const msg = String(e.message || e)
           $('error').textContent = msg.includes('403')
             ? `${msg} —— 403 通常是 Key 无效，或页面不是从 http://localhost 打开的（file:// 会被网关拒绝）`
@@ -891,11 +864,27 @@
 
       function exportCsv() {
         const users = summarize()
-        const head = ['user_id', 'nickname', 'today_seconds', 'd7_seconds', 'd30_seconds', 'last_update']
+        const head = [
+          'user_id',
+          'nickname',
+          'email',
+          'today_seconds',
+          'd7_seconds',
+          'd30_seconds',
+          'last_update',
+        ]
         const lines = [head.join(',')]
         for (const u of users) {
           lines.push(
-            [u.user_id, `"${(u.nickname || '').replace(/"/g, '""')}"`, u.today, u.d7, u.d30, u.last || ''].join(','),
+            [
+              u.user_id,
+              `"${(u.nickname || '').replace(/"/g, '""')}"`,
+              `"${(u.email || '').replace(/"/g, '""')}"`,
+              u.today,
+              u.d7,
+              u.d30,
+              u.last || '',
+            ].join(','),
           )
         }
         const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' })
@@ -920,6 +909,7 @@
         $('key').value = ''
         $('dash').hidden = true
         $('error').textContent = ''
+        $('warn').hidden = true
         $('status').textContent = '已清除本机保存的环境 ID 与 API Key'
       })
       // 回车即连接，省一次点击

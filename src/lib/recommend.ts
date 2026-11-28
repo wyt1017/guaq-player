@@ -13,7 +13,7 @@
 // 本文件只做纯计算：调用方负责把 playStats 的口径数据与榜单曲目喂进来。
 import { keyOf, normalizeTitle } from '../hooks/player/types'
 import type { Song } from '../hooks/player/types'
-import { splitArtists } from './playStats'
+import { isValidPlay, splitArtists } from './playStats'
 import type { PlayStatsEntry } from './playStats'
 
 // ── 可调参数（集中在此，便于一次性调参）────────────────────────────
@@ -37,15 +37,45 @@ export type CandidateSource = keyof typeof DAILY_QUOTA
 export const MAX_PER_ARTIST = 2
 /** 同歌手最小间隔（中间至少隔几首） */
 export const MIN_ARTIST_GAP = 2
+
 /**
- * 相似通道的种子曲数量：上游每个种子固定只给 5 首，取 5 个才够铺 10 个相似位。
+ * 单批里「熟悉通道」的硬上限。
+ *
+ * 熟悉通道的池子是 `searchSongs(我常听的歌手)`，天然同质：实测冷启动/半冷启动下
+ * 一张 20 首的日推里它能占 15 席（曲风通道因为榜单不覆盖华语流行恒为 0，空位全被它吃掉），
+ * 结果整批变成「同一批人的其他歌 + 伴奏翻唱」。它应该只是「有落点」的保险，
+ * 所以给一个硬上限，空位优先借榜单池（300 首，更新鲜）。
+ */
+const FAMILIAR_CAP = 4
+
+/**
+ * 目标来源没货时的借用顺序。
+ *
+ * **榜单（explore）优先于熟悉**：榜单池大且带外部信号，借它更像「推荐」；
+ * 借熟悉池则只是把同质内容摊薄。原实现按固定顺序 similar→genre→familiar→explore 借，
+ * 于是熟悉永远排在 explore 前面，先被抽干。
+ */
+const BORROW_ORDER: Record<CandidateSource, CandidateSource[]> = {
+  similar: ['explore', 'genre', 'familiar'],
+  genre: ['explore', 'similar', 'familiar'],
+  familiar: ['explore', 'similar', 'genre'],
+  explore: ['similar', 'genre', 'familiar'],
+}
+
+/**
+ * 相似通道的种子曲数量：上游每个种子固定只给 5 首。
+ *
+ * 从 5 提到 8 的原因：5 个种子去重后实测只剩 **15 首**候选（`相似15(原始15)`），
+ * 而相似位要 10 席 —— 排掉上一批之后每批只剩 1~2 首可用，空位全被熟悉通道吃掉，
+ * 「换一批」于是变成同一批人的歌换顺序。8 个种子能把池子拉到 ~24 首，
+ * 代价是每次生成多 3 个 simi 请求（并行，且只在日切/换一批时发生）。
  *
  * 注意「取」的方式不是确定性 top-N：见 `pickSeeds`——种子还要参与「换一批」轮换，
  * 否则每批的相似候选池恒定不变，洗牌只能换顺序。
  */
-export const SEED_SONGS = 5
+export const SEED_SONGS = 8
 /** 种子候选池：真正下发请求前，从加权 top 这么多首里按 salt 抽 SEED_SONGS 个 */
-export const SEED_POOL = 10
+export const SEED_POOL = 16
 /** 熟悉通道取 N 名歌手（每名 1 次搜索请求，且每人最多出 1 首） */
 export const ARTIST_SEEDS = 2
 /** 熟悉歌手候选池：从画像 top 这么多位里按 salt 抽 ARTIST_SEEDS 位 */
@@ -144,11 +174,13 @@ export interface TasteProfile {
   artists: WeightedArtist[]
   /** 历史曲目里「含中文字符」的占比（0~1），用于语种修正 */
   zhRatio: number
-  /** 参与画像的曲目数（total 全量） */
+  /** 参与画像的曲目数（total 全量中权重 > 0 的） */
   songCount: number
+  /** 其中达到有效播放门槛的曲目数——冷启动判定只看它 */
+  validCount: number
   /** 收藏曲目数（收藏是独立于统计的正向信号） */
   favoriteCount: number
-  /** 无任何历史与收藏时为 true → 调用方走冷启动 */
+  /** 无任何**有效**历史与收藏时为 true → 调用方走冷启动 */
   coldStart: boolean
 }
 
@@ -157,17 +189,42 @@ export interface TasteProfile {
  *
  * 三个信号各自的角色：
  *   完播（3.0）——最强的「我真的喜欢」，一首歌能听完说明耐受住了副歌；
- *   plays（0.6）——弱信号，防「点开就切」污染；
+ *   plays（0.6）——弱信号，**现在它只统计有效播放**（达标才 +1，见 playStats）；
  *   重播（0.3）——`plays` 超过完播次数说明用户主动回到开头，是单曲循环的特征。
  * 之所以让完播压过次数：循环一首 6 分钟的歌和连点 6 首短歌，前者才是偏爱。
+ *
+ * 有效播放系数（`VALID_WEIGHT` / `WEAK_WEIGHT`）是后加的，原因是个历史坑：
+ * 旧存档里的 `plays` 是「点开次数」，一首 3 秒切走的歌也算 1 次，6 次误点就能
+ * 超过认真听完一次（3.6）。所以这里不直接信 `plays` —— 先用 `isValidPlay`
+ * 拿 seconds 复核一遍，不达标的条目把 plays 项归零、整体只留 15% 权重：
+ * 保留「至少点过」这点弱信号（避免完全冷启动判空），但远不足以顶进画像 top。
+ * 新写入的数据本来就干净，这道复核只对旧存档和「时长缺失」的情况起作用。
  */
+const WEAK_WEIGHT = 0.15
+
+/**
+ * 未达标条目的**地板权重**。
+ *
+ * 为什么不能直接 `base * 0.15`：「只听了一小段」的条目 base 往往正好是 0
+ * （未完播、次数被清零），乘任何系数还是 0 —— 于是这位歌手会从画像里彻底消失，
+ * 与「从没点过」完全没有区别。真要命的是这类用户往往**只有**短收听，
+ * 画像空掉就会被判成冷启动，界面直接退回榜单推荐。
+ * 给一个大于 0、又远低于「勉强听完一首」（约 0.9）的地板值，让这些歌手
+ * 留在画像末尾当候补，同时排不进 `pickFamiliarArtists` 的 top6。
+ */
+const WEAK_FLOOR = 0.2
+
 export function entryWeight(e: Pick<PlayStatsEntry, 'plays' | 'seconds' | 'duration'>): number {
   const d = e.duration && e.duration > 0 ? e.duration : 0
-  const plays = Number.isFinite(e.plays) ? e.plays : 0
   const seconds = Number.isFinite(e.seconds) ? e.seconds : 0
+  const valid = isValidPlay(seconds, d)
+  // 非有效播放一律不认次数：这个数在旧存档里就是「点开次数」
+  const plays = valid && Number.isFinite(e.plays) ? e.plays : 0
   const completed = d > 0 ? Math.max(0, Math.floor(seconds / d + 0.2)) : 0
   const restarts = Math.max(0, plays - completed)
-  return 3 * completed + 0.6 * plays + 0.3 * restarts
+  const base = 3 * completed + 0.6 * plays + 0.3 * restarts
+  if (valid) return base
+  return Math.max(base * WEAK_WEIGHT, WEAK_FLOOR)
 }
 
 /**
@@ -195,12 +252,17 @@ export function buildTasteProfile(
 
   let zh = 0
   let counted = 0
+  let validCount = 0
   for (const e of stats.total) {
+    const valid = isValidPlay(e.seconds, e.duration)
+    if (valid) validCount++
     const w = entryWeight(e)
     if (w <= 0) continue
     const names = splitArtists(e.artist || '')
     const share = names.length > 0 ? w / names.length : 0
-    for (const n of names) addWeight(n, share, e.plays || 0, e.seconds || 0)
+    // 歌手的 plays 只累加有效播放：这个数会展示成「最常听 N 次」，
+    // 累加误点会让画像列表本身就在撒谎。seconds 是真时长，照实累加。
+    for (const n of names) addWeight(n, share, valid ? e.plays || 0 : 0, e.seconds || 0)
     if (/[\u4e00-\u9fa5]/.test(`${e.name}${e.artist}`)) zh++
     counted++
   }
@@ -218,8 +280,11 @@ export function buildTasteProfile(
     artists,
     zhRatio: counted > 0 ? zh / counted : 0,
     songCount: counted,
+    validCount,
     favoriteCount: favorites.length,
-    coldStart: artists.length === 0,
+    // 冷启动判据必须看「有效播放」而不是「有没有记录」：早前只要点开过一次
+    // （哪怕 1 秒）artists 就非空，于是拿一堆误点当口味去召回，推出来必然离谱。
+    coldStart: artists.length === 0 || (validCount === 0 && favorites.length === 0),
   }
 }
 
@@ -257,14 +322,18 @@ export function computeGenreAffinity(
   lists: GenreList[],
   zhRatio = 0,
 ): GenreAffinity[] {
-  if (history.length === 0 || lists.length === 0) {
+  // 分母只数**有效播放**。把「点开 3 秒切走」也算进历史总量，会系统性稀释
+  // 每一个曲风的命中率（跳过越多，所有曲风都越像「不像」），
+  // 最后 `topGenres` 可能一个都选不出来，曲风通道直接空转。
+  const valid = history.filter((e) => isValidPlay(e.seconds, e.duration))
+  if (valid.length === 0 || lists.length === 0) {
     return lists.map((l) => ({ id: l.id, label: l.label, hits: 0, aff: 0, biased: 0 }))
   }
-  const total = history.length
+  const total = valid.length
   const out: GenreAffinity[] = lists.map((l) => {
     const keys = new Set(l.songs.map((s) => titleArtistKey(s.name, s.artists)))
     let hits = 0
-    for (const e of history) {
+    for (const e of valid) {
       if (keys.has(titleArtistKey(e.name, e.artist))) hits++
     }
     return { id: l.id, label: l.label, hits, aff: hits / total, biased: 0 }
@@ -415,10 +484,20 @@ export function topNeighbourArtists(songs: Song[], heard: Set<string>, n = 2): s
     .map(([a]) => a)
 }
 
-/** 历史里出现过的歌手集合（用于「优先没听过的歌手」排序） */
+/**
+ * 「听过的歌手」集合——只收**有效播放**的曲目。
+ *
+ * 为什么不能收全部历史：这个集合有三处硬用途——① `preferUnheard` 把候选里的
+ * 熟人排后，② 熟悉通道从画像 top 抽人，③ 决定「探索位」是否真的新鲜。
+ * 点开 2 秒就切走的歌手被算进来，等于把陌生歌手提前标成熟人，
+ * 结果是「该推的新面孔被压后，而他其实没听过」。有效播放门槛在 playStats 里。
+ */
 export function heardArtists(entries: PlayStatsEntry[]): Set<string> {
   const out = new Set<string>()
-  for (const e of entries) for (const a of splitArtists(e.artist || '')) out.add(a)
+  for (const e of entries) {
+    if (!isValidPlay(e.seconds, e.duration)) continue
+    for (const a of splitArtists(e.artist || '')) out.add(a)
+  }
   return out
 }
 
@@ -593,6 +672,9 @@ export function rankCandidates(
   const counts = new Map<string, number>()
   const recentArtists: string[] = []
   const out: RankedSong[] = []
+  /** 已取用的熟悉通道曲目数；上限见 FAMILIAR_CAP，候选不够时在收尾阶段放宽 */
+  let familiarPicked = 0
+  let familiarCap = FAMILIAR_CAP
 
   /**
    * 从指定来源取第一个满足约束的曲目；strict=false 时放宽约束。
@@ -602,6 +684,9 @@ export function rankCandidates(
    * 连麻Swimming 以 feat 身份出现在 3 行里——用户视角仍是「三首同一个人」。
    */
   const take = (src: CandidateSource, strict: boolean): Candidate | null => {
+    // 熟悉通道是「有落点」的保险，不允许它把空位全填满：
+    // 它的池子是「我听过歌手的搜索结果」，填满一批的观感就是「怎么又是这几个人」。
+    if (src === 'familiar' && familiarPicked >= familiarCap) return null
     const pool = queue[src]
     for (let i = 0; i < pool.length; i++) {
       const c = pool[i]
@@ -612,21 +697,31 @@ export function rankCandidates(
         if (names.some((n) => (counts.get(n) ?? 0) >= maxPerArtist)) continue
       }
       pool.splice(i, 1)
+      if (src === 'familiar') familiarPicked += 1
       return c
+    }
+    return null
+  }
+
+  /** 目标来源没货时按偏好顺序借一个；借不到返回 null */
+  const borrow = (want: CandidateSource): Candidate | null => {
+    for (const alt of BORROW_ORDER[want]) {
+      const got = take(alt, false)
+      if (got) return got
     }
     return null
   }
 
   for (let slot = 0; slot < total; slot++) {
     const want = plan[slot]
-    const picked =
-      take(want, true) ??
-      take(want, false) ??
-      sources
-        .filter((x) => x !== want)
-        .map((x) => take(x, false))
-        .find((x) => x !== null) ??
-      null
+    // 三级降级：严格本来源 → 放宽本来源 → 借其它来源。
+    //
+    // 这里**必须逐个试、命中即止**。原实现写成
+    // `sources.filter(x => x !== want).map(x => take(x, false)).find(...)`，
+    // `map` 会把每个候选来源都 take 一次（take 内部会 splice 掉），
+    // 于是除第一个命中之外的 2 首被静默丢弃 —— 每填一个空位最多废掉 3 首候选，
+    // 池子被加速抽干，后面的批次自然越来越重复。
+    const picked = take(want, true) ?? take(want, false) ?? borrow(want)
     if (!picked) break // 候选真的不够，提前收尾（不硬凑重复曲）
 
     const names = splitArtists(picked.song.artists || '')
@@ -637,6 +732,24 @@ export function rankCandidates(
       if (recentArtists.length > minGap) recentArtists.shift()
     }
     out.push({ song: picked.song, from: picked.from, slot })
+  }
+
+  // 兜底补位：熟悉通道被上限卡住、而其它池子也确实不够时，宁可放宽上限把位子填满，
+  // 也不要在界面上给出一个 12 首的残缺批次。
+  if (out.length < total) {
+    familiarCap = total
+    while (out.length < total) {
+      const picked = take('familiar', false) ?? borrow('similar') ?? borrow('explore')
+      if (!picked) break
+      const names = splitArtists(picked.song.artists || '')
+      for (const n of names) counts.set(n, (counts.get(n) ?? 0) + 1)
+      const a = primaryArtist(picked.song.artists)
+      if (a) {
+        recentArtists.push(a)
+        if (recentArtists.length > minGap) recentArtists.shift()
+      }
+      out.push({ song: picked.song, from: picked.from, slot: out.length })
+    }
   }
 
   return out

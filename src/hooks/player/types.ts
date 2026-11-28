@@ -63,6 +63,43 @@ export function sameSong(
   return !!a && !!b && keyOf(a) === keyOf(b)
 }
 
+/**
+ * 「非演唱版」标题判定：伴奏 / 卡拉OK / 纯器乐等**没有原唱人声**的版本。
+ *
+ * 用途只有一个：搜索结果去重时决定同一首歌保留哪一条（见 SearchPage 的 dedupeSongs）。
+ * 上游对同一首歌常同时返回「晴天」与「晴天 (伴奏)」，二者归一化后完全同键、歌手也相同，
+ * 谁先到就留谁 —— 上游把伴奏排在前面时，用户点开听到的就是「只有伴奏、没有人声」。
+ *
+ * 与服务端 `server/music.ts` 的 `isNonVocalVersion` 同源同口径（那边用于取源回退的同名
+ * 重搜甄别）。跨进程无法共享模块（server 侧带 node:crypto / @meting/core，不能进渲染层
+ * bundle），所以两处各写一份，**改动必须同步**。
+ */
+const NON_VOCAL_MARKERS =
+  /伴奏|伴唱|卡拉ok|karaoke|off\s?vocal|instrumental|纯音乐|消音|无和声|铃声|彩铃|教学|口琴|八音盒|音乐盒/i
+const INSTRUMENTAL_BRACKET_MARKERS =
+  /钢琴|吉他|古筝|二胡|笛子|箫|竖琴|小提琴|大提琴|弦乐|器乐|演奏|纯享|轻音乐|八音盒|口琴|伴奏|配乐|bgm/i
+
+/**
+ * 全角字母/数字/标点 → 半角（U+FF01–FF5E 平移 -0xFEE0）。
+ *
+ * 上游标题里的全角很常见：「一个诺言 (卡拉ＯＫ版）」。不归一化的话
+ * `/卡拉ok/i` 匹配不到全角 ＯＫ，伴奏/卡拉OK 版会被当成正常歌曲推出来——
+ * 这是实测（2026-11-28 日推第 1 首就是「一个诺言 (卡拉OK版）」）暴露的漏洞。
+ */
+function toHalfWidth(s: string): string {
+  return s.replace(/[\uFF01-\uFF5E]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+}
+
+export function isNonVocalTitle(name: string): boolean {
+  if (!name) return false
+  // 先做全角归一化再判定：正则里的标记词都是半角写法
+  const n = toHalfWidth(name)
+  if (NON_VOCAL_MARKERS.test(n)) return true
+  // 器乐/改编标记只查括号内容：「吉他手」是真实曲名，不能因为含「吉他」就被当成器乐版
+  const brackets = n.match(/[（([【][^）)\]】]*[）)\]】]/g)
+  return brackets?.some((b) => INSTRUMENTAL_BRACKET_MARKERS.test(b)) ?? false
+}
+
 export interface LyricLine {
   time: number
   text: string
@@ -88,11 +125,25 @@ export interface Toplist {
   desc?: string
 }
 
-/** 取源失败分类，供界面区分「只有试听片段」/「网络异常」/「接口异常」/「无音源」/「本地缓存写入失败」 */
-export type UrlFailureReason = 'preview-only' | 'network' | 'upstream' | 'missing' | 'disk'
+/**
+ * 取源失败分类，供界面区分「只有试听片段」/「网络异常」/「接口异常」/「无音源」/
+ * 「本地缓存写入失败」/「取源超时」。
+ *
+ * `timeout` 独立于 `network`：它表示「上游没报错，只是迟迟没结果，被我们按预算掐掉了」。
+ * 文案必须不一样——network 该引导查连接，timeout 该引导重试或换网络。
+ */
+export type UrlFailureReason =
+  | 'preview-only'
+  | 'network'
+  | 'upstream'
+  | 'missing'
+  | 'disk'
+  | 'timeout'
 
 export interface UrlResult {
   /** 可直接喂给 <audio> 的地址；失败时为 null */
   url: string | null
   reason?: UrlFailureReason
+  /** true = 高品质档下先用标准音质起播（目标音质在后台落盘，就绪后自动切源） */
+  degraded?: boolean
 }

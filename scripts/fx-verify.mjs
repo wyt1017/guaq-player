@@ -24,6 +24,11 @@
 //   4. 混响 50%       → 输入停止后仍有尾音（干声应为静音）
 //   5. 链尾 limiter   → +24dB 极端叠加下峰值不越 0dBFS（不削波）
 //   6. 空间音频接通   → panner 通路出声、回落直通也有声、不崩溃
+//   7. 环绕 = 声像摆动 → L/R 能量比必须大幅起伏（不是静态宽度）
+//   8. 轨迹契约（纯数学，不起浏览器）：
+//        旋转有俯仰、环绕无俯仰且有展宽、环绕端点停顿占比显著高于纯正弦。
+//        这一项是「两种空间模式听感没区别」那次反馈的回归门禁——两条轨迹只要
+//        重新退化成同一条曲线，这里立刻红。
 import * as esbuild from 'esbuild'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -135,8 +140,13 @@ const TEST_SOURCE = String.raw`
    * 立体声渲染：HRTF 输出是双声道，用**单声道 downmix** 测响度会被耳间相位差部分抵消
    * （源越偏轴抵消越多），量出来的是「下混后的单声道」，不是听者听到的响度。
    * 空间类的电平判定必须按「两声道总能量」来测。
+   *
+   * 测窗口可调：旋转的平均响度必须覆盖**整整一圈**才有意义。固定取 0.3~1.4s 时，
+   * 源只走了 1/18 圈，量到的是「它此刻恰好在哪个方位」的瞬时插损——加俯仰后
+   * 正前上方恰好是最闷的位置，同一份代码换个起点就能差 2dB。所以旋转用例
+   * 用高速率跑满整圈再取平均。
    */
-  async function renderStereo({ freq, amp = 0.05, playSec = 1.5, totalSec = 2, setup }) {
+  async function renderStereo({ freq, amp = 0.05, playSec = 1.5, totalSec = 2, from, to, setup }) {
     const ctx = new OfflineAudioContext(2, Math.ceil(SR * totalSec), SR)
     const fx = new FxChain()
     fx.build(ctx)
@@ -156,8 +166,8 @@ const TEST_SOURCE = String.raw`
     const buf = await ctx.startRendering()
     const ms = (ch) => {
       const d = buf.getChannelData(ch)
-      const a = Math.floor(SR * 0.3)
-      const b = Math.min(d.length, Math.floor(SR * 1.4))
+      const a = Math.floor(SR * (from ?? 0.3))
+      const b = Math.min(d.length, Math.floor(SR * (to ?? 1.4)))
       if (b <= a) return 0
       let s = 0
       for (let i = a; i < b; i++) s += d[i] * d[i]
@@ -166,6 +176,55 @@ const TEST_SOURCE = String.raw`
     const l = ms(0)
     const r = ms(1)
     return { rmsTotal: Math.sqrt((l + r) / 2), rmsL: Math.sqrt(l), rmsR: Math.sqrt(r) }
+  }
+
+  /**
+   * 播放中切换空间模式：环绕与旋转各用一套自动化（声像 / 三轴坐标），
+   * 来回切时如果旧曲线没被 cancelAndHoldAtTime 按住，新曲线会因「事件重叠」被拒——
+   * **不会报错到 UI，只是切过去以后不动了**。所以这里在音频时钟的中途切两次，
+   * 断言两个方向切完都还有声、且声像比值真的变了。
+   */
+  async function renderSwitch() {
+    const sec = 3.4
+    const ctx = new OfflineAudioContext(2, Math.ceil(SR * sec), SR)
+    const fx = new FxChain()
+    fx.build(ctx)
+    if (!fx.healthy) return { error: 'build 未成功（降级态）' }
+    fx.setBypass(false)
+    const osc = ctx.createOscillator()
+    osc.type = 'sine'
+    osc.frequency.value = 1000
+    const g = ctx.createGain()
+    g.gain.value = 0.15
+    osc.connect(g)
+    g.connect(fx.input)
+    fx.output.connect(ctx.destination)
+    osc.start(0)
+    osc.stop(sec - 0.1)
+    ctx.suspend(0.4).then(() => {
+      fx.setSpatial('surround', 0.7, false)
+      ctx.resume()
+    })
+    ctx.suspend(1.8).then(() => {
+      fx.setSpatial('rotate', 0.7, false)
+      ctx.resume()
+    })
+    const buf = await ctx.startRendering()
+    const L = buf.getChannelData(0)
+    const R = buf.getChannelData(1)
+    const stat = (from, to) => {
+      const a = Math.floor(SR * from)
+      const b = Math.min(L.length, Math.floor(SR * to))
+      let l = 0
+      let r = 0
+      for (let i = a; i < b; i++) {
+        l += L[i] * L[i]
+        r += R[i] * R[i]
+      }
+      const n = Math.max(1, b - a)
+      return { total: Math.sqrt((l + r) / 2 / n), ratio: r > 0 ? l / r : NaN }
+    }
+    return { before: stat(0.1, 0.35), surround: stat(0.6, 1.7), rotate: stat(2.0, 3.2) }
   }
 
   // db(实测, 基准)：正值 = 比直通更响
@@ -212,10 +271,116 @@ const TEST_SOURCE = String.raw`
     const thd = Math.sqrt(harms.reduce((a, v) => a + v * v, 0)) / (fund || 1e-9)
     return { fund, thd }
   }
+  /**
+   * 切歌淡入淡出：测 outGate 的总增益斜坡是不是**真的随时间变了**。
+   *
+   * 用 ctx.suspend(0.05) 在音频时钟 50ms 处下手，而不是在 currentTime=0 就调度：
+   * setBypass(false) 是 8ms 时间常数的交叉淡化，0~40ms 内湿声还没升满，那个窗口里
+   * 量到的包络是「湿声爬升 × 淡出」的乘积，读不出淡出本身。
+   *
+   * 历史回归：fadeOut 后面紧跟 disposeAudio（同步 pause），斜坡没有声源可作用，
+   * 代码看着有、听感仍是硬切 —— 所以要断包络，不能只断「方法被调用过」。
+   */
+  async function renderFade(kind) {
+    const ctx = new OfflineAudioContext(1, Math.ceil(SR * 0.7), SR)
+    const fx = new FxChain()
+    fx.build(ctx)
+    if (!fx.healthy) return { error: 'build 未成功（降级态）' }
+    fx.setBypass(false)
+    const osc = ctx.createOscillator()
+    osc.type = 'sine'
+    osc.frequency.value = 1000
+    const g = ctx.createGain()
+    g.gain.value = 0.2
+    osc.connect(g)
+    g.connect(fx.input)
+    fx.output.connect(ctx.destination)
+    osc.start(0)
+    osc.stop(0.6)
+
+    // 50ms 处切换：淡出 / 淡入（200ms）
+    ctx.suspend(0.05).then(() => {
+      if (kind === 'out') {
+        fx.fadeOut(0.2)
+      } else {
+        // 先把出口压到 0，再走 fadeIn：测「从 0 平滑升到 1」这条路径
+        fx.output.gain.value = 0
+        fx.fadeIn(0.2)
+      }
+      ctx.resume()
+    })
+
+    const buf = await ctx.startRendering()
+    const d = buf.getChannelData(0)
+    const rms = (from, to) => {
+      const a = Math.floor(SR * from)
+      const b = Math.min(d.length, Math.floor(SR * to))
+      if (b <= a) return 0
+      let s = 0
+      for (let i = a; i < b; i++) s += d[i] * d[i]
+      return Math.sqrt(s / (b - a))
+    }
+    // 淡出/淡入都在 50~250ms 之间；按 1/4、1/2、结束后 取窗口
+    return { early: rms(0.06, 0.1), mid: rms(0.14, 0.16), late: rms(0.28, 0.35) }
+  }
+
+  /**
+   * 空间模式下的左右声道能量起伏：判断「声像/声源是否真的在动」。
+   *
+   * 用单声道正弦（左右完全一样）渲染 4.6 秒，按 100ms 窗口算 L/R 能量比：
+   * 声像不动 → 比值恒定；声像摆动 → 比值大幅起伏。总能量另算一份，
+   * 用来验证环绕的展宽补偿（不应让整体明显变响）。
+   */
+  async function renderSway(mode, rate) {
+    const sec = 4.6
+    const ctx = new OfflineAudioContext(2, Math.ceil(SR * sec), SR)
+    const fx = new FxChain()
+    fx.build(ctx)
+    if (!fx.healthy) return { error: 'build 未成功（降级态）' }
+    fx.setBypass(false)
+    fx.setSpatial(mode, rate, false)
+    const osc = ctx.createOscillator()
+    osc.type = 'sine'
+    osc.frequency.value = 700
+    const g = ctx.createGain()
+    g.gain.value = 0.15
+    osc.connect(g)
+    g.connect(fx.input)
+    fx.output.connect(ctx.destination)
+    osc.start(0)
+    osc.stop(sec - 0.1)
+    const buf = await ctx.startRendering()
+    const L = buf.getChannelData(0)
+    const R = buf.getChannelData(1)
+    const win = Math.round(SR * 0.1)
+    const from = Math.round(SR * 0.35)
+    const ratios = []
+    let sL = 0
+    let sR = 0
+    let count = 0
+    for (let a = from; a + win <= L.length; a += win) {
+      let l = 0
+      let r = 0
+      for (let i = a; i < a + win; i++) {
+        l += L[i] * L[i]
+        r += R[i] * R[i]
+      }
+      sL += l
+      sR += r
+      count += win
+      if (l > 1e-11 && r > 1e-11) ratios.push(l / r)
+    }
+    ratios.sort((x, y) => x - y)
+    return {
+      ratioMin: ratios[0] ?? NaN,
+      ratioMax: ratios[ratios.length - 1] ?? NaN,
+      total: Math.sqrt((sL + sR) / 2 / Math.max(1, count)),
+    }
+  }
+
   const flat = new Array(FX.EQ_BAND_COUNT).fill(0)
   const withBand = (i, v) => { const e = flat.slice(); e[i] = v; return e }
   const cases = {}
-
   cases.base62 = await render({ freq: 62 })
   cases.base1k = await render({ freq: 1000 })
   cases.baseTail = await render({ freq: 1000, playSec: 0.8 })
@@ -252,11 +417,27 @@ const TEST_SOURCE = String.raw`
     setup: (fx) => { fx.setSpatial('rotate', 0.35, false); fx.setSpatial('off', 0.35, false) },
   })
   // 响度判定用立体声总能量（单声道下混会被耳间相位差抵消，见 renderStereo 注释）
-  cases.flatStereo = await renderStereo({ freq: 1000 })
+  // 窗口必须覆盖**整整一圈**：rate=2 时一圈 3.14s，取 0.2~3.3s。
+  const orbitSec = 4.3
+  const orbitWin = { playSec: 4.2, totalSec: orbitSec, from: 0.2, to: 3.3 }
+  cases.flatStereo = await renderStereo({ freq: 1000, ...orbitWin })
   cases.spatialStereo = await renderStereo({
     freq: 1000,
-    setup: (fx) => fx.setSpatial('rotate', 0.35, false),
+    ...orbitWin,
+    setup: (fx) => fx.setSpatial('rotate', 2, false),
   })
+
+  // 切歌淡入淡出：增益斜坡必须真的发生在时间轴上
+  cases.fadeOut = await renderFade('out')
+  cases.fadeIn = await renderFade('in')
+
+  // 空间三模式的「运动签名」：直通 / 旋转 / 环绕各渲染一次，比较 L/R 起伏与总能量
+  cases.swayOff = await renderSway('off', 0.7)
+  cases.swayRotate = await renderSway('rotate', 0.7)
+  cases.swaySurround = await renderSway('surround', 0.7)
+
+  // 播放中来回切模式：曲线调度冲突是静默失败，必须真的切一次
+  cases.switch = await renderSwitch()
 
   // ── 纯度：旁路（关闭音效）vs 链路内全零参数，检验是否真的「不影响音质」 ──
   const pure = await renderTone({ bypass: true })
@@ -276,6 +457,12 @@ const TEST_SOURCE = String.raw`
     dbSpatial: db(cases.spatial.body, cases.base1k.body),
     dbSpatialStereo: db(cases.spatialStereo.rmsTotal, cases.flatStereo.rmsTotal),
     spatialStereoLR: [cases.spatialStereo.rmsL, cases.spatialStereo.rmsR],
+    fadeOut: cases.fadeOut,
+    fadeIn: cases.fadeIn,
+    swayOff: cases.swayOff,
+    swayRotate: cases.swayRotate,
+    swaySurround: cases.swaySurround,
+    switchResult: cases.switch,
     bypassThd: pure.thd,
     bypassFund: pure.fund,
     wetFlatThd: wetFlat.thd,
@@ -479,6 +666,106 @@ async function checkSettingsContract() {
   return checks
 }
 
+/**
+ * 轨迹契约（纯数学，不需要浏览器）：两种空间模式必须在**维度**上不同，
+ * 而不只是参数不同。
+ *
+ * 为什么单独立这一项：好不好听没法在脚本里断言，但「两条轨迹是不是同一条曲线」
+ * 可以。上一版的旋转与环绕横向位移相关系数是 **0.999**（同周期、同一条正弦），
+ * 用户听感就是「没区别」，而所有音频指标全绿（都有声、响度也没变、也不失真）。
+ * 这类退化只能靠轨迹断言拦下来。
+ */
+async function checkSpatialContract() {
+  const checks = []
+  const expect = (label, cond, text) => checks.push({ label, ok: !!cond, text })
+  const out = join(projectRoot, 'logs', `.fx-spatial-${process.pid}.mjs`)
+  try {
+    await esbuild.build({
+      stdin: {
+        contents: `export * from './src/lib/audio/spatial'`,
+        resolveDir: projectRoot,
+        sourcefile: 'fx-spatial-entry.ts',
+        loader: 'ts',
+      },
+      bundle: true,
+      format: 'esm',
+      platform: 'node',
+      outfile: out,
+      logLevel: 'silent',
+    })
+    const m = await import(`${pathToFileURL(out).href}?t=${Date.now()}`)
+
+    const N = 4000
+    let xMax = 0
+    let yMin = 1
+    let yMax = -1
+    let zMin = 1
+    let zMax = -1
+    const pans = []
+    let surroundYConstant = true
+    for (let i = 0; i < N; i++) {
+      const ph = (2 * Math.PI * i) / N
+      const p = m.orbitPoint('rotate', ph)
+      xMax = Math.max(xMax, Math.abs(p.x))
+      yMax = Math.max(yMax, p.y)
+      yMin = Math.min(yMin, p.y)
+      zMin = Math.min(zMin, p.z)
+      zMax = Math.max(zMax, p.z)
+      if (m.orbitPoint('surround', ph).y !== 0) surroundYConstant = false
+      pans.push(m.surroundPan(ph))
+    }
+    const peakPan = Math.max(...pans.map(Math.abs))
+    // 「端点停顿」：声像停在最外侧 ±10% 区间里的时间占比。
+    // 纯正弦本身就有 28.7%，dwell 指数 0.55 会把它抬到 38% 左右。
+    const dwellFrac = pans.filter((v) => Math.abs(v) >= 0.9 * peakPan).length / N
+
+    // 1) 旋转必须有俯仰：峰谷差 = 2·sin(倾角)，30° → 1.0
+    expect(
+      '旋转有俯仰（前后可辨）',
+      yMax - yMin >= 0.9,
+      `y ∈ [${yMin.toFixed(3)}, ${yMax.toFixed(3)}]，峰谷差 ${(yMax - yMin).toFixed(3)}（期望 ≥ 0.9）`,
+    )
+    // 2) 旋转仍要真的绕整圈（倾斜不能把前后行程压没）
+    expect(
+      '旋转绕整圈（跨前后半球）',
+      zMin < -0.8 && zMax > 0.8 && xMax > 0.99,
+      `x≤${xMax.toFixed(3)} z∈[${zMin.toFixed(3)}, ${zMax.toFixed(3)}]`,
+    )
+    // 3) 环绕不走 HRTF：坐标恒为静态前方，运动只由声像承担
+    expect(
+      '环绕不做定位移动（y 恒 0）',
+      surroundYConstant,
+      surroundYConstant ? 'y ≡ 0' : 'y 有起伏',
+    )
+    // 4) 环绕声像摆到设定的峰值
+    expect(
+      '环绕声像摆幅',
+      Math.abs(peakPan - m.SURROUND_PAN) < 1e-6,
+      `峰值 ${peakPan.toFixed(3)}（期望 ${m.SURROUND_PAN}）`,
+    )
+    // 5) 端点停顿：这是环绕与「匀速绕圈」在节奏上的分界
+    expect(
+      '环绕到两端会停顿',
+      dwellFrac >= 0.33,
+      `外侧 10% 停留 ${(dwellFrac * 100).toFixed(1)}%（纯正弦 28.7%，期望 ≥ 33%）`,
+    )
+    // 6) 展宽与响度补偿成对出现，缺一个就会「一开环绕就变响/变薄」
+    const trim = m.widenTrim(m.SURROUND_WIDTH)
+    expect(
+      '环绕展宽带响度补偿',
+      m.SURROUND_WIDTH > 1.2 && trim < 0.9,
+      `宽度 ${m.SURROUND_WIDTH}× · 补偿 ${trim.toFixed(3)}（${(20 * Math.log10(trim)).toFixed(2)} dB）`,
+    )
+  } finally {
+    try {
+      rmSync(out, { force: true })
+    } catch {
+      /* 清理失败无所谓 */
+    }
+  }
+  return checks
+}
+
 async function main() {
   const browser = findBrowser()
   if (!browser) {
@@ -567,6 +854,40 @@ async function main() {
       .join('/')}`,
   })
 
+  // 环绕必须真的「在动」：L/R 能量比要大幅起伏。只断「有声」是拦不住
+  // 「声像根本没排上曲线」的——那也依然有声音，只是静态宽声场。
+  const sway = result.swaySurround ?? {}
+  const swayBase = result.swayOff ?? {}
+  checks.push({
+    label: '环绕：声像真的在摆',
+    ok: Number.isFinite(sway.ratioMax) && sway.ratioMax / sway.ratioMin > 4,
+    text: `L/R 能量比 ${(sway.ratioMin ?? NaN).toFixed(2)}× ~ ${(sway.ratioMax ?? NaN).toFixed(2)}×（期望跨度 > 4×）`,
+  })
+
+  // 展宽必须带补偿：否则 1.5× 侧声道会让整体凭空变响 2dB 以上，
+  // 用户会读成「一开环绕声音就变大」——和当年 rolloffFactor 那个坑同型。
+  const swayDb =
+    sway.total > 0 && swayBase.total > 0 ? 20 * Math.log10(sway.total / swayBase.total) : NaN
+  checks.push({
+    label: '环绕不改变整体响度',
+    ok: Number.isFinite(swayDb) && Math.abs(swayDb) <= 3,
+    text: `${swayDb.toFixed(2)} dB（期望 ±3 内）`,
+  })
+
+  // 播放中来回切模式：两次切换后都要有声，且环绕段确实把声像推到过一侧
+  const sw = result.switchResult ?? {}
+  const swOk =
+    sw.before?.total > 0.005 &&
+    sw.surround?.total > 0.005 &&
+    sw.rotate?.total > 0.005 &&
+    Number.isFinite(sw.surround?.ratio) &&
+    Math.abs(Math.log10(sw.surround.ratio)) > 0.15
+  checks.push({
+    label: '播放中切换空间模式',
+    ok: swOk,
+    text: `直通 ${(sw.before?.total ?? NaN).toFixed(4)} → 环绕 ${(sw.surround?.total ?? NaN).toFixed(4)}（L/R ${(sw.surround?.ratio ?? NaN).toFixed(2)}）→ 旋转 ${(sw.rotate?.total ?? NaN).toFixed(4)}`,
+  })
+
   // 「关闭音效」必须是**真旁路**（信号不经过任何节点），否则谈不上零回归。
   // 这段是「播放有杂音」那类反馈的第一道证据：旁路 THD 不为 0 就说明信号串了。
   checks.push({
@@ -584,16 +905,40 @@ async function main() {
     text: `THD ${result.wetFlatThd.toExponential(2)} / 增益 ${result.dbWetFlat.toFixed(2)} dB`,
   })
 
+  // 切歌淡入淡出：看包络形状，不看方法是否被调用。
+  // 判据是「单调过渡 + 两端到底」，不卡线性比例 —— 链里还有压缩器/limiter，
+  // 增益斜坡经过它们后包络不会严格等于直线（实测中段约 0.8 倍而非 0.5 倍）。
+  //   fadeOut 若失效（例如紧跟同步 pause）：中段和末段都会是 0；
+  //   fadeOut 若根本没执行：前中末全是满幅。
+  const fo = result.fadeOut ?? {}
+  checks.push({
+    label: '淡出：200ms 内降到静音',
+    ok: fo.early > 0.03 && fo.mid < fo.early * 0.95 && fo.mid > 0.004 && fo.late < 0.002,
+    text: `前段 ${(fo.early ?? NaN).toFixed(4)} / 中段 ${(fo.mid ?? NaN).toFixed(4)} / 末段 ${(fo.late ?? NaN).toFixed(5)}`,
+  })
+  const fi = result.fadeIn ?? {}
+  checks.push({
+    label: '淡入：200ms 内升到满音量',
+    ok: fi.early < 0.06 && fi.mid > fi.early * 1.5 && fi.late > 0.12,
+    text: `前段 ${(fi.early ?? NaN).toFixed(4)} / 中段 ${(fi.mid ?? NaN).toFixed(4)} / 末段 ${(fi.late ?? NaN).toFixed(4)}`,
+  })
+
   if (result.errors.length) {
     checks.push({ label: '构建失败用例', ok: false, text: result.errors.join(', ') })
   }
 
-  // 3) 设置层契约（预设 × 空间的组合语义）
+  // 3) 设置层契约（预设 × 空间的组合语义）与轨迹契约（模式之间是否真的不同）
   let settingsChecks = []
   try {
     settingsChecks = await checkSettingsContract()
   } catch (err) {
     settingsChecks = [{ label: '设置层契约', ok: false, text: String(err && err.message) }]
+  }
+  let spatialChecks = []
+  try {
+    spatialChecks = await checkSpatialContract()
+  } catch (err) {
+    spatialChecks = [{ label: '轨迹契约', ok: false, text: String(err && err.message) }]
   }
 
   const bar = '─'.repeat(64)
@@ -605,7 +950,11 @@ async function main() {
   for (const c of settingsChecks) {
     lines.push(`${c.ok ? '  ✓' : '  ✗'} ${c.label.padEnd(28, ' ')} ${c.text}`)
   }
-  const failed = [...checks, ...settingsChecks].filter((c) => !c.ok)
+  lines.push('', '轨迹契约（空间模式必须在维度上不同）', bar)
+  for (const c of spatialChecks) {
+    lines.push(`${c.ok ? '  ✓' : '  ✗'} ${c.label.padEnd(28, ' ')} ${c.text}`)
+  }
+  const failed = [...checks, ...settingsChecks, ...spatialChecks].filter((c) => !c.ok)
   lines.push(bar, failed.length === 0 ? '全部通过' : `失败 ${failed.length} 项`)
   console.log(lines.join('\n') + '\n')
 

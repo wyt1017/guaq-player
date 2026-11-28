@@ -1,14 +1,44 @@
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
-import { Loader2, Search, X } from 'lucide-react'
-import { keyOf, normalizeTitle, SOURCE_LIST, usePlayer } from '../hooks/usePlayer'
+import { Loader2, Play, Search, X } from 'lucide-react'
+import { isNonVocalTitle, keyOf, normalizeTitle, SOURCE_LIST, usePlayer } from '../hooks/usePlayer'
 import type { Song } from '../hooks/usePlayer'
 import SongRow from './SongRow'
+import ListSkeleton from './ListSkeleton'
 
 type Status = 'idle' | 'loading' | 'done' | 'error'
 type SourceFilter = 'all' | Song['source']
 
 const HISTORY_KEY = 'guaq:search-history'
 const HISTORY_MAX = 12
+
+/**
+ * 搜索页的「离开再回来」状态缓存（仅本次进程内有效）。
+ *
+ * 为什么需要：App 按 view 条件渲染页面，切到日推/队列再切回来时 SearchPage 会被
+ * 卸载重建，关键词、结果、平台筛选全部归零——用户只是去队列删了首歌，回来就得
+ * 重新输入关键词再搜一次（体验审查遗留项「切 tab 丢页面状态」）。
+ *
+ * 不做成 localStorage：搜索结果是几百条带封面的对象，落盘既占空间又可能长期过期，
+ * 进程重启后回到空态更符合预期（只有「本次使用中别丢」这一条诉求）。
+ */
+interface SearchCache {
+  keyword: string
+  rawResults: Song[]
+  filter: SourceFilter
+  status: Status
+  scrollTop: number
+}
+let searchCache: SearchCache | null = null
+
+function readSearchCache(): SearchCache | null {
+  if (!searchCache) return null
+  // 离开时仍在搜索（没有在途请求可以恢复）：不能恢复成 loading，
+  // 否则回来会看到一个永远转圈的页面。保留关键词，让用户按回车即可继续。
+  if (searchCache.status === 'loading') {
+    return { ...searchCache, status: 'idle', rawResults: [], scrollTop: 0 }
+  }
+  return searchCache
+}
 
 /** 平台中文名（筛选用），与 SongRow 的徽章文案保持一致口径 */
 function filterLabel(f: SourceFilter): string {
@@ -59,11 +89,20 @@ function dedupeSongs(songs: Song[]): Song[] {
     } else {
       const list = existing.sources ?? [{ id: existing.id, source: existing.source ?? 'netease' }]
       // 每个平台只记一条：已有该平台就不再追加
-      if (!list.some((x) => x.source === src)) {
-        existing.sources = [...list, { id: s.id, source: src }]
+      const merged = list.some((x) => x.source === src)
+        ? list
+        : [...list, { id: s.id, source: src }]
+      // 主体取舍：同一首歌的「伴奏/纯器乐版」不得顶掉「演唱版」。
+      // 上游常常同时返回「晴天」与「晴天 (伴奏)」（同歌手，归一化后同键），旧逻辑一律
+      // 保留先到的那条 —— 上游把伴奏排在前面时，用户点开听到的就是纯伴奏、没有歌词。
+      // 只在「老的没人声、新的有人声」时换血，其余情况保持先到先得（不改变原有顺序语义）。
+      if (isNonVocalTitle(existing.name) && !isNonVocalTitle(s.name)) {
+        byTitle.set(titleKey, { ...s, cover: existing.cover || s.cover, sources: merged })
+      } else {
+        existing.sources = merged
+        // 优先保留带封面的版本，列表更整齐
+        if (!existing.cover && s.cover) existing.cover = s.cover
       }
-      // 优先保留带封面的版本，列表更整齐
-      if (!existing.cover && s.cover) existing.cover = s.cover
     }
   }
   return Array.from(byTitle.values())
@@ -80,7 +119,7 @@ function dedupeSongs(songs: Song[]): Song[] {
  */
 const ROW_STEP = 58
 const OVERSCAN = 6
-function useWindowed(items: Song[], scrollRef: RefObject<HTMLElement>) {
+function useWindowed(items: Song[], scrollRef: RefObject<HTMLElement>, initialScrollTop = 0) {
   const [scrollTop, setScrollTop] = useState(0)
   const [viewport, setViewport] = useState(0)
 
@@ -103,12 +142,17 @@ function useWindowed(items: Song[], scrollRef: RefObject<HTMLElement>) {
   // 导致只渲染出末尾一小截、且没有占位——表现为「角标写 50 条，却只看到 20 条」。
   // 用首元素主键做身份标识：同一批结果重排不会触发，真正换列表才归零。
   const listKey = items.length > 0 ? `${items.length}:${keyOf(items[0])}` : '0'
+  // 记住「挂载时那批列表」的主键：只有这一批才恢复缓存里的滚动位置。
+  // 不能用「消费一次」的 ref —— StrictMode 下 effect 会挂载后立刻再跑一遍，
+  // 第一次消费完就把值清成 0，第二次会把刚恢复的位置又拽回顶部（实测 dev 恒为 0）。
+  const initialListKey = useRef(listKey)
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
-    el.scrollTop = 0
-    setScrollTop(0)
-  }, [listKey, scrollRef])
+    const top = listKey === initialListKey.current ? initialScrollTop : 0
+    el.scrollTop = top
+    setScrollTop(top)
+  }, [listKey, scrollRef, initialScrollTop])
 
   if (items.length * ROW_STEP <= viewport || viewport === 0) {
     return { start: 0, end: items.length, padTop: 0, padBottom: 0, windowed: false }
@@ -130,16 +174,21 @@ function useWindowed(items: Song[], scrollRef: RefObject<HTMLElement>) {
 
 /** 搜索页：输入 → 回车/按钮触发 → 三平台并行搜索并去重合并，每项提供「收藏 / 歌单 / 入队 / 播放」 */
 export default function SearchPage() {
-  const { searchSongs, addToQueue, loadAndPlay, favorites, toggleFavorite } = usePlayer()
-  const [keyword, setKeyword] = useState('')
-  const [rawResults, setRawResults] = useState<Song[]>([])
-  const [status, setStatus] = useState<Status>('idle')
+  const { searchSongs, addToQueue, loadAndPlay, playList, favorites, toggleFavorite } = usePlayer()
+  // 初始值来自上次离开时的缓存：切 tab 回来不用重新输入关键词、不用重搜。
+  const [keyword, setKeyword] = useState(() => readSearchCache()?.keyword ?? '')
+  const [rawResults, setRawResults] = useState<Song[]>(() => readSearchCache()?.rawResults ?? [])
+  const [status, setStatus] = useState<Status>(() => readSearchCache()?.status ?? 'idle')
   // 平台筛选：默认「全部」展示去重合并结果；切到单平台时回退该平台原始结果
-  const [filter, setFilter] = useState<SourceFilter>('all')
+  const [filter, setFilter] = useState<SourceFilter>(() => readSearchCache()?.filter ?? 'all')
   // 搜索历史：最新在前、去重、上限 HISTORY_MAX，持久化 localStorage
   const [history, setHistory] = useState<string[]>(loadHistory)
   // 只认最后一次请求的结果，避免慢返回的旧结果覆盖新结果
   const seq = useRef(0)
+  // 滚动位置与输入框：前者用于跨 tab 恢复列表位置，后者用于空态「换个关键词」聚焦
+  const initialScrollTop = useMemo(() => readSearchCache()?.scrollTop ?? 0, [])
+  const scrollPos = useRef(initialScrollTop)
+  const inputRef = useRef<HTMLInputElement>(null)
 
   // 去重合并后的结果（filter=all 用）；按平台过滤时从该集合里挑
   const merged = useMemo(() => dedupeSongs(rawResults), [rawResults])
@@ -233,13 +282,32 @@ export default function SearchPage() {
 
   // 搜索结果虚拟滚动：results 可能上百行，只挂载可视区，滚动更顺、首屏更快
   const resultsRef = useRef<HTMLDivElement>(null)
-  const { start, end, padTop, padBottom } = useWindowed(results, resultsRef)
+  const { start, end, padTop, padBottom } = useWindowed(results, resultsRef, initialScrollTop)
+
+  // 每次状态变化都把当前快照写入模块缓存（进程内），供切回本页时恢复。
+  useEffect(() => {
+    searchCache = {
+      keyword,
+      rawResults,
+      filter,
+      status,
+      scrollTop: scrollPos.current,
+    }
+  }, [keyword, rawResults, filter, status])
+
+  // 卸载时补记最后一次滚动位置：滚动本身不触发重渲染，不能只靠上面的 effect。
+  useEffect(() => {
+    return () => {
+      if (searchCache) searchCache.scrollTop = scrollPos.current
+    }
+  }, [])
 
   return (
     <section className="search-page">
       <div className="search-box glass">
         <Search size={17} strokeWidth={2} aria-hidden="true" />
         <input
+          ref={inputRef}
           className="search-input"
           value={keyword}
           onChange={(e) => {
@@ -332,6 +400,21 @@ export default function SearchPage() {
               </button>
             ))}
           </div>
+          {/* 播放全部：队列 = 当前展示的这批结果（切了平台筛选就只播该平台那些），
+              口径与列表、角标保持一致——用 merged 播会让人以为「筛选没生效」。
+              零结果时不渲染（此时给个灰按钮只是噪音）。 */}
+          {results.length > 0 && (
+            <button
+              type="button"
+              className="icon-btn solid play-all"
+              title={`播放当前列表全部 ${results.length} 首`}
+              aria-label={`播放当前列表全部 ${results.length} 首`}
+              onClick={() => playList(results)}
+            >
+              <Play size={15} strokeWidth={2} fill="currentColor" />
+              <span>播放全部</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -348,35 +431,93 @@ export default function SearchPage() {
         </p>
       )}
 
-      <div className="search-results" ref={resultsRef}>
-        {status === 'error' && <p className="search-empty">搜索失败，检查网络后重试</p>}
+      <div
+        className="search-results"
+        ref={resultsRef}
+        onScroll={(e) => {
+          scrollPos.current = e.currentTarget.scrollTop
+          // 同步写进缓存，而不是只在卸载时补记：切 tab 时新页面在挂载阶段就会
+          // readSearchCache()，而旧组件的卸载回调要等到同一次 commit 的稍后阶段，
+          // 只靠卸载写会让新页面读到上一次状态变化时的旧滚动值（实测恒为 0）。
+          if (searchCache) searchCache.scrollTop = scrollPos.current
+        }}
+      >
+        {/* 加载中只给骨架，不继续展示上一批结果：
+            否则用户搜了新词，看到的是旧列表 + 旧角标，会以为「词没生效」。 */}
+        {status === 'loading' && <ListSkeleton rows={7} label="正在搜索…" />}
+
+        {status === 'error' && (
+          <div className="list-fail">
+            <p className="list-fail-text">搜索失败，检查网络后重试</p>
+            <button type="button" className="list-retry" onClick={() => runSearch(keyword)}>
+              重试
+            </button>
+          </div>
+        )}
+
         {/* 空结果分两种：整体无结果 vs 只是当前平台没收录。
-            后者若也说「没找到该歌曲」会让人误判这首歌不存在——其他平台其实有。 */}
+            后者若也说「没找到该歌曲」会让人误判这首歌不存在——其他平台其实有。
+            两种都给可点的下一步，而不是让用户自己回顶部改词。 */}
         {status === 'done' && results.length === 0 && (
+          <div className="list-fail">
+            <p className="list-fail-text">
+              {filter === 'all'
+                ? `没找到「${keyword.trim()}」相关的歌曲`
+                : `${filterLabel(filter)}没有收录「${keyword.trim()}」，其他平台可能有`}
+            </p>
+            {filter === 'all' ? (
+              <button
+                type="button"
+                className="list-retry"
+                onClick={() => {
+                  // 清空输入并聚焦，用户不用再找输入框
+                  seq.current++
+                  setKeyword('')
+                  setRawResults([])
+                  setFilter('all')
+                  setStatus('idle')
+                  inputRef.current?.focus()
+                }}
+              >
+                换个关键词
+              </button>
+            ) : (
+              <button type="button" className="list-retry" onClick={() => setFilter('all')}>
+                查看全部平台
+              </button>
+            )}
+          </div>
+        )}
+
+        {status === 'idle' && (
           <p className="search-empty">
-            {filter === 'all'
-              ? `没找到「${keyword.trim()}」相关的歌曲`
-              : `${filterLabel(filter)}没有收录「${keyword.trim()}」，试试切换到「全部」或其他平台`}
+            {keyword.trim() ? '按回车或点「搜索」继续' : '输入关键词开始搜索'}
           </p>
         )}
-        {status === 'idle' && <p className="search-empty">输入关键词开始搜索</p>}
 
-        {/* 虚拟滚动占位。必须加 .vs-spacer（flex:none）：
-            .search-results 是 flex 列，裸 div 默认 flex-shrink:1，会被压成 0 高，
-            总滚动高度随之塌缩 → 只能滚到前二十来条，后面的条目永远看不到。 */}
-        {padTop > 0 && <div className="vs-spacer" style={{ height: padTop }} aria-hidden="true" />}
-        {results.slice(start, end).map((s, i) => (
-          <SongRow
-            key={`${s.id}-${start + i}`}
-            song={s}
-            liked={favorites.some((f) => keyOf(f) === keyOf(s))}
-            onToggleLike={(song) => toggleFavorite(song)}
-            onEnqueue={addToQueue}
-            onPlay={(song) => loadAndPlay(song, undefined, true)}
-          />
-        ))}
-        {padBottom > 0 && (
-          <div className="vs-spacer" style={{ height: padBottom }} aria-hidden="true" />
+        {/* 只在「已完成」时渲染结果行：加载/失败期间不能把旧结果继续排在下面 */}
+        {status === 'done' && (
+          <>
+            {/* 虚拟滚动占位。必须加 .vs-spacer（flex:none）：
+                .search-results 是 flex 列，裸 div 默认 flex-shrink:1，会被压成 0 高，
+                总滚动高度随之塌缩 → 只能滚到前二十来条，后面的条目永远看不到。 */}
+            {padTop > 0 && (
+              <div className="vs-spacer" style={{ height: padTop }} aria-hidden="true" />
+            )}
+            {results.slice(start, end).map((s, i) => (
+              <SongRow
+                key={`${s.id}-${start + i}`}
+                song={s}
+                liked={favorites.some((f) => keyOf(f) === keyOf(s))}
+                onToggleLike={(song) => toggleFavorite(song)}
+                onEnqueue={addToQueue}
+                onPlay={(song) => loadAndPlay(song, undefined, true)}
+              />
+            ))}
+            {padBottom > 0 && (
+              <div className="vs-spacer" style={{ height: padBottom }} aria-hidden="true" />
+            )}
+          </>
         )}
       </div>
     </section>

@@ -1,4 +1,4 @@
-import { Heart, ListPlus, Play } from 'lucide-react'
+import { Heart, ListPlus, Play, ThumbsDown } from 'lucide-react'
 import { formatTime, SOURCE_LABEL } from '../hooks/usePlayer'
 import type { Song } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
@@ -27,6 +27,11 @@ interface SongRowProps {
   onToggleLike: (s: Song) => void
   onEnqueue: (s: Song) => void
   onPlay: (s: Song) => void
+  /**
+   * 「不喜欢」按钮的回调。不传则不渲染该按钮——
+   * 只有日推页需要负反馈，搜索/排行/收藏页保持原样。
+   */
+  onDislike?: (s: Song) => void
 }
 
 /** 搜索页 / 排行榜共用的歌曲行：封面 + 信息 + 收藏/歌单/入队/播放 */
@@ -38,6 +43,7 @@ export default function SongRow({
   onToggleLike,
   onEnqueue,
   onPlay,
+  onDislike,
 }: SongRowProps) {
   return (
     <div className="row search-row">
@@ -57,6 +63,17 @@ export default function SongRow({
         </em>
       </span>
       <span className="search-actions">
+        {onDislike && (
+          <button
+            type="button"
+            className="icon-btn ghost"
+            title="不喜欢，减少此类推荐"
+            aria-label="不喜欢，减少此类推荐"
+            onClick={() => onDislike(song)}
+          >
+            <ThumbsDown size={15} strokeWidth={2} />
+          </button>
+        )}
         <button
           type="button"
           className={`icon-btn ghost${liked ? ' on' : ''}`}

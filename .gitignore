@@ -31,3 +31,15 @@ _*.mjs
 
 # 实施自检截图（本地验证用；仓库惯例是不收图，结论以文字记录在 docs/*.md）
 docs/*.png
+# 同上，子目录（如 docs/ux-audit-*/）里的截图同样不入库
+docs/**/*.png
+
+# 内置背景预设素材（视频/图片，单目录约 200MB 且含第三方版权素材）。
+# 注意：preset-gojo/silhouette/moonlit/genshin/gloom 这 5 个早期预设已经在历史里，
+# git 对**已跟踪**文件不受 .gitignore 影响，它们仍会被正常提交与更新；
+# 此规则只拦新增素材（preset-city/halo/headphone/portrait/storm 等需自行放入）。
+electron/assets/bg-presets/
+public/bg-presets/
+
+# 编辑器/托管平台生成的分享包（zip，产物非源码）
+.trae-html-share-packages/

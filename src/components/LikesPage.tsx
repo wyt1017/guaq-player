@@ -9,6 +9,13 @@ import { useConfirm } from '../hooks/useConfirm'
 /** 「我的收藏」的虚拟 id：收藏列表(favorites)即默认歌单 */
 const FAV_ID = '__fav'
 
+/**
+ * 上次离开收藏页时正在看的歌单（进程内记忆）。
+ * 没有它时，用户只是去队列确认一下正在放什么，切回来就又被弹回「我的收藏」，
+ * 得重新点一次歌单——与搜索页同一个问题。
+ */
+let lastActivePlaylistId: string | null = null
+
 /** 歌单右键菜单的定位状态（fixed 定位，坐标已收进视口内） */
 interface CtxMenu {
   pid: string
@@ -21,7 +28,7 @@ interface CtxMenu {
  * 点 ♥ 收藏的歌默认进「我的收藏」；再通过行内「添加到歌单」归类到自建歌单。
  * 同一首歌可同时属于多张歌单。自建歌单支持右键菜单（重命名 / 删除）。
  */
-export default function LikesPage() {
+export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }) {
   const {
     favorites,
     playlists,
@@ -36,8 +43,14 @@ export default function LikesPage() {
     removeFromPlaylist,
   } = usePlayer()
 
-  // 当前查看的歌单；「我的收藏」不存在于 playlists，用虚拟 id 表示
-  const [activeId, setActiveId] = useState<string>(FAV_ID)
+  // 当前查看的歌单；「我的收藏」不存在于 playlists，用虚拟 id 表示。
+  // 初值取上次离开时的歌单，但要先确认它还在（云端同步/别处删除后不能恢复到幽灵歌单）。
+  const [selectedId, setSelectedId] = useState<string>(() => {
+    const prev = lastActivePlaylistId
+    if (!prev) return FAV_ID
+    if (prev === FAV_ID) return FAV_ID
+    return playlists.some((p) => p.id === prev) ? prev : FAV_ID
+  })
   const [creating, setCreating] = useState(false)
   const [newName, setNewName] = useState('')
   // 右键菜单与重命名（重命名复用新建的胶囊输入框样式，原位替换 chip）
@@ -45,6 +58,17 @@ export default function LikesPage() {
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
   const ctxRef = useRef<HTMLDivElement>(null)
   const { confirm, dialog } = useConfirm()
+
+  // 歌单可能在页面打开期间被云端同步/别处删掉：此时 selectedId 会变成幽灵 id。
+  // 用派生值兜底回「我的收藏」，而不是把用户留在一个不存在的歌单上
+  // （标题回退成「我的收藏」、列表却为空，是最难解释的那种错位）。
+  const activePl = playlists.find((p) => p.id === selectedId) ?? null
+  const activeId = selectedId === FAV_ID || activePl ? selectedId : FAV_ID
+
+  // 记住当前歌单，供下次挂载时恢复
+  useEffect(() => {
+    lastActivePlaylistId = activeId
+  }, [activeId])
 
   // 右键菜单：点外部或按 Esc 关闭（菜单自身区域内的 mousedown 不关，保证点击可达）
   useEffect(() => {
@@ -63,14 +87,13 @@ export default function LikesPage() {
     }
   }, [ctxMenu])
 
-  const activePl = playlists.find((p) => p.id === activeId) ?? null
   const list: Song[] = activeId === FAV_ID ? favorites : (activePl?.songs ?? [])
   const activeName = activeId === FAV_ID ? '我的收藏' : (activePl?.name ?? '我的收藏')
 
   const commitCreate = () => {
     if (!creating) return
     const pl = createPlaylist(newName)
-    if (pl) setActiveId(pl.id)
+    if (pl) setSelectedId(pl.id)
     setCreating(false)
     setNewName('')
   }
@@ -92,7 +115,7 @@ export default function LikesPage() {
     })
     if (!sure) return
     deletePlaylist(pid)
-    if (activeId === pid) setActiveId(FAV_ID)
+    if (activeId === pid) setSelectedId(FAV_ID)
   }
 
   return (
@@ -125,7 +148,7 @@ export default function LikesPage() {
         <button
           type="button"
           className={`pl-chip${activeId === FAV_ID ? ' on' : ''}`}
-          onClick={() => setActiveId(FAV_ID)}
+          onClick={() => setSelectedId(FAV_ID)}
         >
           <Heart size={12} strokeWidth={2} />
           <span>我的收藏</span>
@@ -153,7 +176,7 @@ export default function LikesPage() {
               key={p.id}
               type="button"
               className={`pl-chip${activeId === p.id ? ' on' : ''}`}
-              onClick={() => setActiveId(p.id)}
+              onClick={() => setSelectedId(p.id)}
               onContextMenu={(e) => {
                 e.preventDefault()
                 // 右键菜单固定定位于视口，贴近右/下边缘时收进来避免被裁剪
@@ -217,11 +240,18 @@ export default function LikesPage() {
 
       <div className="sidebar-list">
         {list.length === 0 ? (
-          <p className="sidebar-empty">
-            {activeId === FAV_ID
-              ? '还没有收藏的歌曲，去搜索页点亮 ♥'
-              : '歌单还是空的，去搜索页用「添加到歌单」加入'}
-          </p>
+          // 空态给可点的下一步：原文案只是「去搜索页…」的纯文本，得让用户自己
+          // 回顶部找图标（体验审查 U2-5）。
+          <div className="empty-block">
+            <p className="sidebar-empty">
+              {activeId === FAV_ID
+                ? '还没有收藏的歌曲'
+                : '歌单还是空的，可以用「添加到歌单」把歌收进来'}
+            </p>
+            <button type="button" className="empty-act" onClick={onOpenSearch}>
+              去搜索页找歌
+            </button>
+          </div>
         ) : (
           list.map((s, i) => {
             const active = currentSong ? sameSong(currentSong, s) : false

@@ -31,7 +31,14 @@ import * as library from './player/library'
 import { fetchToplistSongs, fetchToplists, searchSongs } from '../lib/musicApi'
 
 // ── 对外符号重导出：全部组件的 import 路径与符号名保持不变 ──
-export { keyOf, sameSong, normalizeTitle, SOURCE_LABEL, SOURCE_LIST } from './player/types'
+export {
+  keyOf,
+  sameSong,
+  normalizeTitle,
+  isNonVocalTitle,
+  SOURCE_LABEL,
+  SOURCE_LIST,
+} from './player/types'
 export type { LyricLine, MusicSource, PlayMode, Playlist, Song, Toplist } from './player/types'
 export { readEnergy, readSpectrumBars }
 

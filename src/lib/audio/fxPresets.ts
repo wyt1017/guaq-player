@@ -122,3 +122,17 @@ export const SPATIAL_LABEL: Record<SpatialMode, string> = {
   reverse: '反向旋转',
   surround: '环绕',
 }
+
+/**
+ * 各模式「到底做了什么」的一句话说明（按钮 title）。
+ *
+ * 写这么具体是因为三个模式曾经听感几乎一致：旋转与环绕的横向位移相关系数达 0.999
+ * （同一个周期、同一条正弦），用户反馈「没区别」。现在它们改成了两个不同维度的事，
+ * 说明里必须点出来——否则用户没有理由相信它们不一样。
+ */
+export const SPATIAL_HINT: Record<SpatialMode, string> = {
+  off: '原样立体声，不做空间处理',
+  rotate: '一个声源绕头旋转，轨道倾斜（能听出上下与前后）',
+  reverse: '同上，方向相反',
+  surround: '声场展宽 + 左右慢摆，靠宽度包围，不做定位移动',
+}

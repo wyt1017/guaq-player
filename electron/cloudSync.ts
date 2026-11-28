@@ -23,11 +23,6 @@ export interface DailyRow {
   songs: number
   /** 24 个时段桶，与本地 playStats 的 hours 同口径 */
   hours: number[]
-  /**
-   * 当天播放次数最多的前 N 首（后台「今日最常听」用）。
-   * 只传前 10 首、不是全量明细 —— 全量会让免费额度被这张表吃光。
-   */
-  topSongs?: Array<{ key?: string; name: string; artist?: string; plays: number; seconds?: number }>
 }
 
 /** 收藏/歌单/偏好整包 */
@@ -66,20 +61,6 @@ function cleanRow(row: Partial<DailyRow> | undefined): DailyRow | null {
   }
 }
 
-/** 清洗曲目榜：只保留有名字的条目，最多 10 首（空歌名会让后台榜单出现空行） */
-function cleanTopSongs(list: DailyRow['topSongs']): NonNullable<DailyRow['topSongs']> {
-  return (Array.isArray(list) ? list : [])
-    .filter((s) => s && typeof s.name === 'string' && s.name.trim())
-    .slice(0, 10)
-    .map((s) => ({
-      key: typeof s.key === 'string' ? s.key : '',
-      name: s.name.trim(),
-      artist: typeof s.artist === 'string' ? s.artist : '',
-      plays: Math.max(0, Math.round(Number(s.plays) || 0)),
-      seconds: Math.max(0, Math.round(Number(s.seconds) || 0)),
-    }))
-}
-
 /** 上报某一天的累计值（幂等覆盖） */
 export async function pushDaily(row: DailyRow): Promise<CloudResult> {
   const uid = currentUid()
@@ -96,7 +77,6 @@ export async function pushDaily(row: DailyRow): Promise<CloudResult> {
     body: {
       user_id: uid,
       ...clean,
-      top_songs: cleanTopSongs(row.topSongs),
       updated_at: new Date().toISOString(),
     },
   })
@@ -119,17 +99,9 @@ export async function backfillDaily(rows: DailyRow[]): Promise<CloudResult<{ upl
   const uid = currentUid()
   if (!uid) return { ok: false, status: 401, code: 'NO_SESSION', error: '请先登录' }
 
-  // 回填时要额外带上曲目榜，所以这一层比 DailyRow 多一个可选字段
-  type CleanRow = DailyRow & { topSongs?: DailyRow['topSongs'] }
-
   const clean = (Array.isArray(rows) ? rows : [])
-    .map((r): CleanRow | null => {
-      const c = cleanRow(r)
-      if (!c) return null
-      // 保留曲目榜原始值：回填若把当天冲成空数组，会清掉当天已经上报的榜单
-      return { ...c, topSongs: r?.topSongs }
-    })
-    .filter((r): r is CleanRow => r !== null)
+    .map((r) => cleanRow(r))
+    .filter((r): r is DailyRow => r !== null)
   if (clean.length === 0) {
     return { ok: true, status: 200, data: { uploaded: 0 } }
   }
@@ -137,8 +109,7 @@ export async function backfillDaily(rows: DailyRow[]): Promise<CloudResult<{ upl
   const stamp = new Date().toISOString()
   let uploaded = 0
   for (let i = 0; i < clean.length; i += BACKFILL_CHUNK) {
-    // 显式列出列名，不能展开 clean 对象：它里面的字段是 camelCase（topSongs），
-    // 而数据库列是 top_songs；多传一个未知列会让整批 400。
+    // 显式列出列名，不能展开对象：多传一个未知列会让整批 400。
     const chunk = clean.slice(i, i + BACKFILL_CHUNK).map((r) => ({
       user_id: uid,
       day: r.day,
@@ -146,7 +117,6 @@ export async function backfillDaily(rows: DailyRow[]): Promise<CloudResult<{ upl
       plays: r.plays,
       songs: r.songs,
       hours: r.hours,
-      top_songs: cleanTopSongs(r.topSongs),
       updated_at: stamp,
     }))
     const res = await cloudRequest('/v1/rdb/rest/guaq_daily?on_conflict=user_id,day', {
@@ -201,6 +171,10 @@ export async function pushProfile(patch: ProfilePatch = {}): Promise<CloudResult
   const uid = currentUid()
   if (!uid) return { ok: false, status: 401, code: 'NO_SESSION', error: '请先登录' }
   const body: Record<string, unknown> = { user_id: uid, last_active_at: new Date().toISOString() }
+  // 邮箱由会话带下来（只有注册那一步能拿到），后台用于把 user_id 对应到具体的人。
+  // 拿不到就不写这个字段 —— upsert 的 UPDATE 分支会保留云端已有的值，不会清空。
+  const email = getSession()?.email
+  if (email) body.email = email
   if (patch.nickname !== undefined) body.nickname = patch.nickname
   // counts 来自渲染层的本地状态，夹一道非负整数，避免脏值把统计污染成 NaN
   if (patch.favoritesCount !== undefined) {

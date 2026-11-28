@@ -30,6 +30,7 @@ async function resolveAudio(
   duration: number,
   source: string = 'netease',
   quality: string = 'standard',
+  onTargetReady?: (result: AudioResolveResult) => void,
 ): Promise<AudioResolveResult> {
   // 音质档位必须进缓存路径：同一首歌不同档位是不同的音频，共用文件名
   // 会让「切到无损」永远命中旧的 128k 缓存（见 audioCachePath 注释）。
@@ -55,7 +56,7 @@ async function resolveAudio(
   const inflight = resolveInFlight.get(file)
   if (inflight) return inflight
 
-  const task = (async (): Promise<AudioResolveResult> => {
+  const hqTask = (async (): Promise<AudioResolveResult> => {
     // 崩溃/退出留下的 .part 残留不参与命中判定，这里顺手清掉
     await clearStalePart(file)
 
@@ -79,6 +80,8 @@ async function resolveAudio(
       reason?: string
       via?: string
       rejected?: number
+      /** netease-alt 命中时回传的「命中版本」，形如「晴天 (弦乐版) — 某翻唱歌手」 */
+      picked?: string
     }
     const fetchMs = Date.now() - tFetch
     const directUrl = body.url ? String(body.url) : ''
@@ -87,7 +90,7 @@ async function resolveAudio(
     // （上游异常/超时），rejected>0 说明拿到了但都是片段、被迫走了昂贵的同名重搜。
     // 此前这个字段只存在于响应体里、日志不打，于是「取源慢」无法归因到具体阶段。
     dlog(
-      '[resolve] id=%s source=%s 取源 %sms HTTP=%s reason=%s via=%s rejected=%s url=%s',
+      '[resolve] id=%s source=%s 取源 %sms HTTP=%s reason=%s via=%s rejected=%s picked=%s url=%s',
       id,
       source,
       fetchMs,
@@ -95,8 +98,13 @@ async function resolveAudio(
       body.reason ?? 'n/a',
       body.via ?? 'n/a',
       body.rejected ?? 'n/a',
+      body.picked || '(原版)',
       directUrl ? directUrl.slice(0, 80) : '(无)',
     )
+    // 同名重搜命中的是「另一个版本」时必须显眼：这条 lane 是把版权受限曲换成
+    // 同名异传（重传/现场/翻唱），用户听到的人声可能不是原唱。此前只看 via
+    // 无法判断播的是谁的版本，「只有伴奏、没有人声」这类反馈只能靠猜。
+    if (body.picked) dlog('[resolve] id=%s 注意：命中非原版 → %s', id, body.picked)
 
     if (!directUrl) {
       // handleMusicRequest 已做过候选体检，全被拦下即意味着只有试听片段
@@ -127,9 +135,41 @@ async function resolveAudio(
     return { ...result, via: body.via }
   })()
 
-  resolveInFlight.set(file, task)
+  resolveInFlight.set(file, hqTask)
+
   try {
-    return await task
+    // 标准档：不参与「先出声」（它本来就是最快的一条路）
+    if (quality !== 'high' && quality !== 'lossless') return await hqTask
+
+    // ── 先出声：目标档与标准档**并行**跑，谁先到用谁 ──
+    //
+    // 为什么必须并行：高品质档把 gdstudio 排到 lane 最前（server/music.ts 的档位注释），
+    // 它是 Cloudflare 前置的公共中继，实测单曲取源 3–9 秒；同一首歌走标准档
+    // （eapi/酷我 128k 先行）通常 0.3–2 秒。
+    //
+    // 早前写成「先等标准档 2.5 秒，超时才走目标档」，实测反而更慢：
+    // 慢歌标准档也要 4 秒，于是先白等 2.5 秒再等 4.7 秒，总计 7.2 秒 —— 比原来还差。
+    // 改成竞速后，总耗时 = min(标准, 目标)，永远不会比改动前更慢。
+    //
+    // 标准档抢先时：本次返回它（degraded=true，界面明说），目标档继续在后台落盘。
+    // 落盘完成后再通过 audio:hq-ready 通知渲染层：同曲、同进度切到高品质，
+    // 第一次播放也能在几十秒后听到目标音质，而不是必须等下一次播放。
+    const fastTask = resolveAudio(id, name, artist, duration, source, 'standard')
+      .then((r) => (r.ok && r.path ? r : null))
+      .catch(() => null)
+    const winner = await Promise.race([fastTask, hqTask])
+    if (!winner) return await hqTask // 标准档失败：老老实实等目标档
+    if (winner.path === file) return winner // 目标档先到
+    dlog('[resolve] id=%s 先出声：标准档先到，目标档转后台', id)
+    // 目标档完成后主动通知渲染层。只在「标准档先响」这一条路径发：
+    // 目标档先到时用户听到的本来就是高品质，不需要再切。
+    // 通知带 id/source，渲染层必须同时匹配当前曲身份，避免同 id 跨平台串歌。
+    void hqTask
+      .then((r) => {
+        if (r.ok && r.path) onTargetReady?.(r)
+      })
+      .catch(() => {})
+    return { ...winner, degraded: true }
   } finally {
     resolveInFlight.delete(file)
   }
@@ -157,16 +197,28 @@ export function registerAudioResolveIpc(): void {
         const rawId = args?.id
         const id = String(rawId ?? '').trim()
         if (!id) return { ok: false, reason: 'missing', error: '无效的歌曲 id' }
+        // 白名单校验：非三档值一律当 standard，避免任意字符串流入路径/上游参数
+        const quality = ['standard', 'high', 'lossless'].includes(String(args?.quality))
+          ? String(args?.quality)
+          : 'standard'
         const r = await resolveAudio(
           id,
           String(args?.name ?? ''),
           String(args?.artist ?? ''),
           Number(args?.duration ?? 0),
           String(args?.source ?? 'netease'),
-          // 白名单校验：非三档值一律当 standard，避免任意字符串流入路径/上游参数
-          ['standard', 'high', 'lossless'].includes(String(args?.quality))
-            ? String(args?.quality)
-            : 'standard',
+          quality,
+          (ready) => {
+            // 窗口可能已经关闭/刷新：销毁后 send 会抛，先判活。
+            if (_e.sender.isDestroyed() || !ready.path) return
+            dlog('[resolve] id=%s 目标档就绪，通知渲染层热切 path=%s', id, ready.path)
+            _e.sender.send('audio:hq-ready', {
+              id,
+              source: String(args?.source ?? 'netease'),
+              quality: quality === 'lossless' ? 'lossless' : 'high',
+              path: ready.path,
+            })
+          },
         )
         dlog(
           '[audio:resolve] 返回 ok=%s reason=%s via=%s path=%s 端到端 %sms',

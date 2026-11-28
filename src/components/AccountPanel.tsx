@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Cloud, Download, LogOut, RefreshCw, Trash2, Upload } from 'lucide-react'
+import { Cloud, Download, LogIn, LogOut, RefreshCw, Trash2, Upload } from 'lucide-react'
 import type { useAccount } from '../hooks/useAccount'
 import type { useCloudSync } from '../hooks/useCloudSync'
 import { cloudBridge } from '../lib/cloud'
@@ -13,6 +13,8 @@ interface AccountPanelProps {
   /** 本地收藏与歌单，供「备份到云端」使用 */
   favorites: unknown[]
   playlists: unknown[]
+  /** 未登录时点「登录 / 注册」打开同一个弹窗（网页端登录是可选的） */
+  onOpenAccount?: () => void
 }
 
 function relTime(ts: number | null): string {
@@ -24,16 +26,23 @@ function relTime(ts: number | null): string {
 }
 
 /**
- * 统计页底部的「云端同步」区块。
+ * 设置页「账号与数据」区块（原统计页底部，现搬到设置页）。
  *
- * 为什么放在统计页而不是单独一页：账号面板里能做的操作只有「看同步状态 / 立即同步 /
- * 退出」，它不是一个需要独立导航的目的地；而统计页恰好是「我听了多少」的地方，
- * 同步状态放在这里语义连续，也省掉一个导航项。
+ * 为什么不在统计页保留一份：账号面板里能做的操作只有「看同步状态 / 立即同步 /
+ * 退出」，它不属于「听歌统计」这个视图；设置页是更自然的归属。统计页只留一个
+ * 「打开设置」入口，避免同一个面板在应用里出现两份。
  *
- * 注意：登录/注册不在这里 —— 那是启动门禁（LoginGate）的职责，
- * 两处各写一套校验必然漂移。
+ * 注意：桌面端的登录/注册仍由启动门禁（LoginGate）负责，这里不重复表单与校验；
+ * 网页端登录是可选能力，未登录时只放一个「登录 / 注册」按钮，点击后打开 App 里
+ * 同一个 LoginGate 弹窗 —— 两处共用一套校验，不会漂移。
  */
-export default function AccountPanel({ account, sync, favorites, playlists }: AccountPanelProps) {
+export default function AccountPanel({
+  account,
+  sync,
+  favorites,
+  playlists,
+  onOpenAccount,
+}: AccountPanelProps) {
   const { state } = account
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -243,104 +252,123 @@ export default function AccountPanel({ account, sync, favorites, playlists }: Ac
       </header>
 
       <div className="account-panel-body">
-        {state.loggedIn && (
-          <dl className="account-kv">
-            <dt>用户 ID</dt>
-            <dd className="account-uid">{state.uid || '—'}</dd>
-            <dt>登录有效期</dt>
-            <dd>{state.expiresAt ? new Date(state.expiresAt).toLocaleString() : '—'}</dd>
-          </dl>
+        {!state.loggedIn ? (
+          <div className="account-signin">
+            <p className="account-signin-hint">
+              当前未登录。登录后可把听歌时长与收藏备份到云端；本机记录始终保留。
+            </p>
+            <button
+              type="button"
+              className="account-btn primary"
+              disabled={!onOpenAccount}
+              onClick={() => onOpenAccount?.()}
+            >
+              <LogIn size={14} strokeWidth={2} />
+              登录 / 注册
+            </button>
+          </div>
+        ) : (
+          <>
+            <dl className="account-kv">
+              <dt>用户 ID</dt>
+              <dd className="account-uid">{state.uid || '—'}</dd>
+              <dt>登录有效期</dt>
+              <dd>{state.expiresAt ? new Date(state.expiresAt).toLocaleString() : '—'}</dd>
+            </dl>
+
+            {/* 昵称只用于展示，不参与登录：改它不需要重新认证，也不影响账号身份 */}
+            <div className="account-nickname">
+              <input
+                value={nickname}
+                maxLength={24}
+                placeholder="设置昵称"
+                onChange={(e) => setNickname(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void doSaveNickname()
+                }}
+              />
+              <button
+                type="button"
+                className="account-btn"
+                disabled={busy}
+                onClick={() => void doSaveNickname()}
+              >
+                保存
+              </button>
+            </div>
+
+            <div className="account-actions">
+              <button
+                type="button"
+                className="account-btn"
+                disabled={busy}
+                onClick={() => void doSync()}
+              >
+                <RefreshCw size={14} strokeWidth={2} />
+                立即同步时长
+              </button>
+              <button
+                type="button"
+                className="account-btn"
+                disabled={busy}
+                onClick={() => void doBackup()}
+              >
+                <Cloud size={14} strokeWidth={2} />
+                备份收藏与歌单
+              </button>
+              <button
+                type="button"
+                className="account-btn"
+                disabled={busy}
+                onClick={() => void doRestore()}
+              >
+                <Download size={14} strokeWidth={2} />
+                从云端恢复
+              </button>
+              <button
+                type="button"
+                className="account-btn"
+                disabled={busy}
+                onClick={() => void doBackfill()}
+              >
+                <Upload size={14} strokeWidth={2} />
+                上传本机历史
+              </button>
+              <button
+                type="button"
+                className="account-btn ghost"
+                disabled={busy}
+                onClick={() => void doSignOut()}
+              >
+                <LogOut size={14} strokeWidth={2} />
+                退出登录
+              </button>
+              <button
+                type="button"
+                className="account-btn danger"
+                disabled={busy}
+                onClick={() => void doPurge()}
+              >
+                <Trash2 size={14} strokeWidth={2} />
+                注销并删除云端数据
+              </button>
+            </div>
+          </>
         )}
-
-        {/* 昵称只用于展示，不参与登录：改它不需要重新认证，也不影响账号身份 */}
-        <div className="account-nickname">
-          <input
-            value={nickname}
-            maxLength={24}
-            placeholder="设置昵称"
-            onChange={(e) => setNickname(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void doSaveNickname()
-            }}
-          />
-          <button
-            type="button"
-            className="account-btn"
-            disabled={busy}
-            onClick={() => void doSaveNickname()}
-          >
-            保存
-          </button>
-        </div>
-
-        <div className="account-actions">
-          <button
-            type="button"
-            className="account-btn"
-            disabled={busy}
-            onClick={() => void doSync()}
-          >
-            <RefreshCw size={14} strokeWidth={2} />
-            立即同步时长
-          </button>
-          <button
-            type="button"
-            className="account-btn"
-            disabled={busy}
-            onClick={() => void doBackup()}
-          >
-            <Cloud size={14} strokeWidth={2} />
-            备份收藏与歌单
-          </button>
-          <button
-            type="button"
-            className="account-btn"
-            disabled={busy}
-            onClick={() => void doRestore()}
-          >
-            <Download size={14} strokeWidth={2} />
-            从云端恢复
-          </button>
-          <button
-            type="button"
-            className="account-btn"
-            disabled={busy}
-            onClick={() => void doBackfill()}
-          >
-            <Upload size={14} strokeWidth={2} />
-            上传本机历史
-          </button>
-          <button
-            type="button"
-            className="account-btn ghost"
-            disabled={busy}
-            onClick={() => void doSignOut()}
-          >
-            <LogOut size={14} strokeWidth={2} />
-            退出登录
-          </button>
-          <button
-            type="button"
-            className="account-btn danger"
-            disabled={busy}
-            onClick={() => void doPurge()}
-          >
-            <Trash2 size={14} strokeWidth={2} />
-            注销并删除云端数据
-          </button>
-        </div>
       </div>
 
       {sync.lastError && <p className="account-error">上报失败：{sync.lastError}</p>}
       {notice && <p className="account-notice">{notice}</p>}
       {error && <p className="account-error">{error}</p>}
 
-      <p className="account-foot">
-        听歌时长每 5 分钟自动同步一次，切到后台时会立即补报一次；本机记录始终是最完整的。
-        「从云端恢复」只补齐本机缺少的收藏、歌单与偏好设置，<b>不会覆盖或删除</b>你现有的内容。
-        「备份」会用当前内容替换云端那份旧备份。
-        听歌统计不跨设备合并：每台设备的统计只代表本机实际播放。
-      </p>
+      {state.loggedIn && (
+        <p className="account-foot">
+          听歌时长每 5 分钟自动同步一次，切到后台时会立即补报一次；本机记录始终是最完整的。
+          「从云端恢复」只补齐本机缺少的收藏、歌单与偏好设置，<b>不会覆盖或删除</b>你现有的内容。
+          「备份」会用当前内容替换云端那份旧备份。
+          听歌统计不跨设备合并：每台设备的统计只代表本机实际播放。
+        </p>
+      )}
 
       {dialog}
     </section>

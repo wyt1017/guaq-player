@@ -64,8 +64,6 @@ export function registerCloudIpc(): void {
       plays: Number(row?.plays) || 0,
       songs: Number(row?.songs) || 0,
       hours: Array.isArray(row?.hours) ? (row.hours as number[]) : [],
-      // 榜单只做形状校验，具体裁剪（去空名、限 10 条、非负取整）在 pushDaily 内完成
-      topSongs: Array.isArray(row?.topSongs) ? row.topSongs : [],
     }),
   )
 

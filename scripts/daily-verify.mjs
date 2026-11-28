@@ -47,8 +47,13 @@ const check = (name, fn) => {
 
 // ── 合成一份“收听历史” ────────────────────────────────────────────
 // 周杰伦：5 首，每首听完两遍（完播强信号）
-// 陈奕迅：3 首，每首只听了 1/4（弱信号）
+// 陈奕迅：3 首，每首只听了 130/240（**刚过有效播放门槛**，弱但算听过）
 // 一首合作曲：李玟/周杰伦，听完一遍
+// 路人甲：2 首，每次只听了 8 秒就切走（点开就切的噪声，不该进画像前排）
+//
+// 注意 `seconds` 与 `duration` 都是**秒**（与 Song.duration 同单位）。
+// 有效播放门槛 = min(duration/2, 240)，130 秒刚过 240 秒歌的一半（120），
+// 而 8 秒远低于门槛 —— 这两组就是为了把「听过」和「点过」分开。
 const history = []
 const mk = (key, name, artist, seconds, duration, plays) => ({
   key,
@@ -63,9 +68,18 @@ for (let i = 0; i < 5; i++) {
   history.push(mk(`netease:j${i}`, `杰伦歌${i}`, '周杰伦', 480, 240, 2))
 }
 for (let i = 0; i < 3; i++) {
-  history.push(mk(`netease:e${i}`, `奕迅歌${i}`, '陈奕迅', 60, 240, 1))
+  history.push(mk(`netease:e${i}`, `奕迅歌${i}`, '陈奕迅', 130, 240, 1))
 }
 history.push(mk('netease:d1', '刀马旦', '李玟/周杰伦', 240, 240, 1))
+for (let i = 0; i < 2; i++) {
+  history.push(mk(`netease:n${i}`, `噪声曲${i}`, '路人甲', 8, 240, 3))
+}
+
+/**
+ * 参与推荐口径的**有效**曲目数（9 首）：5 周杰伦 + 3 陈奕迅 + 1 合作曲。
+ * 路人甲那 2 首未达门槛，不参与画像与曲风分母 —— 这正是本次改动的目的。
+ */
+const VALID_COUNT = 9
 
 console.log('\n[1] 完播判定 / 权重')
 check('seconds 达 80% 且有时长 → 完播', () => {
@@ -94,6 +108,13 @@ check('完播多的歌手排在前面（周杰伦 > 陈奕迅）', () => {
   const idxJ = profile.artists.findIndex((a) => a.name === '周杰伦')
   const idxE = profile.artists.findIndex((a) => a.name === '陈奕迅')
   assert.ok(idxJ >= 0 && idxE >= 0 && idxJ < idxE, `周=${idxJ} 陈=${idxE}`)
+})
+check('点开就切的噪声歌手留在画像末尾，不挤进前排', () => {
+  const idxNoise = profile.artists.findIndex((a) => a.name === '路人甲')
+  const idxE = profile.artists.findIndex((a) => a.name === '陈奕迅')
+  // 必须还在画像里（地板权重）：连短收听都剔干净，这类用户会被误判成冷启动
+  assert.ok(idxNoise >= 0, '噪声歌手被彻底剔除，应保留地板权重')
+  assert.ok(idxNoise > idxE, `噪声=${idxNoise} 陈=${idxE}`)
 })
 check('收藏歌手进入画像（即使没有播放记录）', () => {
   assert.ok(profile.artists.some((a) => a.name === '薛之谦'))
@@ -133,8 +154,8 @@ const west = aff.find((g) => g.label === '欧美')
 check('命中数正确（归一化曲名能吃下 (Live) 后缀）', () => {
   assert.equal(rap.hits, 3, `hits=${rap.hits}`)
 })
-check('亲和度 = 命中数 / 历史曲目总数', () => {
-  assert.equal(rap.aff, 3 / history.length)
+check('亲和度 = 命中数 / **有效**曲目数（点开就切的不进分母）', () => {
+  assert.equal(rap.aff, 3 / VALID_COUNT)
 })
 check('语种修正：中文为主 → 欧美 ×0.3', () => {
   assert.ok(Math.abs(west.biased - west.aff * 0.3) < 1e-9, `biased=${west.biased}`)
@@ -430,6 +451,369 @@ check('pickFamiliarArtists 无 rand：确定性 top-N', () => {
     R.pickFamiliarArtists(artists, 2).map((x) => x.name),
     ['A', 'B'],
   )
+})
+
+// ── 负反馈存储（dailyDislikes）────────────────────────────────────
+// 单独打一份 bundle：这个模块依赖 localStorage，先装桩再动态 import。
+await build({
+  entryPoints: [path.join(root, 'src/lib/dailyDislikes.ts')],
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  outfile: path.join(dir, 'dislikes.mjs'),
+  logLevel: 'error',
+})
+
+// 最小 localStorage 桩：模块只用到 getItem/setItem/removeItem
+const lsStore = new Map()
+globalThis.localStorage = {
+  getItem: (k) => (lsStore.has(k) ? lsStore.get(k) : null),
+  setItem: (k, v) => void lsStore.set(k, String(v)),
+  removeItem: (k) => void lsStore.delete(k),
+}
+const D = await import(pathToFileURL(path.join(dir, 'dislikes.mjs')).href)
+const LS_KEY = 'guaq.daily.dislikes'
+const readRaw = () => JSON.parse(lsStore.get(LS_KEY) ?? '[]')
+const mkSong = (name, artists) => ({ id: 1, name, artists, duration: 200, cover: '' })
+
+console.log('\n[11] 负反馈存储（dailyDislikes）')
+
+check('点「不喜欢」后进入负反馈集合', () => {
+  lsStore.clear()
+  D.addDislike(mkSong('夜曲', '周杰伦'))
+  const keys = D.getDislikedKeys()
+  assert.equal(keys.size, 1)
+  assert.ok(keys.has(R.titleArtistKey('夜曲', '周杰伦')))
+})
+
+check('重复点同一首只存一条（幂等，不重复膨胀）', () => {
+  lsStore.clear()
+  D.addDislike(mkSong('夜曲', '周杰伦'))
+  D.addDislike(mkSong('夜曲', '周杰伦'))
+  assert.equal(readRaw().length, 1)
+})
+
+check('歌手顺序/空格/大小写不同的同一首歌共用一条', () => {
+  lsStore.clear()
+  D.addDislike(mkSong('刀马旦', '李玟/周杰伦'))
+  D.addDislike(mkSong('刀马旦', ' 周杰伦 / 李玟 '))
+  assert.equal(readRaw().length, 1, '应按归一化后的 titleArtistKey 去重')
+})
+
+check('超过 30 天自动失效，且读取时就地清理', () => {
+  lsStore.clear()
+  lsStore.set(
+    LS_KEY,
+    JSON.stringify([
+      { key: R.titleArtistKey('老歌', '某人'), at: Date.now() - 31 * 24 * 3600 * 1000 },
+      { key: R.titleArtistKey('新歌', '某人'), at: Date.now() - 1 * 24 * 3600 * 1000 },
+    ]),
+  )
+  const keys = D.getDislikedKeys()
+  assert.equal(keys.size, 1, '过期条目不应进入排除集')
+  assert.ok(keys.has(R.titleArtistKey('新歌', '某人')))
+  assert.equal(readRaw().length, 1, '过期条目应被懒清理写回')
+})
+
+check('存储损坏时读成空集，不抛异常', () => {
+  lsStore.clear()
+  lsStore.set(LS_KEY, '{不是 json')
+  assert.equal(D.getDislikedKeys().size, 0)
+})
+
+check('负反馈键能直接并入 buildExclusion（与「已听过」同口径）', () => {
+  lsStore.clear()
+  const song = mkSong('晴天', '周杰伦')
+  D.addDislike(song)
+  const excluded = R.buildExclusion([])
+  for (const k of D.getDislikedKeys()) excluded.add(k)
+  // 召回侧就是这么用的：候选曲按 titleArtistKey 命中即排除
+  assert.ok(excluded.has(R.titleArtistKey(song.name, song.artists)))
+})
+
+check('曲名归一化后仍能命中（Live/伴奏等后缀）', () => {
+  lsStore.clear()
+  D.addDislike(mkSong('晴天', '周杰伦'))
+  const variant = R.titleArtistKey('晴天 (Live)', '周杰伦')
+  assert.ok(D.getDislikedKeys().has(variant), '带 Live 后缀的同一首应被排除')
+})
+
+// ── 酷狗风格标签选择（dailyRecommend 的曲风位来源）────────────────────
+// 单独打包 kugouTags.ts：它只依赖 type，能独立跑，不受 recommend.ts 改动牵连。
+const kgOut = path.join(dir, 'kugouTags.mjs')
+await build({
+  entryPoints: [path.join(root, 'src/lib/kugouTags.ts')],
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  outfile: kgOut,
+  logLevel: 'error',
+})
+const K = await import(pathToFileURL(kgOut).href)
+
+check('中文听众首位标签是「华语流行」（zhRatio ≥ 0.35）', () => {
+  const tags = K.pickKugouTags(0.8, R.mulberry32(1), 3)
+  assert.equal(tags[0].id, 'S14', '首位应固定为华语流行，否则中文用户拿不到主体曲风')
+})
+
+check('外语听众首位标签是「英语流行」（zhRatio < 0.35）', () => {
+  const tags = K.pickKugouTags(0.05, R.mulberry32(1), 3)
+  assert.equal(tags[0].id, 'S18')
+})
+
+check('标签数量正确且不重复', () => {
+  for (const count of [1, 2, 3, 4]) {
+    const tags = K.pickKugouTags(0.7, R.mulberry32(count), count)
+    assert.equal(tags.length, count)
+    assert.equal(new Set(tags.map((t) => t.id)).size, count, '同一次不应出现重复标签')
+  }
+})
+
+check('同一随机种子结果可复现（日推同批不抖动）', () => {
+  const a = K.pickKugouTags(0.7, R.mulberry32(42), 3)
+    .map((t) => t.id)
+    .join()
+  const b = K.pickKugouTags(0.7, R.mulberry32(42), 3)
+    .map((t) => t.id)
+    .join()
+  assert.equal(a, b)
+})
+
+check('换一批会换标签（20 个 salt 里第 2 位至少 3 种取值）', () => {
+  const seen = new Set()
+  for (let i = 0; i < 20; i++) {
+    const tags = K.pickKugouTags(0.7, R.mulberry32(1000 + i), 3)
+    if (tags[1]) seen.add(tags[1].id)
+  }
+  assert.ok(seen.size >= 3, `第 2 位只有 ${seen.size} 种取值，换一批等于没换`)
+})
+
+check('轮换不会掺入别的语种（主标签华语时不出现粤语/日语/英语）', () => {
+  const langStyles = new Set(['S14', 'S15', 'S16', 'S17', 'S18'])
+  for (let i = 0; i < 50; i++) {
+    const tags = K.pickKugouTags(0.7, R.mulberry32(7000 + i), 3)
+    const others = tags.slice(1)
+    for (const t of others) {
+      assert.ok(!langStyles.has(t.id), `第 ${i} 次轮换掺进了语种标签 ${t.id}，整批语种会被打散`)
+    }
+  }
+})
+
+check('轮换不会抽到 DJ / 纯音乐（这两个标签下的不是原曲）', () => {
+  const banned = new Set(['S9', 'S20'])
+  for (let i = 0; i < 80; i++) {
+    const tags = K.pickKugouTags(0.7, R.mulberry32(9000 + i), 4)
+    for (const t of tags) {
+      assert.ok(!banned.has(t.id), `第 ${i} 次轮换抽到了 ${t.id}（${t.label}）`)
+    }
+  }
+})
+
+check('所有标签 id 合法且权重为正', () => {
+  const all = [...K.KUGOU_STYLE_TAGS, ...K.KUGOU_LANG_TAGS]
+  for (const t of all) {
+    assert.match(t.id, /^[SLMC]\d+$/, `${t.id} 不是合法的酷狗标签 id`)
+    assert.ok(t.weight > 0, `${t.id} 权重必须为正，否则永远抽不到`)
+    assert.ok(t.label.length > 0)
+  }
+  assert.equal(K.kugouTagLabel('S14'), '华语流行')
+  assert.equal(K.kugouTagLabel('S99'), 'S99', '未知 id 原样返回，便于日志排查')
+})
+
+check('酷狗条目可用性过滤（无 id/无曲名/过短一律丢弃）', () => {
+  assert.equal(K.isUsableKugouSong({ id: 'H', name: '歌', duration: 200 }), true)
+  assert.equal(K.isUsableKugouSong({ id: '', name: '歌', duration: 200 }), false)
+  assert.equal(K.isUsableKugouSong({ id: 'H', name: '', duration: 200 }), false)
+  assert.equal(K.isUsableKugouSong({ id: 'H', name: '歌', duration: 8 }), false, '过短视为片段')
+})
+
+// ── 可播性缓存 + 换歌（daily/playability.ts + daily/swap.ts）──────────
+// 两个模块都不碰网络：缓存只读 localStorage，换歌是纯函数（坏键由调用方注入谓词）。
+await build({
+  entryPoints: [path.join(root, 'src/lib/daily/playability.ts')],
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  outfile: path.join(dir, 'playability.mjs'),
+  logLevel: 'error',
+})
+await build({
+  entryPoints: [path.join(root, 'src/lib/daily/swap.ts')],
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  outfile: path.join(dir, 'swap.mjs'),
+  logLevel: 'error',
+})
+const P = await import(pathToFileURL(path.join(dir, 'playability.mjs')).href)
+const W = await import(pathToFileURL(path.join(dir, 'swap.mjs')).href)
+
+const song = (id, name, artists, source = 'netease') => ({
+  id,
+  name,
+  artists,
+  duration: 200,
+  source,
+})
+const KEY_P = 'guaq.daily.playable'
+
+console.log('\n[12] 可播性缓存（daily/playability）')
+
+check('记「播不了」后能读出已知坏', () => {
+  lsStore.clear()
+  P.markPlayability('netease:1', false)
+  assert.equal(P.isKnownBad('netease:1'), true)
+  assert.equal(P.isKnownGood('netease:1'), false)
+})
+
+check('记「能播」后能读出已知好，且不算坏', () => {
+  lsStore.clear()
+  P.markPlayability('netease:2', true, 'netease-meting')
+  assert.equal(P.isKnownGood('netease:2'), true)
+  assert.equal(P.isKnownBad('netease:2'), false)
+})
+
+check('结论翻转会覆盖旧值（不是两份并存）', () => {
+  lsStore.clear()
+  P.markPlayability('netease:3', true)
+  P.markPlayability('netease:3', false)
+  assert.equal(P.isKnownBad('netease:3'), true)
+  assert.equal(P.playabilityCacheSize(), 1)
+})
+
+check('超过 7 天的条目读时即失效（不参与排除）', () => {
+  lsStore.clear()
+  lsStore.set(
+    KEY_P,
+    JSON.stringify({ 'netease:9': { ok: false, at: Date.now() - 8 * 24 * 3600 * 1000 } }),
+  )
+  assert.equal(P.isKnownBad('netease:9'), false)
+  assert.equal(P.playabilityCacheSize(), 0, '过期条目应被读时清理掉')
+})
+
+check('损坏的 JSON 读成空表，不抛异常', () => {
+  lsStore.clear()
+  lsStore.set(KEY_P, '{不是 json')
+  assert.equal(P.playabilityCacheSize(), 0)
+  assert.equal(P.isKnownBad('netease:1'), false)
+})
+
+check('条目上限 500：超出后丢最旧的', () => {
+  lsStore.clear()
+  const now = Date.now()
+  const big = {}
+  for (let i = 0; i < 600; i++) big[`netease:${i}`] = { ok: false, at: now - i * 1000 }
+  lsStore.set(KEY_P, JSON.stringify(big))
+  // 触发一次写入以执行裁剪
+  P.markPlayability('netease:new', false)
+  assert.ok(P.playabilityCacheSize() <= 500, `实际 ${P.playabilityCacheSize()}`)
+  assert.equal(P.isKnownBad('netease:new'), true, '新写入的不能被裁掉')
+})
+
+check('「只有试听」单独一档：不算坏、不进排除集、可被识别', () => {
+  lsStore.clear()
+  P.markPlayability('netease:p', false, undefined, true)
+  assert.equal(P.isKnownBad('netease:p'), false, '试听不能算「彻底播不了」')
+  assert.equal(P.isKnownPartial('netease:p'), true)
+  assert.ok(!P.knownBadKeys().has('netease:p'), '试听不应被排除出候选池')
+})
+
+check('试听 → 完整版：结论翻转时 partial 标记被清掉', () => {
+  lsStore.clear()
+  P.markPlayability('netease:q', false, undefined, true)
+  P.markPlayability('netease:q', true, 'netease-meting')
+  assert.equal(P.isKnownPartial('netease:q'), false)
+  assert.equal(P.isKnownGood('netease:q'), true)
+})
+
+check('knownBadKeys 只含失败项（能播的不进排除集）', () => {
+  lsStore.clear()
+  P.markPlayability('netease:a', false)
+  P.markPlayability('netease:b', true)
+  const bad = P.knownBadKeys()
+  assert.ok(bad.has('netease:a'))
+  assert.ok(!bad.has('netease:b'))
+})
+
+console.log('\n[13] 播放失败换歌（daily/swap）')
+
+const neverBad = () => false
+
+check('命中失败曲目 → 原地替换，位置不变', () => {
+  const songs = [song(1, 'A', '歌手1'), song(2, 'B', '歌手2'), song(3, 'C', '歌手3')]
+  const reserve = [song(10, 'X', '别人'), song(11, 'Y', '路人')]
+  const r = W.planSwap(songs, reserve, 'netease:2', neverBad)
+  assert.ok(r, '应能换')
+  assert.equal(r.songs.length, 3)
+  assert.equal(r.songs[1].id, 10, '第 2 个位置应被替补顶上')
+  assert.equal(r.reserve.length, 1, '用掉的替补要移出队列')
+})
+
+check('优先选「不同歌手」的替补（同歌手很可能一起失效）', () => {
+  const songs = [song(1, 'A', '周杰伦')]
+  const reserve = [song(10, '同歌手', '周杰伦'), song(11, '别人', '陈奕迅')]
+  const r = W.planSwap(songs, reserve, 'netease:1', neverBad)
+  assert.ok(r)
+  assert.equal(r.added.artists, '陈奕迅')
+})
+
+check('不会补进已在列表里的歌（id 与歌名+歌手双键）', () => {
+  const songs = [song(1, 'A', '甲'), song(2, 'B', '乙')]
+  // id 不同但同名同歌手 → 视作同一首
+  const reserve = [song(9, 'A', '甲'), song(10, 'C', '丙')]
+  const r = W.planSwap(songs, reserve, 'netease:1', neverBad)
+  assert.ok(r)
+  assert.equal(r.added.name, 'C')
+})
+
+check('跳过已知播不了的替补', () => {
+  const songs = [song(1, 'A', '甲')]
+  const reserve = [song(10, '坏', '乙'), song(11, '好', '丙')]
+  const r = W.planSwap(songs, reserve, 'netease:1', (k) => k === 'netease:10')
+  assert.ok(r)
+  assert.equal(r.added.name, '好')
+})
+
+check('没有替补 → 返回 null（保留原曲，不报错）', () => {
+  const songs = [song(1, 'A', '甲')]
+  assert.equal(W.planSwap(songs, [], 'netease:1', neverBad), null)
+})
+
+check('失败曲目不在列表里 → 返回 null（用户在别处点的歌）', () => {
+  const songs = [song(1, 'A', '甲')]
+  assert.equal(W.planSwap(songs, [song(10, 'X', '乙')], 'netease:999', neverBad), null)
+})
+
+check('有完整版替补时，不拿「只有试听」的顶上', () => {
+  const songs = [song(1, 'A', '甲')]
+  const reserve = [song(10, '试听', '乙'), song(11, '完整', '丙')]
+  const partial = (k) => k === 'netease:10'
+  const r = W.planSwap(songs, reserve, 'netease:1', neverBad, partial)
+  assert.ok(r)
+  assert.equal(r.added.name, '完整', '应跳过只有试听的替补')
+})
+
+check('替补全是试听时仍然用它（总比空着强）', () => {
+  const songs = [song(1, 'A', '甲')]
+  const reserve = [song(10, '试听1', '乙'), song(11, '试听2', '丙')]
+  const r = W.planSwap(songs, reserve, 'netease:1', neverBad, () => true)
+  assert.ok(r, '不能因为全是试听就放弃换歌')
+  assert.equal(r.added.name, '试听1')
+})
+
+check('换歌后列表仍然没有重复曲目', () => {
+  const songs = [song(1, 'A', '甲'), song(2, 'B', '乙'), song(3, 'C', '丙')]
+  const reserve = [song(10, 'D', '丁'), song(11, 'E', '戊')]
+  let cur = songs
+  let res = reserve
+  for (const k of ['netease:2', 'netease:3']) {
+    const r = W.planSwap(cur, res, k, neverBad)
+    if (!r) break
+    cur = r.songs
+    res = r.reserve
+  }
+  const keys = new Set(cur.map((s) => `${s.source}:${s.id}`))
+  assert.equal(keys.size, cur.length, '出现了重复曲目')
 })
 
 await rm(dir, { recursive: true, force: true })

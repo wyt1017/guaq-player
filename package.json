@@ -2,7 +2,7 @@
   "name": "liquid-glass-player",
   "productName": "GUAQ",
   "private": true,
-  "version": "1.8.0",
+  "version": "1.9.0",
   "type": "module",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -22,14 +22,26 @@
     "pack:dir": "node node_modules/electron-builder/cli.js --dir --publish never",
     "diagnose": "node scripts/diagnose-playback.mjs",
     "stem:smoke": "node scripts/stem-smoke.mjs",
+    "alt:smoke": "node scripts/alt-pick-smoke.mjs",
     "fx:verify": "node scripts/fx-verify.mjs",
     "daily:verify": "node scripts/daily-verify.mjs",
+    "daily:e2e": "node scripts/daily-e2e.mjs",
     "stats:verify": "node scripts/stats-verify.mjs",
-    "spectrum:verify": "node scripts/spectrum-verify.mjs"
+    "migrate:verify": "node scripts/verify-migration.mjs",
+    "spectrum:verify": "node scripts/spectrum-verify.mjs",
+    "play:verify": "node scripts/playback-race-verify.mjs",
+    "hq:verify": "node scripts/hq-ready-event-verify.mjs",
+    "queue:verify": "node scripts/queue-order-verify.mjs",
+    "mini:verify": "node scripts/mini-verify.mjs",
+    "mini:smoke": "node scripts/mini-window-smoke.mjs",
+    "rescue:verify": "node scripts/rescue-verify.mjs",
+    "rescue:budget": "node scripts/rescue-budget-verify.mjs",
+    "db:check": "node scripts/db-check.mjs"
   },
   "dependencies": {
     "@meting/core": "^1.6.1",
     "aes-js": "^3.1.2",
+    "koffi": "^3.3.8",
     "lucide-react": "^0.511.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
@@ -67,7 +79,13 @@
       "dist/**/*",
       "!dist/bg-presets/**",
       "dist-electron/**/*",
+      "node_modules/koffi/**/*",
+      "node_modules/@koromix/**/*",
       "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/koffi/**",
+      "node_modules/@koromix/**"
     ],
     "win": {
       "target": [

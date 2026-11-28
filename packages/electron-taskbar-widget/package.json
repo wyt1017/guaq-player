@@ -1,0 +1,40 @@
+{
+  "name": "electron-taskbar-widget",
+  "version": "0.1.0",
+  "description": "Dock Electron windows into the Windows taskbar: locate the taskbar, find its blank areas, set owner/z-order, read the taskbar theme.",
+  "keywords": [
+    "electron",
+    "taskbar",
+    "windows",
+    "widget",
+    "mini-player",
+    "ffi",
+    "koffi"
+  ],
+  "type": "commonjs",
+  "main": "index.cjs",
+  "types": "index.d.ts",
+  "files": [
+    "index.cjs",
+    "index.d.ts",
+    "README.md"
+  ],
+  "os": [
+    "win32"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "koffi": "^3.3.8"
+  },
+  "peerDependencies": {
+    "electron": ">=22"
+  },
+  "peerDependenciesMeta": {
+    "electron": {
+      "optional": true
+    }
+  },
+  "license": "MIT"
+}

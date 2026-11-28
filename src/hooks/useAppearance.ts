@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { WEB_BG_VIDEOS, webBgValue, webBgVideo } from '../lib/bgPresets'
+import { WEB_BG_PRESETS, webBgValue, webBgPreset } from '../lib/bgPresets'
 import { scopedKey } from '../lib/accountScope'
 
 /**
@@ -42,9 +42,9 @@ const BG_MODES: BgMode[] = ['blob', 'cover', 'wave', 'custom']
     这里只做「历史脏数据不炸 UI」的兜底校验，真正的安全边界在主进程。 */
 const BG_FILE_RE = /^[a-z0-9_-]+\.(jpg|jpeg|png|webp|mp4|webm)$/i
 
-/** customBg 合法性：Web 内置视频（web:<id>）或桌面端文件名 */
+/** customBg 合法性：Web 内置素材（web:<id>）或桌面端文件名 */
 function bgValueValid(v: string): boolean {
-  return v.startsWith('web:') ? webBgVideo(v) !== null : BG_FILE_RE.test(v)
+  return v.startsWith('web:') ? webBgPreset(v) !== null : BG_FILE_RE.test(v)
 }
 
 function defaults(): Appearance {
@@ -122,7 +122,7 @@ export function useAppearance() {
       // 会以为按钮坏了（桌面端空选择则保留「去图库里挑」的引导态）。
       const isDesktop = typeof window !== 'undefined' && !!window.guaq
       if (bgMode === 'custom' && !prev.customBg && !isDesktop) {
-        next = { ...next, customBg: webBgValue(WEB_BG_VIDEOS[0].id) }
+        next = { ...next, customBg: webBgValue(WEB_BG_PRESETS[0].id) }
       }
       applyToDom(next)
       persist(next)

@@ -70,6 +70,39 @@ export async function fetchSimilarSongs(id: number | string): Promise<Song[]> {
   }))
 }
 
+/**
+ * 酷狗「今日风格日推」（服务端 `type=kgStyle`）。
+ *
+ * 本地曲库没有 genre 字段，这条是「曲风维度」的主数据源：每个标签每天 28~30 首，
+ * 匿名可用、自带 `hash`（酷狗播放主键）与时长，所以候选可以直接以 `source:'kugou'`
+ * 参与播放，不必先做网易 id 映射。
+ *
+ * 与 `searchSongs` 的分层一致：本函数据只负责「把上游结构规整成 Song」，
+ * 「用哪几个标签」在 `lib/kugouTags.ts`。
+ */
+export async function fetchKugouStyleSongs(tags: string[]): Promise<Song[]> {
+  const list = tags.map((t) => t.trim()).filter(Boolean)
+  if (list.length === 0) return []
+  const json = await musicJson<
+    Array<{
+      id: string
+      name?: string
+      artist?: string[]
+      duration?: number
+      cover?: string
+    }>
+  >({ server: 'kugou', type: 'kgStyle', tags: list.join(','), token: MUSIC_TOKEN })
+  if (!Array.isArray(json)) throw new Error('kgStyle upstream error')
+  return json.map((s) => ({
+    id: s.id,
+    name: s.name || '',
+    artists: (s.artist ?? []).join(', '),
+    duration: s.duration && s.duration > 0 ? s.duration : undefined,
+    cover: s.cover || undefined,
+    source: 'kugou',
+  }))
+}
+
 /** 读取某个排行榜（榜即官方歌单）的完整歌曲列表 */
 export async function fetchToplistSongs(id: number): Promise<Song[]> {
   const json = await musicJson<
@@ -118,7 +151,7 @@ export async function fetchSongUrl(song: Song): Promise<UrlResult> {
       console.debug(
         `[dbg] resolveAudio 返回 ok=${r.ok} reason=${r.reason ?? 'n/a'} path=${r.path ?? '(无)'}`,
       )
-      if (r.ok && r.path) return { url: guaq.audioUrl(r.path) }
+      if (r.ok && r.path) return { url: guaq.audioUrl(r.path), degraded: r.degraded }
       return { url: null, reason: r.reason ?? 'upstream' }
     } catch {
       // IPC 本身失败（主进程未响应/通道异常）属于传输层问题，归 network。

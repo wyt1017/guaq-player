@@ -1,8 +1,8 @@
 // 听歌时长的云端上报。
 //
 // 上报的是「当日累计」而不是「增量」：云端按 (user_id, day) 主键 upsert 覆盖，
-// 同一个值传多少次结果都一样。这是**幂等**的关键 —— 断网恢复、定时器重叠、
-// 手动点同步、切换页面重复触发，都不会把时长算成两倍。
+// 同一个值传多少次结果都一样。这是**幂等**的关键 —— 断网恢复、手动点同步、
+// 重复触发、启动补报，都不会把时长算成两倍。
 //
 // 已知限制（有意为之，不是遗漏）：
 //   同一账号在两台设备上同时听歌时，两边各自上报「自己这一天的累计」，
@@ -11,25 +11,71 @@
 //   但那要额外验证 RLS 与函数授权，属于第二阶段的事。
 //   在这里选择覆盖而不是累加，是因为「少算一点」远好于「算成两倍」。
 //
-// 节流：签名（日期+秒数+次数+曲目数）没变就不发。播放器长时间挂在后台时，
-// 一天能省掉上百次无意义请求，而免费环境每月只有 15 万次数据库调用额度。
+// 节流：签名（日期+秒数+次数+曲目数）没变就不发 —— 手动连点「立即同步」也只会发一次。
+// 注意：真正的开销不是「请求次数」而是「唤醒数据库的次数」，所以自动上报只剩启动那一次。
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { cloudBridge } from '../lib/cloud'
-import { getAllDailyRows, getTodayRow, getTodayTopSongs } from '../lib/playStats'
+import { getAllDailyRows, getTodayRow } from '../lib/playStats'
 import { scopedKey } from '../lib/accountScope'
 
 /**
- * 定时上报间隔：5 分钟。
+ * 上报策略：**只在应用启动时报一次，完全没有定时器**（2026-11 二次调整）。
  *
- * 为什么不是 60 秒：免费环境每月 15 万次数据库调用，60 秒一次单人就吃掉
- * 4.3 万次/月 —— 几个人一起用就会撞上限，而这条链路停掉是静默的
- * （用户只看到「上报失败」）。5 分钟把占用降到 ~8600 次/月，够十来人用。
+ * 为什么把定时器整个拿掉：
+ *   云开发改成资源点计费后，实测成本几乎全是「实例冷启动」——
+ *   每次唤醒约 340 核秒 ≈ **32 点**，跟这一次传了几行数据完全无关
+ *   （库里只有 17 行照样这个价）。所以「多久报一次」等于「一天唤醒几次」。
+ *   原来 5 分钟一次时，一个人一天听 2 小时就是 24 次唤醒 ≈ 768 点，
+ *   一个月 3000 点的免费额度一个人就吃光。
  *
- * 代价是后台看到的「今日时长」最多滞后 5 分钟。用两个补偿点换回来：
- * 切到后台/最小化时补报一次（见下面的 visibilitychange），
- * 以及账号面板里的「立即同步时长」手动按钮。
+ *   改成启动时报一次之后：
+ *     · 每人每天只碰 1 次数据库（≈32 点），比定时方案再省 2/3
+ *     · **数据一点都不丢**：上报的是「当日累计」而不是增量，云端按 (user_id, day)
+ *       主键覆盖写。用户听三小时全程不报，下次打开应用时 `pushNow(true)`
+ *       会把当天总数整份补上去。本地 localStorage 才是真身，云端只是镜像。
+ *     · 代价：后台看板的「今日时长」会滞后到「用户下次打开应用」。
+ *       对「当天累计」这种指标没有实际损失，只是看不到「此刻正在听」。
+ *
+ * 顺带一起删掉的还有 `visibilitychange` 补报（切后台就写一次库）——
+ * 它同样是一次全新唤醒，而收益只是让数字早几分钟到云端，不值得。
+ *
+ * 仍然保留的手动路径：账号面板的「立即同步时长」走 `pushNow(true)`，
+ * 需要立刻把数据推上去时随时可用；「回填历史」同理。
  */
-const PUSH_INTERVAL_MS = 5 * 60_000
+
+/**
+ * 开发期自动上报开关。
+ *
+ * **为什么需要这个开关**（2026-11 实测复盘）：
+ *   改 bug 时一天要重启十几次应用，而每次启动都会做两件事 ——
+ *   `pushNow(true)`（强制上报，绕过节流）和 `pushProfile` 的 2 秒防抖写。
+ *   云开发按 CU（CPU 时间）计费后，一次实例冷启动约 480 核秒 ≈ **45 点**。
+ *   于是「改一个 UI bug → 重启看一眼」重复 10 次，就是 450 点 ——
+ *   比挂机听一整天歌还贵，而这段时间你根本没在测云同步。
+ *
+ * 默认行为：开发期（vite dev / dev:desktop）**关闭**，打包版恒为开启。
+ * 需要验证云同步时，在渲染进程控制台执行一行即可临时打开：
+ *     localStorage.setItem('guaq.cloud.auto', '1')
+ *     localStorage.removeItem('guaq.cloud.auto')   // 验完关回去
+ *
+ * 注意两点：
+ *   ① 只关「自动」，「立即同步时长」「备份收藏」这些手动按钮照常可用；
+ *   ② 判断 dev 的写法必须让 **字面上出现 `import.meta.env.DEV`**（不加 `?.`）：
+ *      Vite 的 define 是文本替换，`import.meta.env?.DEV` 匹配不到，会退化成
+ *      运行期变量，生产包里这段就 tree-shake 不掉。本项目没引 vite/client 类型，
+ *      所以用类型断言包一层（与 engine.ts 的 IS_DEV 完全一致）。
+ */
+const AUTO_PUSH = (() => {
+  // 同 engine.ts 的 IS_DEV：本项目没引 vite/client 类型，用断言把 import.meta.env 取出来。
+  // 关键在于 **字面上仍写着 `import.meta.env.DEV`**，Vite 的 define 才能命中并替换成常量。
+  const isDev = (import.meta as unknown as { env: { DEV: boolean } }).env.DEV
+  if (!isDev) return true
+  try {
+    return localStorage.getItem('guaq.cloud.auto') === '1'
+  } catch {
+    return false
+  }
+})()
 
 /** 历史回填标记（按账号分仓存储）：只用来省掉重复请求，不是正确性依赖 */
 const BACKFILL_FLAG = 'guaq.cloud.backfilled'
@@ -63,7 +109,7 @@ export function useCloudSync({
       if (!loggedIn) return
       const bridge = cloudBridge()
       if (!bridge) return
-      // 同一时刻只允许一个上报在飞：定时器与「切后台」可能同时触发
+      // 同一时刻只允许一个上报在飞（手动按钮与启动上报可能撞在一起）
       if (busy.current) return
 
       const row = getTodayRow()
@@ -72,16 +118,12 @@ export function useCloudSync({
 
       busy.current = true
       try {
-        const res = await bridge.pushDaily({
-          ...row,
-          // 只传前 10 首：云端存的是「各用户前 10 的并集」，不是全量曲目明细
-          topSongs: getTodayTopSongs(10),
-        })
+        const res = await bridge.pushDaily(row)
         if (res.ok) {
           lastSig.current = sig
           setState({ lastPushAt: Date.now(), lastError: null })
         } else {
-          // 失败不改签名：下次定时器会重试同一个值
+          // 失败不改签名：下次手动上报会重试同一个值
           setState((s) => ({ ...s, lastError: res.error ?? '上报失败' }))
         }
       } catch (e) {
@@ -98,19 +140,12 @@ export function useCloudSync({
       lastSig.current = ''
       return
     }
-    // 登录后立刻补一次：否则刚登录的两小时里后台看不到任何数据
+    // 开发期默认不自动上报（见 AUTO_PUSH）：改 bug 反复重启会把额度烧在冷启动上。
+    // 手动「立即同步时长」走 pushNow，不受这里影响。
+    if (!AUTO_PUSH) return
+    // 全部自动上报就这一个点：启动时把「当天累计」整份写一次。
+    // 没有定时器、没有切后台补报 —— 见文件头「上报策略」注释，理由是不丢数据但能省掉唤醒。
     void pushNow(true)
-    const timer = setInterval(() => void pushNow(), PUSH_INTERVAL_MS)
-    // 切到后台/最小化时补一次：Electron 后台会节流定时器，
-    // 只靠 setInterval 会让「听了一小时然后最小化」的时长迟迟不上报
-    const onVisibility = () => {
-      if (document.visibilityState === 'hidden') void pushNow()
-    }
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => {
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', onVisibility)
-    }
   }, [loggedIn, pushNow])
 
   /**
@@ -122,6 +157,7 @@ export function useCloudSync({
    */
   useEffect(() => {
     if (!loggedIn) return
+    if (!AUTO_PUSH) return
     const bridge = cloudBridge()
     if (!bridge) return
     // 防抖：连续收藏/取消收藏时不要每次都打一次接口
@@ -161,6 +197,7 @@ export function useCloudSync({
   // 登录后自动回填一次（每个账号在每台设备上只跑一次）
   useEffect(() => {
     if (!loggedIn) return
+    if (!AUTO_PUSH) return
     // 读取标记失败（隐私模式）时直接不跑，避免每次都尝试回填
     let done: boolean
     try {

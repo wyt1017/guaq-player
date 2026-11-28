@@ -2,7 +2,7 @@
 // 各模块职责：window(主窗口/窗口控制) · tray(托盘) · lyricWindow(桌面歌词) ·
 // musicHost(音乐 API/封面代理) · audioResolve(取源落地) · mediaProtocol(guaq-media 协议) ·
 // audioCache(音频缓存) · log(日志)。
-import { app, BrowserWindow, nativeImage } from 'electron'
+import { app, BrowserWindow, ipcMain, nativeImage } from 'electron'
 import { join } from 'node:path'
 import { registerMediaProtocol } from './mediaProtocol'
 import { registerBackgroundIpc } from './background'
@@ -18,8 +18,15 @@ import {
   registerWindowControlIpc,
   setMainWindowCloseHook,
 } from './window'
-import { createTray } from './tray'
+import { createTray, refreshTrayMiniState, setMiniTaskbarAccess, updateTrayPlayback } from './tray'
 import { closeLyricWindow, registerLyricShortcuts } from './lyricWindow'
+import {
+  autoStartMiniTaskbar,
+  destroyMiniTaskbar,
+  isMiniTaskbarVisible,
+  setMiniVisibilityListener,
+  toggleMiniTaskbar,
+} from './miniTaskbar'
 
 // 本机（部分 Windows 显卡/驱动）Chromium GPU 合成器存在缺陷：窗口被遮挡后
 // 恢复时只更新左上角局部区域，其余区域停留黑帧。改用 GPU 光栅 + 软件合成，
@@ -59,11 +66,30 @@ app.whenReady().then(() => {
   registerMusicHostIpc()
   registerCloudIpc()
   registerWindowControlIpc()
-  // 主窗关闭时把桌面歌词浮窗一并关掉；否则只剩浮窗这一个独立置顶窗口存在，
-  // window-all-closed 不会触发，音乐随主窗渲染层销毁而停、歌词却还浮在桌面上。
-  setMainWindowCloseHook(() => closeLyricWindow())
+  // 托盘播放状态更新：渲染层切歌/暂停时通知主进程刷新菜单和 tooltip。
+  // payload 必须判空：跨进程消息不做运行时校验，渲染端传 null 时直接解构
+  // 会在主进程抛异常（主进程异常不像渲染层有 ErrorBoundary 兜）。
+  ipcMain.on(
+    'tray:update',
+    (_e, payload: { title?: string; artist?: string; playing?: boolean } | null) => {
+      updateTrayPlayback(payload?.title ?? '', payload?.artist ?? '', !!payload?.playing)
+    },
+  )
+  // 主窗关闭时把桌面歌词浮窗与任务栏快捷播控一并关掉；否则只剩这些独立置顶窗口
+  // 存在，window-all-closed 不会触发，音乐随主窗渲染层销毁而停、浮窗却还留在桌面上。
+  // 用 destroy 而不是 close：close 会把用户偏好写成「已停用」，下次启动就不自动开了。
+  setMainWindowCloseHook(() => {
+    closeLyricWindow()
+    destroyMiniTaskbar()
+  })
   createWindow()
   createTray()
+  // 托盘菜单里的开关（注入而非互相 import，避免模块循环依赖）
+  setMiniTaskbarAccess({ visible: isMiniTaskbarVisible, toggle: toggleMiniTaskbar })
+  // 小窗自身显隐变化（✕ 停用 / 无空白格自动隐藏 / 重新停靠）时同步托盘勾选态
+  setMiniVisibilityListener(refreshTrayMiniState)
+  // 任务栏快捷播控：按偏好自动开启（用户点过小窗 ✕ 则记住关闭），不依赖主界面是否可见
+  autoStartMiniTaskbar()
   registerLyricShortcuts()
 
   // macOS：点击 Dock 图标时若无窗口则新建；并设置 Dock 图标

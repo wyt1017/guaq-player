@@ -29,13 +29,20 @@ function getPresetsDir(): string {
   return join(__dirname, 'assets', 'bg-presets')
 }
 
-/** 内置预设清单：file 是安装包内的 ASCII 文件名，name 是界面展示名 */
+/** 内置预设清单：file 是安装包内的 ASCII 文件名，name 是界面展示名。
+    文件名必须 ASCII（跨平台/打包安全），中文名只作展示。
+    图片与视频混排由 bgTypeInfo 判定（扩展名白名单），这里不区分。 */
 const PRESETS: { file: string; name: string }[] = [
   { file: 'preset-gojo.mp4', name: '五条悟' },
   { file: 'preset-silhouette.mp4', name: '剪影' },
   { file: 'preset-moonlit.mp4', name: '月夜' },
   { file: 'preset-genshin.mp4', name: '原神' },
   { file: 'preset-gloom.mp4', name: '丧系' },
+  { file: 'preset-headphone.jpg', name: '潮流耳机' },
+  { file: 'preset-halo.mp4', name: '天使光环' },
+  { file: 'preset-city.mp4', name: '城市夜景' },
+  { file: 'preset-portrait.jpg', name: '名画肖像' },
+  { file: 'preset-storm.jpg', name: '星海乌云' },
 ]
 
 /** 扩展名 → { MIME, 类型 }。既是导入白名单，也是 guaq-media://bg 的 content-type 表 */
@@ -141,9 +148,7 @@ export function registerBackgroundIpc(): void {
     const r = await dialog.showOpenDialog(win as BrowserWindow, {
       title: '选择背景图片或视频',
       properties: ['openFile'],
-      filters: [
-        { name: '图片 / 视频', extensions: ['jpg', 'jpeg', 'png', 'webp', 'mp4', 'webm'] },
-      ],
+      filters: [{ name: '图片 / 视频', extensions: ['jpg', 'jpeg', 'png', 'webp', 'mp4', 'webm'] }],
     })
     if (r.canceled || r.filePaths.length === 0) return { ok: false, error: '已取消' }
     const src = r.filePaths[0]

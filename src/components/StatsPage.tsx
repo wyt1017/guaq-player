@@ -1,14 +1,16 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   Activity,
   BarChart3,
   CalendarDays,
   Clock,
+  Cloud,
   Flame,
   HardDrive,
   Mic2,
   RefreshCw,
+  Settings2,
   Trash2,
   TrendingUp,
 } from 'lucide-react'
@@ -20,19 +22,17 @@ import type { ArtistEntry, DailyPoint, PlayStatsEntry, StatsReport } from '../li
 import { backfillCovers } from '../lib/coverBackfill'
 import CoverThumb from './CoverThumb'
 import ListeningMap from './ListeningMap'
-import AccountPanel from './AccountPanel'
-import type { useAccount } from '../hooks/useAccount'
-import type { useCloudSync } from '../hooks/useCloudSync'
+
+/** 账号面板已搬到设置页；这里只保留一个跳转入口，避免两处各渲染一份。 */
+interface StatsPageProps {
+  onOpenSettings: () => void
+}
 
 /**
- * 账号与同步状态由 App 传入，而不是这里自己再调一次 useAccount/useCloudSync：
- * 那两个 hook 各自带状态与定时器，重复实例会变成「两个定时器一起上报」，
- * 等于凭空把免费额度消耗翻倍。
+ * 统计页的滚动位置（进程内记忆）。
+ * 这页很长，用户常滚到「歌手/云端同步」再切去别处；不记的话每次回来都回到顶部。
  */
-interface StatsPageProps {
-  account: ReturnType<typeof useAccount>
-  sync: ReturnType<typeof useCloudSync>
-}
+let lastStatsScrollTop = 0
 
 /** 字节数 → 人类可读（1.0 GB / 234.5 MB / 512 KB） */
 function fmtBytes(n: number): string {
@@ -301,7 +301,7 @@ function TodaySpotlight({
             <b className="truncate">{song.name}</b>
             <em className="truncate">{song.artist || '未知歌手'}</em>
             <i className="spot-meta">
-              {song.plays} 次 · 约 {fmtDuration(song.seconds)}
+              听完 {song.plays} 次 · 约 {fmtDuration(song.seconds)}
             </i>
           </span>
         </button>
@@ -316,7 +316,7 @@ function TodaySpotlight({
         </span>
         <span className="spot-fact">
           <b>{todayCount}</b>
-          <em>今日播放</em>
+          <em>今日有效播放</em>
         </span>
         <span className="spot-fact">
           <b>{songCount}</b>
@@ -436,7 +436,7 @@ function CacheCard() {
  * 并到同一行的多栏里，既填满宽度，也把「今天 / 趋势 / 作息 / 排行」四种
  * 视角分层摆开，一屏能读完。
  */
-export default function StatsPage({ account, sync }: StatsPageProps) {
+export default function StatsPage({ onOpenSettings }: StatsPageProps) {
   const { queue, favorites, playlists, loadAndPlay } = usePlayer()
   // 惰性初值直接读一次统计：避免在 effect 体内同步 setState（会触发级联渲染，
   // 也是 react-hooks/set-state-in-effect 报的那条）。effect 只负责起定时器。
@@ -445,6 +445,14 @@ export default function StatsPage({ account, sync }: StatsPageProps) {
   const { summary: stats, map, digest } = report
   // 无法播放时的可见反馈（否则点击像坏掉一样毫无动静）
   const [tip, setTip] = useState('')
+  const scrollerRef = useRef<HTMLDivElement>(null)
+
+  // 用 layout effect 在首帧绘制前恢复滚动位置，避免「先闪一下顶部再跳回去」。
+  // StrictMode 下会跑两遍，但写入的是同一个值，无副作用。
+  useLayoutEffect(() => {
+    const el = scrollerRef.current
+    if (el) el.scrollTop = lastStatsScrollTop
+  }, [])
 
   useEffect(() => {
     // 播放中每 5 秒刷新一次时长，让「今日已听」随收听实时增长
@@ -507,7 +515,13 @@ export default function StatsPage({ account, sync }: StatsPageProps) {
 
   return (
     <section className="page stats-page">
-      <div className="scroller">
+      <div
+        className="scroller"
+        ref={scrollerRef}
+        onScroll={(e) => {
+          lastStatsScrollTop = e.currentTarget.scrollTop
+        }}
+      >
         <div className="page-pad stats-pad">
           <header className="stats-head">
             <div className="stats-head-row">
@@ -526,7 +540,11 @@ export default function StatsPage({ account, sync }: StatsPageProps) {
               </button>
             </div>
             <p className="stats-head-sub">
-              本地记录，仅存于本机 · 不上传
+              {/* 原句是「本地记录，仅存于本机 · 不上传」，但同一屏下方就有
+                  「上传本机历史 / 备份收藏与歌单 / 从云端恢复」，且登录状态下
+                  当日时长每 5 分钟自动上报一次（useCloudSync）——两句话互相打脸。
+                  改成如实描述：默认存本机，登录后同步。 */}
+              听歌记录默认存本机 · 登录后每 5 分钟同步当日累计
               <em className="stats-head-tip">
                 （数据实时记录，本页每 5 秒自动刷新，也可点右上角刷新）
               </em>
@@ -541,17 +559,20 @@ export default function StatsPage({ account, sync }: StatsPageProps) {
 
           {/* 第一行：四个关键数字 */}
           <div className="stats-kpi">
+            {/* 两个口径同时给：`plays` 是达标后才计的有效播放，`starts` 是点开次数。
+                只显示其中一个都会让人误解——只显示点开显得「听了这么多」，
+                只显示有效播放会让人以为「次数怎么突然变少了」。 */}
             <KpiCard
               icon={<Flame size={14} strokeWidth={2} />}
               label="今日已听"
               value={fmtDuration(stats.todaySeconds)}
-              sub={`${stats.todayPlayCount} 次播放`}
+              sub={`点开 ${stats.todayStartCount} 次 · 听完 ${stats.todayPlayCount} 次`}
             />
             <KpiCard
               icon={<Clock size={14} strokeWidth={2} />}
               label="累计收听"
               value={fmtDuration(stats.totalSeconds)}
-              sub={`共 ${stats.totalPlayCount} 次播放`}
+              sub={`点开 ${stats.totalStartCount} 次 · 听完 ${stats.totalPlayCount} 次`}
             />
             <KpiCard
               icon={<CalendarDays size={14} strokeWidth={2} />}
@@ -648,8 +669,23 @@ export default function StatsPage({ account, sync }: StatsPageProps) {
             </section>
           </div>
 
-          {/* 第五行：云端同步（账号登录/注册在启动门禁里，这里只管状态与手动操作） */}
-          <AccountPanel account={account} sync={sync} favorites={favorites} playlists={playlists} />
+          {/* 第五行：账号面板已搬到设置页「账号与数据」，这里只留一个明确入口。
+              不直接嵌 AccountPanel：那会让同一个面板在应用里出现两份。 */}
+          <section className="stats-panel glass-soft">
+            <header className="panel-head">
+              <h2 className="panel-title">
+                <Cloud size={14} strokeWidth={2} />
+                账号与云同步
+              </h2>
+              <p className="panel-sub">登录、同步与偏好备份已移至设置页</p>
+            </header>
+            <div className="account-panel-body">
+              <button type="button" className="account-btn primary" onClick={onOpenSettings}>
+                <Settings2 size={14} strokeWidth={2} />
+                打开设置
+              </button>
+            </div>
+          </section>
         </div>
       </div>
     </section>

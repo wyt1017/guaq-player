@@ -28,6 +28,11 @@ export interface AudioResolveResult {
   /** 本地文件字节数 */
   size?: number
   error?: string
+  /**
+   * 本次给的是「先出声」的降级音质（高品质档下先用标准档起播，目标音质转后台缓存）。
+   * 界面据此提示「本次为标准音质，高品质就绪后自动切换」，不能静默降级。
+   */
+  degraded?: boolean
 }
 
 /**

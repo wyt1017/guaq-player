@@ -1,5 +1,26 @@
 // preload：唯一的主进程桥。只暴露白名单 API，不把 ipcRenderer 本身交出去。
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+
+/** 托盘菜单能发出的播放控制命令 */
+type TrayCommand = 'play-pause' | 'next' | 'prev'
+
+/** 任务栏快捷播控：主窗 → 小窗的展示数据 */
+export interface MiniTaskbarPayload {
+  title: string
+  artist: string
+  cover: string
+  playing: boolean
+  liked: boolean
+}
+
+/** 任务栏快捷播控：小窗 → 主窗的播放指令 */
+export type MiniTaskbarCommand = 'prev' | 'next' | 'toggle' | 'like'
+
+/** 任务栏快捷播控形态 */
+export type MiniTaskbarMode = 'docked' | 'free'
+
+/** 任务栏快捷播控主题（取自任务栏深浅色） */
+export type MiniTaskbarTheme = 'dark' | 'light'
 
 export interface MediaPayload {
   ok: boolean
@@ -33,6 +54,19 @@ export interface AudioResolvePayload {
   via?: string
   size?: number
   error?: string
+  /** true = 本次为标准音质起播，高品质版本正在后台落盘（就绪后自动切源） */
+  degraded?: boolean
+}
+
+/** 高品质后台落盘完成：通知渲染层当前曲可以在不中断播放的前提下切源 */
+export interface AudioHqReadyPayload {
+  /** 平台 id（与 resolveAudio 入参同形，字符串化后跨 IPC） */
+  id: string
+  /** 平台来源，必须与当前曲身份一起匹配，避免同 id 跨平台串歌 */
+  source: string
+  quality: 'high' | 'lossless'
+  /** 已包成 guaq-media://local 的可播放地址，不把本地路径暴露给页面 */
+  url: string
 }
 
 /** 背景图导入结果。ok=false 且 error 为空表示用户取消了对话框 */
@@ -60,6 +94,8 @@ export interface CloudSessionInfo {
   loggedIn: boolean
   uid?: string
   username?: string
+  /** 注册时填的邮箱（升级前建立的会话没有该字段） */
+  email?: string
   /** 毫秒时间戳，可用于提示「登录即将过期」 */
   expiresAt?: number
 }
@@ -80,8 +116,6 @@ export interface CloudDailyRow {
   plays: number
   songs: number
   hours: number[]
-  /** 当天播放最多的前 10 首（后台「今日最常听」用） */
-  topSongs?: Array<{ key?: string; name: string; artist?: string; plays: number; seconds?: number }>
 }
 
 /** 资料行可变字段（只传变化的部分） */
@@ -132,6 +166,31 @@ const api = {
   audioUrl: (path: string): string => `${MEDIA_SCHEME}://local?path=${encodeURIComponent(path)}`,
 
   /**
+   * 订阅「当前曲的高品质版本已在后台落盘完成」。
+   *
+   * 主进程只发 id/source/quality/path；这里立刻把 path 包成 guaq-media 地址，
+   * 页面拿不到本地绝对路径。返回取消订阅函数，供 StrictMode / 热更新清理。
+   */
+  onAudioHqReady: (cb: (payload: AudioHqReadyPayload) => void): (() => void) => {
+    const handler = (
+      _e: IpcRendererEvent,
+      p: { id?: unknown; source?: unknown; quality?: unknown; path?: unknown } | null,
+    ): void => {
+      if (!p || typeof p.path !== 'string' || !p.path) return
+      cb({
+        id: String(p.id ?? ''),
+        source: String(p.source ?? 'netease'),
+        quality: p.quality === 'lossless' ? 'lossless' : 'high',
+        url: `${MEDIA_SCHEME}://local?path=${encodeURIComponent(p.path)}`,
+      })
+    }
+    ipcRenderer.on('audio:hq-ready', handler)
+    return () => {
+      ipcRenderer.removeListener('audio:hq-ready', handler)
+    }
+  },
+
+  /**
    * 查询音频缓存占用（字节 / 文件数）。Web 预览无主进程，调用方需自行降级。
    */
   cacheUsage: (): Promise<{ bytes: number; count: number }> => ipcRenderer.invoke('cache:usage'),
@@ -149,6 +208,163 @@ const api = {
   minimize: (): Promise<void> => ipcRenderer.invoke('win:minimize'),
   toggleMaximize: (): Promise<boolean> => ipcRenderer.invoke('win:toggle-maximize'),
   close: (): Promise<void> => ipcRenderer.invoke('win:close'),
+
+  // ── 系统托盘 ──
+  /** 更新托盘菜单和 tooltip 的播放状态（切歌/暂停时调用） */
+  trayUpdate: (payload: { title: string; artist: string; playing: boolean }): void => {
+    ipcRenderer.send('tray:update', payload)
+  },
+  /**
+   * 订阅托盘菜单命令（上一首/暂停继续/下一首），返回取消订阅函数。
+   *
+   * 必须真的返回 removeListener：渲染层的 effect 拿它做清理。
+   * 不返回的话，StrictMode 双挂载（开发期）会留下两个监听器 ——
+   * 点「暂停/继续」执行两次互相抵消（表现为点了没反应），「下一首」跳两首。
+   */
+  onTrayCommand: (cb: (cmd: TrayCommand) => void): (() => void) => {
+    const handler = (_e: IpcRendererEvent, cmd: TrayCommand): void => cb(cmd)
+    ipcRenderer.on('tray:command', handler)
+    return () => {
+      ipcRenderer.removeListener('tray:command', handler)
+    }
+  },
+
+  // ── 任务栏快捷播控 ──
+  // 小窗是主进程内联的 HTML（非 dist 页面），复用同一份 preload。
+  // 拖拽与悬停由主进程轮询原生光标驱动，渲染层不参与——WS_EX_NOACTIVATE 的窗口
+  // 拿不到可靠的 pointer capture / :hover，交给页面做必然抖动。
+  // 歌词行整份下发一次，进度只下发时钟锚点，小窗自行插值到帧级。
+  mini: {
+    /** 主窗 → 小窗：推送歌名/歌手/封面/播放与收藏态（不含歌词与进度） */
+    update: (payload: MiniTaskbarPayload): void => {
+      ipcRenderer.send('mini:update', payload)
+    },
+    /** 小窗订阅展示数据（返回取消订阅函数，供 StrictMode 清理） */
+    onUpdate: (cb: (payload: MiniTaskbarPayload) => void): (() => void) => {
+      const handler = (_e: IpcRendererEvent, d: MiniTaskbarPayload): void => cb(d)
+      ipcRenderer.on('mini:update', handler)
+      return () => {
+        ipcRenderer.removeListener('mini:update', handler)
+      }
+    },
+    /** 小窗 → 主窗：上一首/下一首/暂停继续/收藏 */
+    command: (cmd: MiniTaskbarCommand): void => {
+      ipcRenderer.send('mini:command', cmd)
+    },
+    /** 主窗订阅小窗发来的播放指令 */
+    onCommand: (cb: (cmd: MiniTaskbarCommand) => void): (() => void) => {
+      const handler = (_e: IpcRendererEvent, cmd: MiniTaskbarCommand): void => cb(cmd)
+      ipcRenderer.on('mini:command', handler)
+      return () => {
+        ipcRenderer.removeListener('mini:command', handler)
+      }
+    },
+    /**
+     * 下发整份歌词行（切歌/歌词就绪时一次）。
+     * 小窗自己按播放时钟选行，避免主窗每 250ms 推一次字符串。
+     */
+    setLyrics: (payload: { lines: Array<{ time: number; text: string }> }): void => {
+      ipcRenderer.send('mini:lyrics', payload)
+    },
+    /** 小窗订阅歌词行 */
+    onLyrics: (
+      cb: (data: { lines: Array<{ time: number; text: string }> }) => void,
+    ): (() => void) => {
+      const handler = (
+        _e: IpcRendererEvent,
+        d: { lines: Array<{ time: number; text: string }> },
+      ): void => cb(d)
+      ipcRenderer.on('mini:lyrics', handler)
+      return () => {
+        ipcRenderer.removeListener('mini:lyrics', handler)
+      }
+    },
+    /**
+     * 下发播放时钟锚点（进度 + 播放态 + 歌词偏移）。
+     * 小窗用 Date.now() 自行插值到帧级，口径与桌面歌词一致。
+     */
+    setClock: (payload: {
+      position: number
+      playing: boolean
+      loading: boolean
+      offset: number
+    }): void => {
+      ipcRenderer.send('mini:clock', payload)
+    },
+    /** 小窗订阅播放时钟 */
+    onClock: (
+      cb: (data: { position: number; playing: boolean; loading: boolean; offset: number }) => void,
+    ): (() => void) => {
+      const handler = (
+        _e: IpcRendererEvent,
+        d: { position: number; playing: boolean; loading: boolean; offset: number },
+      ): void => cb(d)
+      ipcRenderer.on('mini:clock', handler)
+      return () => {
+        ipcRenderer.removeListener('mini:clock', handler)
+      }
+    },
+    /** 小窗订阅形态变化（停靠 / 自由） */
+    onMode: (cb: (mode: MiniTaskbarMode) => void): (() => void) => {
+      const handler = (_e: IpcRendererEvent, m: MiniTaskbarMode): void => cb(m)
+      ipcRenderer.on('mini:mode', handler)
+      return () => {
+        ipcRenderer.removeListener('mini:mode', handler)
+      }
+    },
+    /** 小窗订阅任务栏主题（深/浅） */
+    onTheme: (cb: (theme: MiniTaskbarTheme) => void): (() => void) => {
+      const handler = (_e: IpcRendererEvent, t: MiniTaskbarTheme): void => cb(t)
+      ipcRenderer.on('mini:theme', handler)
+      return () => {
+        ipcRenderer.removeListener('mini:theme', handler)
+      }
+    },
+    /**
+     * 小窗订阅悬停态。由主进程轮询原生光标下发——
+     * NOACTIVATE + transparent 窗口的 CSS :hover 不可靠。
+     */
+    onHover: (cb: (data: { hover: boolean; inDragRegion: boolean }) => void): (() => void) => {
+      const handler = (_e: IpcRendererEvent, d: { hover: boolean; inDragRegion: boolean }): void =>
+        cb(d)
+      ipcRenderer.on('mini:hover', handler)
+      return () => {
+        ipcRenderer.removeListener('mini:hover', handler)
+      }
+    },
+    /** 小窗订阅宽度档位（1=248 / 2=388，决定信息区与播控按钮的排布） */
+    onVariant: (cb: (variant: number) => void): (() => void) => {
+      const handler = (_e: IpcRendererEvent, v: number): void => cb(v)
+      ipcRenderer.on('mini:variant', handler)
+      return () => {
+        ipcRenderer.removeListener('mini:variant', handler)
+      }
+    },
+    /** 单击封面：显示并聚焦主窗（不中断播放） */
+    openMain: (): void => {
+      ipcRenderer.send('mini:open-main')
+    },
+    /**
+     * 关闭快捷播控：语义是**停用整个功能**并记住偏好（与汽水一致），
+     * 不是临时隐藏；托盘菜单可再次开启。
+     */
+    close: (): void => {
+      ipcRenderer.send('mini:close')
+    },
+    /** 设置页：读取任务栏快捷播控是否启用（看偏好，不看窗口此刻可见性） */
+    getEnabled: (): Promise<boolean> => ipcRenderer.invoke('mini:get-enabled'),
+    /** 设置页：启用/停用整个功能（内部落偏好并同步托盘） */
+    setEnabled: (enabled: boolean): Promise<boolean> =>
+      ipcRenderer.invoke('mini:set-enabled', enabled),
+    /** 订阅启用态变化（托盘、小窗 ✕ → 设置页开关） */
+    onEnabled: (cb: (enabled: boolean) => void): (() => void) => {
+      const handler = (_e: IpcRendererEvent, enabled: boolean): void => cb(enabled)
+      ipcRenderer.on('mini:enabled', handler)
+      return () => {
+        ipcRenderer.removeListener('mini:enabled', handler)
+      }
+    },
+  },
 
   // ── 自定义背景（图片/视频图库） ──
   /** 图库列表：内置预设 + 用户自加（打开自定义面板时拉取） */
@@ -170,6 +386,19 @@ const api = {
   /** 开关桌面歌词浮窗（显示/隐藏/创建） */
   lyricToggle: (): void => {
     ipcRenderer.send('lyric:toggle')
+  },
+  /** 设置页：查询浮窗是否可见 */
+  lyricGetVisible: (): Promise<boolean> => ipcRenderer.invoke('lyric:get-visible'),
+  /** 设置页：显式显示/隐藏浮窗，返回落地后的真实状态 */
+  lyricSetVisible: (open: boolean): Promise<boolean> =>
+    ipcRenderer.invoke('lyric:set-visible', open),
+  /** 订阅浮窗可见性（L / Ctrl+Shift+L / 播放页按钮 → 设置页开关） */
+  onLyricVisible: (cb: (visible: boolean) => void): (() => void) => {
+    const handler = (_e: IpcRendererEvent, visible: boolean): void => cb(visible)
+    ipcRenderer.on('lyric:visible', handler)
+    return () => {
+      ipcRenderer.removeListener('lyric:visible', handler)
+    }
   },
   /** 下发一组歌词（上一/当前/下一 + 是否播放）给主进程 → 浮窗 */
   lyricSet: (payload: { prev?: string; line?: string; next?: string; playing: boolean }): void => {
