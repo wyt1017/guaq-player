@@ -11,7 +11,18 @@ const baseTypescriptConfig = tseslint.configs.recommended
 
 export default tseslint.config(
   {
-    ignores: ['dist/**', 'dist-electron/**', 'release/**', 'node_modules/**', '.electron-data/**'],
+    // logs/ 与 .dbg/ 是运行期产物（含 daily-e2e 拷贝出的临时 bundle），
+    // 已在 .gitignore 排除，这里同步排除，避免 lint 结果随本机跑过哪些脚本而变。
+    ignores: [
+      'dist/**',
+      'dist-electron/**',
+      'release/**',
+      'release*/**',
+      'node_modules/**',
+      '.electron-data/**',
+      'logs/**',
+      '.dbg/**',
+    ],
   },
   {
     files: ['**/*.{ts,tsx}'],
