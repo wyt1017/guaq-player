@@ -1,7 +1,9 @@
 // 音乐 API 服务端：基于 @meting/core 走网易云 eapi 加密接口（Android 客户端 UA），
 // 可在 Node 侧正常搜索 / 取音源 / 取歌词，绕过老接口的跨域与海外 IP 封锁。
 //
-// 取源采用多级回退：官方 eapi → gdstudio 中继 → injahow 中继 → 网易云同名重搜。
+// 取源采用多级回退：官方 eapi → gdstudio 中继 → injahow 中继 → 网易云同名重搜
+// （同名重搜内部再分两步：候选先走官方 eapi，全部试听/空源才走 gdstudio；首轮
+// gdstudio 5xx 时，延迟 2s 用当前 id 再试一次，并与同名重搜并行赛跑）。
 // 各级都失败时返回空 url，由前端决定跳过或提示。
 
 import Meting from '@meting/core'
@@ -217,8 +219,11 @@ const GDSTUDIO_BR_LOSSLESS = 999
 // gdstudio 5xx 重试：次数与退避间隔。
 // 间隔取 300ms —— Cloudflare 的 503 多是瞬时限流窗口，短暂退避即可通过；
 // 再长只是白白拖慢「取源中…」。
-const GDSTUDIO_RETRY = 1
-const GDSTUDIO_RETRY_DELAY_MS = 300
+// 实测（2026-11-29）单次重试仍不够：热歌榜抽样里同一首 id 第一次 503、隔几秒
+// 单独请求就 3.7s 成功，说明 503 窗口比 300ms 长。改为最多 3 次、退避逐次翻倍
+// （500ms → 1000ms）；只有 5xx 才走这里，正常曲目仍是一次请求。
+const GDSTUDIO_RETRY = 2
+const GDSTUDIO_RETRY_DELAY_MS = 500
 
 /**
  * gdstudio 单次请求（不含重试）。
@@ -264,7 +269,7 @@ async function gdJson(path: string): Promise<Json | null> {
       return await gdJsonOnce(path)
     } catch {
       if (attempt >= GDSTUDIO_RETRY) return null
-      await new Promise((r) => setTimeout(r, GDSTUDIO_RETRY_DELAY_MS))
+      await new Promise((r) => setTimeout(r, GDSTUDIO_RETRY_DELAY_MS * (attempt + 1)))
     }
   }
 }
@@ -316,15 +321,20 @@ type Candidate = { url: string; via: string; br: number; size?: number }
  * 不响应 HEAD」的不确定性。该字段实测 57/57 与真实 Content-Length 完全一致；
  * 万一上游报错，下载落地后仍有一次基于真实字节数的复检兜底（audioCache.downloadTo）。
  */
+/** 直链统一成 https 并修正常见镜像域名；体检与「命中哪个版本」的比对都用它 */
+function normalizeCandidateUrl(url: string): string {
+  return url
+    .replace(/^http:\/\//, 'https://')
+    .replace('://m7c.', '://m7.')
+    .replace('://m8c.', '://m8.')
+}
+
 async function acceptCandidate(
   c: Candidate,
   durationSec: number,
 ): Promise<{ url: string; via: string } | null> {
   if (!c.url) return null
-  const url = c.url
-    .replace(/^http:\/\//, 'https://')
-    .replace('://m7c.', '://m7.')
-    .replace('://m8c.', '://m8.')
+  const url = normalizeCandidateUrl(c.url)
   const preview =
     c.size && c.size > 0
       ? isPreviewSize(c.size, durationSec, c.br)
@@ -375,6 +385,28 @@ async function injahowUrl(id: string): Promise<string> {
     return ''
   } finally {
     clearTimeout(timer)
+  }
+}
+
+/**
+ * 网易云官方 eapi 直链（指定 id）。
+ *
+ * 用于「同名重搜」的候选：候选 id 本来就是网易云 id，没有理由只走 gdstudio。
+ * 实测（2026-11-29）「海屿你」在 QQ/酷狗侧全部候选失败，但同名重搜拿到的网易云
+ * id 经官方 eapi 225ms 就能给出完整音频；旧实现只问 gdstudio，gdstudio 空源时
+ * 整首被误判为「取不到源」。官方 eapi 的受限曲仍可能只给试听，所以这里只负责
+ * 取直链，是否可用仍交给统一的 isPreviewSize 体检。
+ */
+async function neteaseEapiUrl(id: string): Promise<string> {
+  try {
+    const m = new Meting('netease')
+    patchNetease(m)
+    m.format(true)
+    const raw = await withTimeout(m.url(id, 128))
+    const url = String((JSON.parse(raw) as Json)?.url || '')
+    return /^https?:\/\//.test(url) ? url : ''
+  } catch {
+    return ''
   }
 }
 
@@ -986,6 +1018,45 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
     switch (type) {
       case 'search': {
         const limit = Number(query.get('limit') || 12)
+        if (server === 'tencent') {
+          // 腾讯：meting format(true) 会把 `interval`（秒）丢掉，只剩歌名/歌手/mid。
+          // 日推的「种子身份核验」必须靠时长（同名异版/盗版片段只能靠它区分），
+          // 所以这里与酷狗一样走 format(false) 自己组装，字段对齐 search 分支输出。
+          meting.format(false)
+          const rawText = await withTimeout(meting.search(id, { type: 1, limit }))
+          meting.format(true)
+          type TencentItem = {
+            mid?: string
+            name?: string
+            title?: string
+            interval?: number
+            singer?: Array<{ name?: string }>
+            album?: { name?: string; mid?: string }
+          }
+          let info: TencentItem[] = []
+          try {
+            info =
+              (JSON.parse(rawText) as { data?: { song?: { list?: TencentItem[] } } })?.data?.song
+                ?.list ?? []
+          } catch {
+            info = []
+          }
+          return json(
+            info
+              .map((t) => ({
+                id: String(t.mid || ''),
+                name: String(t.name || t.title || ''),
+                artist: (t.singer ?? []).map((s) => String(s.name || '')).filter(Boolean),
+                album: String(t.album?.name || ''),
+                duration: Number(t.interval) > 0 ? Number(t.interval) : 0,
+                cover: t.album?.mid
+                  ? `https://y.gtimg.cn/music/photo_new/T002R300x300M000${t.album.mid}.jpg?max_age=2592000`
+                  : '',
+                source: 'tencent',
+              }))
+              .filter((s) => s.id && s.name),
+          )
+        }
         if (server === 'kugou') {
           // 酷狗：meting format 会丢掉 album_id / duration，且其 pic() 依赖的
           // getSongInfo imgUrl 已不稳定（常返回空或歌手头像）。改用原始搜索
@@ -1227,28 +1298,129 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
     // （这正是要回退的原因），「取齐再验」等于把 8 条 × 1.3s 全付掉。
     // 分批（3 条/批）还有一个副作用上的好处：并发峰值压在 3，不容易触发
     // gdstudio 的 Cloudflare 限流（503）。
-    if (name) {
-      const altList = await altCandidates(name, artist, durationSec, id)
-      for (let i = 0; i < altList.length; i += ALT_URL_CONCURRENCY) {
-        const batch = altList.slice(i, i + ALT_URL_CONCURRENCY)
-        // catch 兜底：任一候选异常不应拖垮整条回退链，只当它是空候选
-        const got = await Promise.all(
-          batch.map((c) => gdstudioUrl(c.id, gdBr).catch(() => EMPTY_GD)),
-        )
-        // 码率与字节数都带上游响应值（见 gdstudioUrl 说明），体检因此不必发 HEAD
-        const alts: Candidate[] = got
-          .filter((g) => g.url)
-          .map((g) => ({ ...g, via: 'netease-alt' }))
-        const altHit = await firstAcceptable(alts, durationSec)
-        if (altHit) {
-          cacheSet(cacheKey, altHit.url, altHit.via)
-          // picked：命中的是**哪个版本**。这条 lane 拿到的是「同名异传」，
-          // 一旦用户反馈「播的不是原唱」，日志里必须能直接看出播了谁唱的哪一版，
-          // 否则只能靠复现猜（旧实现只打 via，无法归因）。
-          const k = got.findIndex((g) => g.url === altHit.url)
-          const picked = k >= 0 ? `${batch[k].name} — ${batch[k].artist}` : ''
-          return json({ url: altHit.url, via: altHit.via, rejected: previewRejected, picked })
+    //
+    // 2c 延迟重试与同名重搜**并行**（见下方 lateGd）：第一轮的 gdstudio 可能只是
+    // 撞上瞬时 503，而 `altCandidates` 会排除当前 id。旧实现把重试排在全链最后，
+    // 于是一首「自身 id 明明有完整源、只是被 503 拦下」的歌要先把 8 条候选全部
+    // 走完才重试（实测「天龙八部之宿敌」23.9s、「我不难过」43.1s）。改成延迟
+    // 2s 后与同名重搜赛跑，重试命中就立刻返回，不必为空跑的候选付时间。
+    if (name || server === 'netease') {
+      let settled = false
+      // 同名候选只召回一次：延迟重试与主回退共用同一份结果，避免同一次播放
+      // 对网易云搜索发两遍请求（搜索本身也有风控与耗时）。
+      const altListPromise = name
+        ? altCandidates(name, artist, durationSec, id)
+        : Promise.resolve([])
+      const lateGd: Promise<{ url: string; via: string; picked?: string } | null> = (async () => {
+        let retryId = ''
+        let picked = ''
+        if (server === 'netease') {
+          // 网易云当前曲：同 id 重试，版本必然不变
+          retryId = id
+        } else {
+          // QQ/酷狗当前曲：当前 id 不是网易云 id，重试同名候选的第一条（已通过甄别）
+          const altList = await altListPromise
+          if (altList[0]) {
+            retryId = altList[0].id
+            picked = `${altList[0].name} — ${altList[0].artist}`
+          }
         }
+        if (!retryId) return null
+        // 2s 是给 Cloudflare 限流窗口留的冷却时间：第一轮刚撞过 503，
+        // 立刻重发仍会被拦；2s 后单独请求该 id 实测可稳定拿到完整 320k。
+        await new Promise((r) => setTimeout(r, 2000))
+        if (settled) return null
+        const g = await gdstudioUrl(retryId, gdBr).catch(() => EMPTY_GD)
+        if (!g.url) return null
+        const hit = await acceptCandidate({ ...g, via: 'gdstudio-retry' }, durationSec)
+        return hit ? { url: hit.url, via: hit.via, picked } : null
+      })()
+
+      const tryAltLane = async (): Promise<{
+        url: string
+        via: string
+        picked?: string
+      } | null> => {
+        if (!name) return null
+        const altList = await altListPromise
+        for (let i = 0; i < altList.length; i += ALT_URL_CONCURRENCY) {
+          const batch = altList.slice(i, i + ALT_URL_CONCURRENCY)
+
+          // 2a. 官方 eapi 优先：同名重搜拿到的本来就是网易云 id，官方接口能给出
+          // 完整音频时不必等 gdstudio（后者常 1.3s 起、还可能 503/空源）。
+          // 三条并发取直链后统一体检；命中即返回，不再发起 gdstudio 请求。
+          const officialList = await Promise.all(
+            batch.map(async (c) => {
+              const url = await neteaseEapiUrl(c.id)
+              return url
+                ? { candidate: c, source: { url, br: 128, via: 'netease-eapi-alt' } as Candidate }
+                : null
+            }),
+          )
+          const official = officialList.filter(
+            (x): x is { candidate: AltCandidate; source: Candidate } => x !== null,
+          )
+          const officialHit = await firstAcceptable(
+            official.map((x) => x.source),
+            durationSec,
+          )
+          if (officialHit) {
+            const pickedC = official.find(
+              (x) => normalizeCandidateUrl(x.source.url) === officialHit.url,
+            )?.candidate
+            return {
+              url: officialHit.url,
+              via: officialHit.via,
+              picked: pickedC ? `${pickedC.name} — ${pickedC.artist}` : '',
+            }
+          }
+
+          // 2b. 官方 eapi 全是试听/空源时才走 gdstudio：它偶发 503，但仍是
+          // 版权受限曲最可能给完整 320k 的通道。
+          // catch 兜底：任一候选异常不应拖垮整条回退链，只当它是空候选
+          const got = await Promise.all(
+            batch.map((c) => gdstudioUrl(c.id, gdBr).catch(() => EMPTY_GD)),
+          )
+          // 码率与字节数都带上游响应值（见 gdstudioUrl 说明），体检因此不必发 HEAD
+          const alts: Candidate[] = got
+            .filter((g) => g.url)
+            .map((g) => ({ ...g, via: 'netease-alt' }))
+          const altHit = await firstAcceptable(alts, durationSec)
+          if (altHit) {
+            // picked：命中的是**哪个版本**。这条 lane 拿到的是「同名异传」，
+            // 一旦用户反馈「播的不是原唱」，日志里必须能直接看出播了谁唱的哪一版，
+            // 否则只能靠复现猜（旧实现只打 via，无法归因）。
+            const k = got.findIndex((g) => g.url && normalizeCandidateUrl(g.url) === altHit.url)
+            return {
+              url: altHit.url,
+              via: altHit.via,
+              picked: k >= 0 ? `${batch[k].name} — ${batch[k].artist}` : '',
+            }
+          }
+        }
+        return null
+      }
+
+      const altTask = tryAltLane()
+      const winner = await Promise.race([altTask, lateGd])
+      if (winner) {
+        settled = true
+        cacheSet(cacheKey, winner.url, winner.via)
+        return json({
+          url: winner.url,
+          via: winner.via,
+          rejected: previewRejected,
+          picked: winner.picked,
+        })
+      }
+      // race 先返回 null（某一路先失败）时另一路可能还在跑：都等完再决定，
+      // 避免「同名重搜刚失败、同 id 重试马上成功」被提前判成无源。
+      const [altRes, lateRes] = await Promise.all([altTask, lateGd])
+      const res = altRes || lateRes
+      if (res) {
+        settled = true
+        cacheSet(cacheKey, res.url, res.via)
+        return json({ url: res.url, via: res.via, rejected: previewRejected, picked: res.picked })
       }
     }
 

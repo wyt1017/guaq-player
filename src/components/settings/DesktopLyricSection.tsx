@@ -8,7 +8,7 @@ import { SettingRow, SettingsCard, Switch } from './controls'
  * 桌面歌词：显示开关 + 样式预览 + 字号/配色/译文/校准。
  *
  * 显示状态必须读主进程浮窗的真实可见性，不能只维护前端布尔值：
- * 用户可能用 L、Ctrl+Shift+L 或播放页右键菜单把浮窗打开/关掉。
+ * 用户可能用 Ctrl+Shift+L 或播放页右键菜单把浮窗打开/关掉。
  * 主进程在每次显示/隐藏后推送 lyric:visible，这里订阅回显。
  */
 export default function DesktopLyricSection() {
@@ -70,7 +70,7 @@ export default function DesktopLyricSection() {
         desc="独立于主窗口的置顶歌词条，锁定后可鼠标穿透"
         icon={<Captions size={15} strokeWidth={2} />}
       >
-        <SettingRow label="显示桌面歌词" desc="与 L、Ctrl+Shift+L 以及播放页按钮保持同步">
+        <SettingRow label="显示桌面歌词" desc="与 Ctrl+Shift+L 以及播放页按钮保持同步">
           <Switch checked={visible} disabled={busy} label="显示桌面歌词" onChange={toggleVisible} />
         </SettingRow>
 

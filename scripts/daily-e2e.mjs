@@ -154,6 +154,14 @@ console.log(`替补队列: ${snap.reserve.length} 首`)
 console.log('来源分布:', bySource)
 console.log('酷狗风格标签:', snap.profile.kgTags.join(' / ') || '(无)')
 console.log('召回量:', snap.recall)
+if (snap.recall.seed)
+  console.log(
+    `种子核验: 候选 ${snap.recall.seed.candidates} → 正版 ${snap.recall.seed.canonical} / 恢复 ${snap.recall.seed.recovered} / 待定 ${snap.recall.seed.unverified}；丢弃 ${snap.recall.seed.textRejected + snap.recall.seed.rejected + snap.recall.seed.searchFailed}（文本 ${snap.recall.seed.textRejected} / 翻唱 ${snap.recall.seed.rejected} / 失败 ${snap.recall.seed.searchFailed}）`,
+  )
+if (snap.playability)
+  console.log(
+    `批次可播性: 探测 ${snap.playability.probed} / 缓存跳过 ${snap.playability.cachedSkip} / 换掉 ${snap.playability.replacedDead + snap.playability.replacedPartial} / 留空 ${snap.playability.droppedDead} / 待定 ${snap.playability.unknown}`,
+  )
 if (dupArtists.length)
   console.log('单歌手超 2 首:', dupArtists.map(([a, n]) => `${a}×${n}`).join(', '))
 if (violations.length) console.log('可疑曲目:', violations.join('; '))
@@ -166,6 +174,44 @@ snap.songs.forEach((s, i) => {
 })
 
 // ── 7. 硬指标断言（只拦「质量崩了」）────────────────────────────────────
+// ── 逐首取源（可选）：真正把 20 首都请求一遍，量化「点了能不能播」──────
+let playStats = null
+if (args.includes('--playcheck') && !offline) {
+  playStats = { ok: 0, partial: 0, dead: 0, unknown: 0, detail: [] }
+  for (const s of snap.songs) {
+    const q = new URLSearchParams({
+      server: s.source ?? 'netease',
+      type: 'url',
+      id: String(s.id),
+      token: S.MUSIC_TOKEN,
+    })
+    try {
+      const res = await S.handleMusicRequest(q)
+      const body = await res.json()
+      if (body?.url) {
+        playStats.ok++
+        playStats.detail.push(`ok      ${s.name}`)
+      } else if (body?.reason === 'preview-only') {
+        playStats.partial++
+        playStats.detail.push(`partial ${s.name}`)
+      } else if (body?.error) {
+        playStats.unknown++
+        playStats.detail.push(`unknown ${s.name}（${body.error}）`)
+      } else {
+        playStats.dead++
+        playStats.detail.push(`dead    ${s.name}`)
+      }
+    } catch (e) {
+      playStats.unknown++
+      playStats.detail.push(`unknown ${s.name}（${e.message}）`)
+    }
+  }
+  console.log(
+    `\n逐首取源: 可播 ${playStats.ok} / 试听 ${playStats.partial} / 无源 ${playStats.dead} / 待定 ${playStats.unknown}`,
+  )
+  if (playStats.dead || playStats.partial)
+    console.log(playStats.detail.filter((d) => !d.startsWith('ok')).join('\n'))
+}
 // ── 换歌演练：把第 4 首当成「取不到源」，看是否被替补顶上 ────────────
 let swapInfo = '未触发'
 let victimKey = ''
@@ -205,6 +251,17 @@ const checks = [
   ],
   ['换歌演练成功', swapInfo === '成功' || swapInfo === '无替补可用', swapInfo],
   ['失败曲目已写入可播性缓存', swapInfo !== '成功' || P.isKnownBad(victimKey), '未命中缓存'],
+  ['批次可播性报告存在', offline || !!snap.playability, '缺少 playability'],
+  [
+    '种子核验认回正版（热榜历史 canonical ≥4）',
+    offline || (snap.recall.seed && snap.recall.seed.canonical >= 4),
+    offline ? 'offline' : JSON.stringify(snap.recall.seed),
+  ],
+  [
+    '逐首取源可播率 ≥19/20（仅在 --playcheck）',
+    !playStats || playStats.ok >= 19,
+    playStats ? `ok=${playStats.ok}` : '未开启',
+  ],
 ]
 
 let failed = 0

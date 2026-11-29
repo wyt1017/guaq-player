@@ -12,7 +12,7 @@
 //
 // 本文件只做纯计算：调用方负责把 playStats 的口径数据与榜单曲目喂进来。
 import { keyOf, normalizeTitle } from '../hooks/player/types'
-import type { Song } from '../hooks/player/types'
+import type { MusicSource, Song } from '../hooks/player/types'
 import { isValidPlay, splitArtists } from './playStats'
 import type { PlayStatsEntry } from './playStats'
 
@@ -76,6 +76,16 @@ const BORROW_ORDER: Record<CandidateSource, CandidateSource[]> = {
 export const SEED_SONGS = 8
 /** 种子候选池：真正下发请求前，从加权 top 这么多首里按 salt 抽 SEED_SONGS 个 */
 export const SEED_POOL = 16
+/**
+ * 送检的种子候选数（大于最终需要的 SEED_SONGS）。
+ *
+ * 多抽 4 个是为了「脏种子被拒后仍能凑够相似位」：校验不是零成本（每个候选一次搜索），
+ * 但也不能因为历史里有一首翻唱就少一个种子。常见路径下凑够 8 个即停，只有历史很脏时
+ * 才会真的验到 12 个。
+ */
+export const SEED_CANDIDATES = 12
+/** 校验后有效种子不足 4 个时，扩到 top24 再抽一轮（最多一轮） */
+export const SEED_POOL_WIDE = 24
 /** 熟悉通道取 N 名歌手（每名 1 次搜索请求，且每人最多出 1 首） */
 export const ARTIST_SEEDS = 2
 /** 熟悉歌手候选池：从画像 top 这么多位里按 salt 抽 ARTIST_SEEDS 位 */
@@ -409,40 +419,97 @@ export function weightedSample<T>(
 }
 
 /**
- * 选出用于「相似召回」的种子曲。
+ * 送检前的种子候选（可跨源）。
  *
- * 三条规则：
- *   1. **只取网易云曲目**——相似接口按网易云 songId 查，QQ/酷狗 id 传过去只会拿到空；
- *   2. **同一歌手只取一首**（取权重最高的）——多个种子若来自同一位歌手，相似结果
- *      会高度重合，等于把「只推一个歌手」换了个形式继续；
- *   3. **带 rand 时从加权 top `SEED_POOL` 里抽样**而不是确定性 top n——这是
- *      「换一批能换到不同歌」的前提；无 rand（首屏/自检）保持旧的确定性 top n。
+ * 与 `SeedSong` 的区别：这里保留**原始平台 key**，因为「身份核验」要按平台分别走
+ * （网易 id 用腾讯搜索核验、腾讯/酷狗 id 用网易搜索恢复），核验完才知道该喂给
+ * `simi` 的网易 id 是什么。直接在这里改写成网易 id 会把「核验失败」变成「静默丢种子」。
+ */
+export interface SeedCandidate {
+  /** 统计里的原键（`source:id`），保留用于回溯与缓存 */
+  key: string
+  source: MusicSource
+  /** 该平台内的 id（网易纯数字 / 腾讯 mid / 酷狗 hash） */
+  id: string
+  name: string
+  artist: string
+  duration?: number
+  weight: number
+}
+
+/** 各平台 id 的合法形态：网易纯数字，其余为字母数字串 */
+const SEED_ID_PATTERN: Record<MusicSource, RegExp> = {
+  netease: /^\d+$/,
+  tencent: /^[A-Za-z0-9]+$/,
+  kugou: /^[A-Za-z0-9]+$/,
+}
+
+/**
+ * 抽种子候选（供身份核验层消费）。
+ *
+ * 与 `pickSeeds` 的三条规则一致：① 只收指定平台；② 同一歌手只留权重最高的一首；
+ * ③ 带 rand 时从加权 top `poolLimit` 里抽样，否则取确定性前 n。
+ *
+ * 单独抽成函数而不是直接改 `pickSeeds`：跨源恢复（腾讯/酷狗历史 → 网易 id）需要
+ * 先看到候选的 `source/duration`，核验完才能生成 `SeedSong`；`pickSeeds` 保留原语义，
+ * 现有调用方与自检不受影响。
+ */
+export function pickSeedCandidates(
+  entries: PlayStatsEntry[],
+  n = SEED_CANDIDATES,
+  rand?: () => number,
+  poolLimit = SEED_POOL,
+  sources: MusicSource[] = ['netease'],
+): SeedCandidate[] {
+  const best = new Map<string, SeedCandidate>()
+  const weightOf = new Map<string, number>()
+  for (const e of entries) {
+    const sep = e.key?.indexOf(':') ?? -1
+    if (!e.key || sep <= 0) continue
+    const source = e.key.slice(0, sep) as MusicSource
+    if (!sources.includes(source)) continue
+    const id = e.key.slice(sep + 1)
+    if (!SEED_ID_PATTERN[source]?.test(id)) continue
+    const w = entryWeight(e)
+    if (w <= 0) continue
+    const artist = primaryArtist(e.artist || '')
+    const cur = weightOf.get(artist)
+    if (cur === undefined || w > cur) {
+      best.set(artist, {
+        key: e.key,
+        source,
+        id,
+        name: e.name,
+        artist: e.artist,
+        duration: e.duration && e.duration > 0 ? e.duration : undefined,
+        weight: w,
+      })
+      weightOf.set(artist, w)
+    }
+  }
+  const ranked = [...best.values()].sort((a, b) => b.weight - a.weight)
+  const chosen = rand
+    ? weightedSample(ranked.slice(0, poolLimit), (c) => c.weight, n, rand)
+    : ranked.slice(0, n)
+  return chosen
+}
+
+/**
+ * 选出用于「相似召回」的种子曲（兼容旧语义：只取网易云、只校验 id 形态）。
+ *
+ * 新代码应走 `pickSeedCandidates` + `resolveSeeds`（含三重身份校验）；这个函数保留
+ * 给不需要核验的场景（首屏自检、纯函数断言），行为与 1.10.0 完全一致。
  */
 export function pickSeeds(
   entries: PlayStatsEntry[],
   n = SEED_SONGS,
   rand?: () => number,
 ): SeedSong[] {
-  const best = new Map<string, { entry: PlayStatsEntry; weight: number }>()
-  for (const e of entries) {
-    if (!e.key?.startsWith('netease:')) continue
-    const id = e.key.slice('netease:'.length)
-    if (!/^\d+$/.test(id)) continue
-    const w = entryWeight(e)
-    if (w <= 0) continue
-    const artist = primaryArtist(e.artist || '')
-    const cur = best.get(artist)
-    if (!cur || w > cur.weight) best.set(artist, { entry: e, weight: w })
-  }
-  const ranked = [...best.values()].sort((a, b) => b.weight - a.weight)
-  const chosen = rand
-    ? weightedSample(ranked.slice(0, SEED_POOL), (c) => c.weight, n, rand)
-    : ranked.slice(0, n)
-  return chosen.map(({ entry, weight }) => ({
-    id: entry.key.slice('netease:'.length),
-    name: entry.name,
-    artist: entry.artist,
-    weight,
+  return pickSeedCandidates(entries, n, rand, SEED_POOL, ['netease']).map((c) => ({
+    id: c.id,
+    name: c.name,
+    artist: c.artist,
+    weight: c.weight,
   }))
 }
 

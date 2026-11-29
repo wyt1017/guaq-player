@@ -331,7 +331,7 @@ export default function NowPlaying({
             {loading
               ? '正在落地音频…'
               : playing
-                ? '空格播放/暂停 · ←→ 快进退 10 秒 · Ctrl+←→ 切歌 · ↑↓ 音量'
+                ? 'Ctrl+Alt+P 播放/暂停 · Ctrl+Shift+←→ 快进退 · 设置里查看全部快捷键'
                 : 'GUAQ'}
           </p>
         </div>

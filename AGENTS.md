@@ -3,7 +3,7 @@
 > 面向 AI 编程代理的项目说明书。人类开发者请先读 `README.md`，再按需查阅 `docs/` 下的设计/方案/记录文档。
 > 本文件是**权威入口**：架构、命令、规范、禁区、调试方式都在这里集中说明。
 
-项目代号 **GUAQ**（包名 `liquid-glass-player`），当前版本 **1.10.0**。一个基于 Electron + React + Vite 的液态玻璃风格桌面音乐播放器。音乐数据来自网易云（`@meting/core` eapi 加密）及腾讯/酷狗补充曲库，取源走多级回退与完整性体检。
+项目代号 **GUAQ**（包名 `liquid-glass-player`），当前版本 **1.12.1**。一个基于 Electron + React + Vite 的液态玻璃风格桌面音乐播放器。音乐数据来自网易云（`@meting/core` eapi 加密）及腾讯/酷狗补充曲库，取源走多级回退与完整性体检。
 
 ---
 
@@ -239,8 +239,19 @@
      （取源甄别）与渲染层 `isNonVocalTitle`（`src/hooks/player/types.ts`，搜索结果去重时
      防止「晴天 (伴奏)」同键顶掉「晴天」）。跨进程不能共享模块（server 侧带 `node:crypto` /
      `@meting/core`，不能进渲染层 bundle），所以用 `npm run alt:smoke` 拿同一组样例把两处钉住。
-   - 排查：`via=netease-alt` 命中时主进程会打 `picked=标题 — 歌手`。用户反馈「播的不是原唱」
-     时先看这条日志，能直接看出播了谁的哪一版。
+   - 排查：`via=netease-alt` / `via=netease-eapi-alt` 命中时主进程会打 `picked=标题 — 歌手`。
+     用户反馈「播的不是原唱」时先看这条日志，能直接看出播了谁的哪一版。
+   - **同名重搜内部是两层**：候选 id 本来就是网易云 id，先并发取官方 eapi 直链
+     （`neteaseEapiUrl`，`via=netease-eapi-alt`），体检命中即返回；全部试听/空源才走
+     gdstudio（`via=netease-alt`）。不要退回「只问 gdstudio」——实测 `海屿你` 的 QQ/酷狗
+     候选在 gdstudio 上为空源，官方 eapi 225ms 就能给完整直链。
+   - **gdstudio 5xx 要重试，且首轮失败后要延迟再试一次**：Cloudflare 503 窗口
+     实测比 300ms 长（同一 id 单独请求 3.7s 成功，首轮却连续 503）。`gdJson` 现在最多
+     3 次（500ms→1000ms 退避）；第二轮另起一路「延迟 2s 再取」，与同名重搜
+     `Promise.race`。网易云当前曲用同 id 重试，QQ/酷狗当前 id 不是网易云 id，
+     用**已通过甄别的同名候选第一条**重试。不要把它改成「换一首同名候选」：
+     `altCandidates` 会排除当前 id，省掉这一步就会把「自身 id 有源、只是被 503 拦下」
+     的歌判成 `preview-only`（实测修复前「天龙八部之宿敌」32.9s 失败，修复后 2.5~8.5s 成功）。
 
 9. **高品质热切只走「同曲、同进度、一次」**：高品质/无损档为了先出声，会先用标准档返回并标
    `degraded=true`；目标档在后台落盘完成后，`audioResolve.ts` 向发起窗口发 `audio:hq-ready`
@@ -285,6 +296,26 @@
 
 ---
 
+11. **快捷键只有一个真源，且全部为组合键**。
+    `src/lib/shortcuts.ts` 的 `SHORTCUTS` 是唯一键位表（含 `scope` / `systemGlobal` / `note`），
+    `useGlobalShortcuts` 按 `matchShortcut(e, scope)` 分派，设置页 `ShortcutsSection` 直接渲染
+    同一份定义，**不要再手写第二张表**（历史上手写表与实现漂移过：表里写空格播放、实现里还留着按钮例外）。
+    单键只保留 **Esc**（取消/关闭）；Space 不再单独播放/暂停，播放统一 `Ctrl+Alt+P`。
+    新增/改键只动 `shortcuts.ts` 与对应处理器，然后跑 `npm run shortcuts:verify`——它同时断言
+    定义完整性、输入框/文本域/滑杆让位、设置页同源、主进程全局键一致。队列排序走 `scope='queue'`
+    （`Alt+Shift+↑/↓`），写作 `aria-keyshortcuts` 时必须与真源一致。
+
+12. **UI 统一走「结构令牌 + ui/ 基础组件」，不要各页再写一套**。
+    间距/圆角/字号/控件高度/z-index/焦点环令牌在 `src/styles/index.css` 的 `:root`
+    （`--sp-*` / `--r-*` / `--fs-*` / `--ctl-*` / `--z-*` / `--focus-ring`，语义状态色
+    `--ok` / `--warn` / `--danger`）；跨页基础件在 `src/styles/ui.css` +
+    `src/components/ui/`（`PageHeader` / `Card` / `Button` / `IconButton` / `Segmented` /
+    `EmptyState` / `Notice`）。七个页面头统一用 `PageHeader`（标题 20/600 + 可选副标题），
+    空态用 `EmptyState`、提示条用 `Notice`、按钮用 `Button`/`IconButton`。
+    禁止在组件样式里新写裸 hex；旧页面未迁移的 `.icon-btn` / `.list-retry` / `.empty-block`
+    由 `ui.css` 末尾的兼容层接到令牌，迁移完成后再删旧规则。
+    改完至少用 1460 / 1180 / 1024 三档宽度走查页面头、按钮与空态，并检查自定义背景下的可读性。
+
 ## 2. 入口文件速查
 
 | 关注点 | 文件 |
@@ -313,6 +344,9 @@
 | 音效设置 store | `src/hooks/useFxSettings.ts`（模块级 + localStorage，setter 命令式驱动 FxChain） |
 | 音效菜单 UI | `src/components/FxMenu.tsx`（入口在 `NowPlaying` 的 `.np-controls`，AppearanceMenu 右侧） |
 | 播放并发验证 | `scripts/playback-race-verify.mjs` → `npm run play:verify`（可复现时序回放 engine 的 deck 状态机） |
+| 快捷键真源 | `src/lib/shortcuts.ts`（`SHORTCUTS` / `matchShortcut` / `formatKeys`，15 条组合键 + Esc） |
+| 快捷键分派与自检 | `src/hooks/useGlobalShortcuts.ts` + `scripts/shortcuts-verify.mjs` → `npm run shortcuts:verify` |
+| UI 令牌与基础件 | `src/styles/index.css`（`:root` 结构令牌）+ `src/styles/ui.css` + `src/components/ui/` |
 | 音效链验证 | `scripts/fx-verify.mjs` → `npm run fx:verify` |
 | 取源版本甄别 | `server/textMatch.ts`（唯一口径）+ `src/hooks/player/types.ts`（`isNonVocalTitle`，渲染层同口径） |
 | 跨源兜底源 | `server/sources/registry.ts`（加源只改数组）+ `server/sources/kuwo.ts` |
@@ -391,6 +425,9 @@ npm run hq:verify
 
 # 队列排序纯函数自检（约 1 秒，零网络、零 DOM）：覆盖原位/目标消失/随机模式洗牌序保持/跨平台同 id。
 npm run queue:verify
+
+# 快捷键自检（约 1 秒，零网络）：定义完整性、组合键匹配、输入焦点让位、设置页同源、主进程全局键。
+npm run shortcuts:verify
 
 # 任务栏播控自检（约 2 秒，零 Electron）：几何纯函数（档位门槛/停靠矩形/12DIP 边距/
 # 稳定化/两段式吸附/把手命中）+ 跨文件契约（preload ↔ d.ts 方法表、小窗 HTML 调用的方法是否都存在、

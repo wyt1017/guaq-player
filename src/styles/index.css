@@ -56,6 +56,14 @@
   --glass-fill-hi: rgba(255, 255, 255, 0.075);
   --glass-stroke: rgba(255, 255, 255, 0.11);
   --glass-stroke-hi: rgba(255, 255, 255, 0.2);
+
+  /* 语义状态色（v1.12）：提示条、危险按钮、成功/警告不再各写一份 hex */
+  --ok: #6ee7a8;
+  --ok-text: #b9f5d4;
+  --warn: #f5c76e;
+  --warn-text: #ffe6b0;
+  --danger: #e94560;
+  --danger-text: #ffb3c0;
   --glass-blur: 28px;
   /* 轻玻璃 / 悬浮玻璃的填充色单独变量化：默认值与原先写死的白色半透明一致，
      自定义背景时整套换成深色（见「自定义背景 · 可读性保护」）——
@@ -88,6 +96,53 @@
   /* 安全区（刘海屏 / 底部指示条） */
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
+
+  /* ── 结构令牌（v1.12 UI 统一）────────────────────────────────────
+     只新增、不改旧值：页面先用令牌重写，旧规则保留到引用清零。
+     规则见 docs/UI统一与快捷键改造规划.md §3.1。 */
+
+  /* 间距：4px 基准 */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-7: 32px;
+  --sp-8: 40px;
+
+  /* 圆角：小控件 / 卡片 / 大面板 / 胶囊 */
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-xl: 22px;
+  --r-pill: 999px;
+
+  /* 字号：8 档 */
+  --fs-2xs: 10.5px;
+  --fs-xs: 11.5px;
+  --fs-sm: 12.5px;
+  --fs-md: 13.5px;
+  --fs-lg: 15px;
+  --fs-xl: 18px;
+  --fs-2xl: 20px;
+  --fs-3xl: 22px;
+
+  /* 控件高度 */
+  --ctl-sm: 28px;
+  --ctl-md: 32px;
+  --ctl-lg: 40px;
+  --ctl-xl: 56px;
+
+  /* 层级 */
+  --z-base: 0;
+  --z-sticky: 40;
+  --z-overlay: 60;
+  --z-modal: 80;
+  --z-toast: 400;
+
+  /* 焦点环 */
+  --focus-ring: 0 0 0 2px color-mix(in srgb, var(--guaq-primary) 55%, transparent);
 }
 
 * {

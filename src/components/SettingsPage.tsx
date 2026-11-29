@@ -23,6 +23,8 @@ import ShortcutsSection from './settings/ShortcutsSection'
 import AboutSection from './settings/AboutSection'
 import type { AppearanceProps } from './settings/AppearanceControls'
 import type { SettingsTab } from './settings/types'
+import PageHeader from './ui/PageHeader'
+import IconButton from './ui/IconButton'
 
 interface Props extends AppearanceProps {
   tab: SettingsTab
@@ -114,20 +116,16 @@ export default function SettingsPage({
 
   return (
     <section className="page settings-page" data-settings-tab={tab}>
-      <header className="settings-head">
-        <button
-          type="button"
-          className="icon-btn ghost settings-back"
-          onClick={onBack}
-          aria-label="返回"
-        >
-          <ArrowLeft size={17} strokeWidth={2} />
-        </button>
-        <div>
-          <h1>设置</h1>
-          <p>播放、声音、外观与账号</p>
-        </div>
-      </header>
+      <PageHeader
+        className="settings-page-head"
+        back={
+          <IconButton label="返回" className="settings-back" onClick={onBack}>
+            <ArrowLeft size={17} strokeWidth={2} />
+          </IconButton>
+        }
+        title="设置"
+        subtitle="播放、声音、外观与账号"
+      />
 
       <div className="settings-body">
         <nav className="settings-nav" aria-label="设置分类">

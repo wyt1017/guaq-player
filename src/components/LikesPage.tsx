@@ -5,6 +5,9 @@ import type { Song } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
 import PlaylistMenu from './PlaylistMenu'
 import { useConfirm } from '../hooks/useConfirm'
+import PageHeader from './ui/PageHeader'
+import Button from './ui/Button'
+import EmptyState from './ui/EmptyState'
 
 /** 「我的收藏」的虚拟 id：收藏列表(favorites)即默认歌单 */
 const FAV_ID = '__fav'
@@ -120,29 +123,31 @@ export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }
 
   return (
     <aside className="sidebar">
-      <div className="sidebar-head">
-        <span className="sidebar-title">
-          {activeId === FAV_ID ? (
-            <Heart size={15} strokeWidth={2} />
+      <PageHeader
+        className="likes-head"
+        icon={
+          activeId === FAV_ID ? (
+            <Heart size={18} strokeWidth={2} />
           ) : (
-            <ListMusic size={15} strokeWidth={2} />
-          )}
-          {activeName}
-        </span>
-        <span className="sidebar-count">{list.length}</span>
-        {list.length > 0 && (
-          <button
-            type="button"
-            className="icon-btn solid play-all"
-            title="播放全部"
-            aria-label={`播放当前歌单全部 ${list.length} 首`}
-            onClick={() => playList(list)}
-          >
-            <Play size={14} strokeWidth={2} fill="currentColor" />
-            <span>播放全部</span>
-          </button>
-        )}
-      </div>
+            <ListMusic size={18} strokeWidth={2} />
+          )
+        }
+        title={activeName}
+        meta={<span className="sidebar-count">{list.length} 首</span>}
+        actions={
+          list.length > 0 ? (
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<Play size={14} strokeWidth={2} fill="currentColor" />}
+              aria-label={`播放当前歌单全部 ${list.length} 首`}
+              onClick={() => playList(list)}
+            >
+              播放全部
+            </Button>
+          ) : undefined
+        }
+      />
 
       <div className="pl-chips">
         <button
@@ -242,16 +247,26 @@ export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }
         {list.length === 0 ? (
           // 空态给可点的下一步：原文案只是「去搜索页…」的纯文本，得让用户自己
           // 回顶部找图标（体验审查 U2-5）。
-          <div className="empty-block">
-            <p className="sidebar-empty">
-              {activeId === FAV_ID
-                ? '还没有收藏的歌曲'
-                : '歌单还是空的，可以用「添加到歌单」把歌收进来'}
-            </p>
-            <button type="button" className="empty-act" onClick={onOpenSearch}>
-              去搜索页找歌
-            </button>
-          </div>
+          <EmptyState
+            icon={
+              activeId === FAV_ID ? (
+                <Heart size={22} strokeWidth={2} />
+              ) : (
+                <ListMusic size={22} strokeWidth={2} />
+              )
+            }
+            title={activeId === FAV_ID ? '还没有收藏的歌曲' : '歌单还是空的'}
+            desc={
+              activeId === FAV_ID
+                ? '在歌曲行点收藏，或在播放页点喜欢，都会收进这里'
+                : '用「添加到歌单」把歌收进来'
+            }
+            action={
+              <Button size="sm" variant="secondary" onClick={onOpenSearch}>
+                去搜索页找歌
+              </Button>
+            }
+          />
         ) : (
           list.map((s, i) => {
             const active = currentSong ? sameSong(currentSong, s) : false

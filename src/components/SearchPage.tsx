@@ -1,9 +1,13 @@
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
-import { Loader2, Play, Search, X } from 'lucide-react'
+import { Loader2, Play, Search, SearchX, X } from 'lucide-react'
 import { isNonVocalTitle, keyOf, normalizeTitle, SOURCE_LIST, usePlayer } from '../hooks/usePlayer'
 import type { Song } from '../hooks/usePlayer'
 import SongRow from './SongRow'
 import ListSkeleton from './ListSkeleton'
+import PageHeader from './ui/PageHeader'
+import Notice from './ui/Notice'
+import EmptyState from './ui/EmptyState'
+import Button from './ui/Button'
 
 type Status = 'idle' | 'loading' | 'done' | 'error'
 type SourceFilter = 'all' | Song['source']
@@ -304,6 +308,7 @@ export default function SearchPage() {
 
   return (
     <section className="search-page">
+      <PageHeader icon={<Search size={18} strokeWidth={2} />} title="搜索" />
       <div className="search-box glass">
         <Search size={17} strokeWidth={2} aria-hidden="true" />
         <input
@@ -447,52 +452,63 @@ export default function SearchPage() {
         {status === 'loading' && <ListSkeleton rows={7} label="正在搜索…" />}
 
         {status === 'error' && (
-          <div className="list-fail">
-            <p className="list-fail-text">搜索失败，检查网络后重试</p>
-            <button type="button" className="list-retry" onClick={() => runSearch(keyword)}>
-              重试
-            </button>
-          </div>
+          <Notice
+            tone="error"
+            className="search-notice"
+            action={
+              <Button size="sm" variant="secondary" onClick={() => runSearch(keyword)}>
+                重试
+              </Button>
+            }
+          >
+            搜索失败，检查网络后重试
+          </Notice>
         )}
 
         {/* 空结果分两种：整体无结果 vs 只是当前平台没收录。
             后者若也说「没找到该歌曲」会让人误判这首歌不存在——其他平台其实有。
             两种都给可点的下一步，而不是让用户自己回顶部改词。 */}
         {status === 'done' && results.length === 0 && (
-          <div className="list-fail">
-            <p className="list-fail-text">
-              {filter === 'all'
+          <EmptyState
+            icon={<SearchX size={22} strokeWidth={2} />}
+            title={
+              filter === 'all'
                 ? `没找到「${keyword.trim()}」相关的歌曲`
-                : `${filterLabel(filter)}没有收录「${keyword.trim()}」，其他平台可能有`}
-            </p>
-            {filter === 'all' ? (
-              <button
-                type="button"
-                className="list-retry"
-                onClick={() => {
-                  // 清空输入并聚焦，用户不用再找输入框
-                  seq.current++
-                  setKeyword('')
-                  setRawResults([])
-                  setFilter('all')
-                  setStatus('idle')
-                  inputRef.current?.focus()
-                }}
-              >
-                换个关键词
-              </button>
-            ) : (
-              <button type="button" className="list-retry" onClick={() => setFilter('all')}>
-                查看全部平台
-              </button>
-            )}
-          </div>
+                : `${filterLabel(filter)}没有收录「${keyword.trim()}」`
+            }
+            desc={filter === 'all' ? '换个关键词，或去其他平台看看' : '其他平台可能有这首歌'}
+            action={
+              filter === 'all' ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    // 清空输入并聚焦，用户不用再找输入框
+                    seq.current++
+                    setKeyword('')
+                    setRawResults([])
+                    setFilter('all')
+                    setStatus('idle')
+                    inputRef.current?.focus()
+                  }}
+                >
+                  换个关键词
+                </Button>
+              ) : (
+                <Button size="sm" variant="secondary" onClick={() => setFilter('all')}>
+                  查看全部平台
+                </Button>
+              )
+            }
+          />
         )}
 
         {status === 'idle' && (
-          <p className="search-empty">
-            {keyword.trim() ? '按回车或点「搜索」继续' : '输入关键词开始搜索'}
-          </p>
+          <EmptyState
+            icon={<Search size={22} strokeWidth={2} />}
+            title={keyword.trim() ? '按回车或点「搜索」继续' : '输入关键词开始搜索'}
+            desc="支持歌曲名与歌手，跨网易云 / QQ / 酷狗"
+          />
         )}
 
         {/* 只在「已完成」时渲染结果行：加载/失败期间不能把旧结果继续排在下面 */}

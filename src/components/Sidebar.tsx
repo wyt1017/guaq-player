@@ -3,6 +3,7 @@ import { Check, GripVertical, ListChecks, ListMusic, Trash2, X } from 'lucide-re
 import { formatTime, keyOf, usePlayer } from '../hooks/usePlayer'
 import type { Song } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
+import { matchShortcut } from '../lib/shortcuts'
 import { useConfirm } from '../hooks/useConfirm'
 
 /** 侧栏面板：播放队列。列表项可点击切歌；支持多选批量删除与一键清空。 */
@@ -294,7 +295,7 @@ export default function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }) 
                 className={`row${active ? ' on' : ''}${multi ? ' multi' : ''}${multi && checked ? ' sel' : ''}${dragging ? ' dragging' : ''}${dropBefore ? ' drop-before' : ''}${dropAfter ? ' drop-after' : ''}`}
                 role="button"
                 tabIndex={0}
-                aria-keyshortcuts={canDrag ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+                aria-keyshortcuts={canDrag ? 'Alt+Shift+ArrowUp Alt+Shift+ArrowDown' : undefined}
                 onDragStart={(e) => {
                   if (!canDrag) return
                   setDragKey(k)
@@ -343,13 +344,15 @@ export default function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }) 
                   loadAndPlay(s, undefined, true)
                 }}
                 onKeyDown={(e) => {
-                  // Alt+↑/↓ 是拖拽的键盘等价操作；排序后焦点回到同一首歌
-                  if (e.altKey && canDrag && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+                  // Alt+Shift+↑/↓ 是拖拽的键盘等价操作（键位定义在 lib/shortcuts）；
+                  // 排序后焦点回到同一首歌，否则连按第二次会落到 body 上。
+                  const queueAction = canDrag ? matchShortcut(e, 'queue') : null
+                  if (queueAction === 'queueUp' || queueAction === 'queueDown') {
                     e.preventDefault()
-                    if (e.key === 'ArrowUp' && i > 0) {
+                    if (queueAction === 'queueUp' && i > 0) {
                       pendingFocusKey.current = k
                       if (!moveQueueItem(k, keyOf(list[i - 1]))) pendingFocusKey.current = null
-                    } else if (e.key === 'ArrowDown' && i < list.length - 1) {
+                    } else if (queueAction === 'queueDown' && i < list.length - 1) {
                       const before = i + 2 < list.length ? keyOf(list[i + 2]) : null
                       pendingFocusKey.current = k
                       if (!moveQueueItem(k, before)) pendingFocusKey.current = null
@@ -366,7 +369,7 @@ export default function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }) 
                 {canDrag && (
                   <span
                     className="row-grip"
-                    title="拖动排序；也可 Alt+↑ / Alt+↓"
+                    title="拖动排序；也可 Alt+Shift+↑ / Alt+Shift+↓"
                     aria-hidden="true"
                   >
                     <GripVertical size={13} strokeWidth={2} />

@@ -18,6 +18,9 @@ import { keyOf, usePlayer } from '../hooks/usePlayer'
 import { SOURCE_LIST } from '../hooks/usePlayer'
 import type { MusicSource, Song } from '../hooks/usePlayer'
 import { fmtDuration, getStatsReport } from '../lib/playStats'
+import PageHeader from './ui/PageHeader'
+import IconButton from './ui/IconButton'
+import Notice from './ui/Notice'
 import type { ArtistEntry, DailyPoint, PlayStatsEntry, StatsReport } from '../lib/playStats'
 import { backfillCovers } from '../lib/coverBackfill'
 import CoverThumb from './CoverThumb'
@@ -523,39 +526,26 @@ export default function StatsPage({ onOpenSettings }: StatsPageProps) {
         }}
       >
         <div className="page-pad stats-pad">
-          <header className="stats-head">
-            <div className="stats-head-row">
-              <h1 className="stats-head-title">
-                <BarChart3 size={18} strokeWidth={2} />
-                听歌统计
-              </h1>
-              <button
-                type="button"
-                className="icon-btn ghost stats-refresh"
-                title="刷新统计"
-                aria-label="刷新统计"
-                onClick={refresh}
-              >
+          <PageHeader
+            icon={<BarChart3 size={18} strokeWidth={2} />}
+            title="听歌统计"
+            actions={
+              <IconButton label="刷新统计" onClick={refresh}>
                 <RefreshCw size={15} strokeWidth={2} />
-              </button>
-            </div>
-            <p className="stats-head-sub">
-              {/* 原句是「本地记录，仅存于本机 · 不上传」，但同一屏下方就有
-                  「上传本机历史 / 备份收藏与歌单 / 从云端恢复」，且登录状态下
-                  当日时长每 5 分钟自动上报一次（useCloudSync）——两句话互相打脸。
-                  改成如实描述：默认存本机，登录后同步。 */}
-              听歌记录默认存本机 · 登录后每 5 分钟同步当日累计
-              <em className="stats-head-tip">
-                （数据实时记录，本页每 5 秒自动刷新，也可点右上角刷新）
-              </em>
-            </p>
-            {/* 点击统计行无法播放时的反馈：此前是静默 return，点了毫无动静 */}
-            {tip && (
-              <p className="stats-tip" role="status" aria-live="polite">
-                {tip}
-              </p>
-            )}
-          </header>
+              </IconButton>
+            }
+            subtitle={
+              <>
+                听歌记录默认存本机 · 登录后每 5 分钟同步当日累计
+                <em className="stats-head-tip">
+                  （数据实时记录，本页每 5 秒自动刷新，也可点右上角刷新）
+                </em>
+              </>
+            }
+          />
+
+          {/* 点击统计行无法播放时的反馈：此前是静默 return，点了毫无动静 */}
+          {tip && <Notice className="stats-tip">{tip}</Notice>}
 
           {/* 第一行：四个关键数字 */}
           <div className="stats-kpi">

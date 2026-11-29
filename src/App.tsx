@@ -132,20 +132,6 @@ export default function App() {
     if (view !== 'settings') lastViewRef.current = view
   }, [view])
 
-  // Ctrl+, 打开/关闭设置。组合键不参与输入框让位——它不是字符输入，
-  // 在搜索框里按也应该能打开设置。门禁态不响应：设置页在未登录时不会挂载，
-  // 否则登录完成后会莫名落在设置页。
-  useEffect(() => {
-    if (gateActive) return
-    const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.key !== ',') return
-      e.preventDefault()
-      setView((v) => (v === 'settings' ? lastViewRef.current : 'settings'))
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [gateActive])
-
   // ── 系统托盘状态同步：切歌/暂停时刷新托盘菜单和 tooltip ──
   // Web 预览无主进程，window.guaq 不存在，直接跳过。
   useEffect(() => {
@@ -180,6 +166,10 @@ export default function App() {
 
   const openSettings = useCallback(() => setView('settings'), [])
   const closeSettings = useCallback(() => setView(lastViewRef.current), [])
+  /** Ctrl+, 在设置页时回到进入前的页面（与返回按钮同语义） */
+  const toggleSettings = useCallback(() => {
+    setView((v) => (v === 'settings' ? lastViewRef.current : 'settings'))
+  }, [])
   /** 统计页的「账号与云同步」入口：直达设置页对应分类 */
   const openAccountSettings = useCallback(() => {
     setSettingsTab('account')
@@ -206,6 +196,8 @@ export default function App() {
     setVolume,
     toggleFavorite,
     onToggleParticle: toggleParticle,
+    onToggleSettings: toggleSettings,
+    enabled: !gateActive,
   })
 
   // ── Media Session：把封面/歌名/上一曲/下一曲交给系统媒体控制（实现见 useMediaSession） ──

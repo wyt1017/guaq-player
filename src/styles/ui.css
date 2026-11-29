@@ -1,0 +1,469 @@
+/* =========================================================================
+   统一 UI 基础件（v1.12）
+   令牌在 index.css 的 :root；本文件只定义跨页共用的结构、状态与间距。
+   页面私有布局仍留在 components.css / settings.css，逐步迁移。
+   ========================================================================= */
+
+/* ── 页面头 ───────────────────────────────────────────────────────── */
+
+.ui-page-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ui-page-head-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--ctl-md);
+}
+
+.ui-page-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--fs-2xl);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--text-hi);
+  min-width: 0;
+}
+
+.ui-page-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--guaq-primary);
+  flex: none;
+}
+
+.ui-page-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: var(--fs-sm);
+  color: var(--text-low);
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-page-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex: none;
+}
+
+.ui-page-sub {
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  color: var(--text-low);
+  /* 中文每字宽度接近一个 em，按 ch 限宽会在句中硬折行；
+     改用实际像素上限，长说明也不会横穿整页。 */
+  max-width: 760px;
+}
+
+/* ── 卡片 ─────────────────────────────────────────────────────────── */
+
+.ui-card {
+  border-radius: var(--r-lg);
+  border: 1px solid var(--glass-stroke);
+  background: var(--glass-fill);
+  backdrop-filter: blur(var(--glass-blur));
+-webkit-backdrop-filter: blur(var(--glass-blur));
+}
+
+.ui-card-sm { padding: var(--sp-3); }
+.ui-card-md { padding: var(--sp-4); }
+.ui-card-lg { padding: var(--sp-5); }
+
+.ui-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-3);
+}
+
+.ui-card-head-text {
+  min-width: 0;
+}
+
+.ui-card-title {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  color: var(--text-hi);
+}
+
+.ui-card-desc {
+  margin: 3px 0 0;
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  color: var(--text-low);
+}
+
+.ui-card-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: none;
+}
+
+/* ── 按钮 ─────────────────────────────────────────────────────────── */
+
+.ui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  font-family: var(--font-ui);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--text-hi);
+  transition:
+    background-color 0.18s var(--ease),
+    border-color 0.18s var(--ease),
+    color 0.18s var(--ease),
+    opacity 0.18s var(--ease),
+    transform 0.12s var(--ease);
+}
+
+.ui-btn-sm { height: var(--ctl-sm); padding: 0 10px; font-size: var(--fs-sm); }
+.ui-btn-md { height: var(--ctl-md); padding: 0 14px; font-size: var(--fs-sm); }
+.ui-btn-lg { height: var(--ctl-lg); padding: 0 18px; font-size: var(--fs-md); }
+
+.ui-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.ui-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ui-btn:focus-visible,
+.ui-icon-btn:focus-visible,
+.ui-segmented button:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.ui-btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.ui-btn-primary {
+  background: linear-gradient(120deg, var(--guaq-grad-from), var(--guaq-grad-to));
+  color: var(--guaq-on-primary);
+  border-color: transparent;
+}
+
+.ui-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.ui-btn-secondary {
+  background: var(--glass-fill);
+  border-color: var(--glass-stroke);
+  color: var(--text-hi);
+}
+
+.ui-btn-secondary:hover:not(:disabled) {
+  background: var(--glass-fill-hi);
+  border-color: var(--glass-stroke-hi);
+}
+
+.ui-btn-ghost {
+  background: transparent;
+  color: var(--text-mid);
+}
+
+.ui-btn-ghost:hover:not(:disabled) {
+  background: var(--glass-fill);
+  color: var(--text-hi);
+}
+
+.ui-btn-danger {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 28%, transparent);
+  color: var(--danger-text);
+}
+
+.ui-btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 20%, transparent);
+}
+
+/* ── 图标按钮 ─────────────────────────────────────────────────────── */
+
+.ui-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: var(--ctl-md);
+  height: var(--ctl-md);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-mid);
+  cursor: pointer;
+  transition:
+    background-color 0.18s var(--ease),
+    color 0.18s var(--ease),
+    opacity 0.18s var(--ease),
+    transform 0.12s var(--ease);
+}
+
+.ui-icon-btn-sm {
+  width: var(--ctl-sm);
+  height: var(--ctl-sm);
+}
+
+.ui-icon-btn:hover:not(:disabled) {
+  background: var(--glass-fill);
+  color: var(--text-hi);
+}
+
+.ui-icon-btn.on {
+  color: var(--guaq-primary);
+  background: color-mix(in srgb, var(--guaq-primary) 18%, transparent);
+}
+
+.ui-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ui-icon-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+/* ── 段选 ─────────────────────────────────────────────────────────── */
+
+.ui-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--r-sm);
+  background: var(--glass-fill);
+  border: 1px solid var(--glass-stroke);
+}
+
+.ui-segmented button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font-size: var(--fs-xs);
+  color: var(--text-low);
+  cursor: pointer;
+  transition:
+    background-color 0.18s var(--ease),
+    color 0.18s var(--ease);
+}
+
+.ui-segmented button:hover {
+  color: var(--text-hi);
+}
+
+.ui-segmented button.on {
+  background: color-mix(in srgb, var(--guaq-primary) 20%, transparent);
+  color: var(--text-hi);
+}
+
+.ui-seg-count {
+  font-size: var(--fs-2xs);
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-segmented button.on .ui-seg-count {
+  color: var(--text-mid);
+}
+
+/* ── 空态 ─────────────────────────────────────────────────────────── */
+
+.ui-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: var(--sp-8) var(--sp-4);
+  text-align: center;
+  color: var(--text-low);
+}
+
+.ui-empty-icon {
+  display: inline-flex;
+  color: var(--text-dim);
+}
+
+.ui-empty-title {
+  margin: 0;
+  font-size: var(--fs-md);
+  color: var(--text-mid);
+}
+
+.ui-empty-desc {
+  margin: 0;
+  max-width: 44ch;
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+  color: var(--text-low);
+}
+
+.ui-empty-action {
+  margin-top: 4px;
+}
+
+/* ── 提示条 ───────────────────────────────────────────────────────── */
+
+.ui-notice {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--glass-stroke);
+  background: var(--glass-fill);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  color: var(--text-mid);
+}
+
+.ui-notice-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-low);
+}
+
+.ui-notice-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.ui-notice-action {
+  flex: none;
+}
+
+.ui-notice-info {
+  border-color: color-mix(in srgb, var(--guaq-accent) 26%, transparent);
+  background: color-mix(in srgb, var(--guaq-accent) 8%, transparent);
+}
+
+.ui-notice-success {
+  border-color: color-mix(in srgb, var(--ok) 26%, transparent);
+  background: color-mix(in srgb, var(--ok) 8%, transparent);
+  color: var(--ok-text);
+}
+
+.ui-notice-warn {
+  border-color: color-mix(in srgb, var(--warn) 30%, transparent);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  color: var(--warn-text);
+}
+
+.ui-notice-error {
+  border-color: color-mix(in srgb, var(--danger) 32%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger-text);
+}
+
+/* ── 旧类名兼容层 ─────────────────────────────────────────────────────
+   迁移尚未覆盖的页面仍用 .icon-btn / .list-retry / .empty-block 等旧类名。
+   这里只把尺寸、圆角、焦点环接到统一令牌，不改其布局与配色，
+   避免「同一控件在不同页面大小/焦点表现不一致」。 */
+
+:where(
+  button,
+  a,
+  input,
+  textarea,
+  select,
+  [role='button'],
+  [tabindex]:not([tabindex='-1'])
+):focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.icon-btn {
+  border-radius: var(--r-sm);
+  transition:
+    background-color 0.18s var(--ease),
+    border-color 0.18s var(--ease),
+    color 0.18s var(--ease),
+    opacity 0.18s var(--ease),
+    transform 0.12s var(--ease);
+}
+
+.empty-block {
+  gap: var(--sp-2);
+  padding: var(--sp-8) var(--sp-4);
+}
+
+.list-retry,
+.empty-act {
+  border-radius: var(--r-sm);
+  font-size: var(--fs-sm);
+  transition:
+    background-color 0.18s var(--ease),
+    border-color 0.18s var(--ease);
+}
+
+.pl-chip,
+.pl-chip-input,
+.search-box {
+  border-radius: var(--r-pill);
+}
+
+/* 播放页控制条：三档尺寸收进令牌，不再 38/32/58 三套并存 */
+.np-controls {
+  gap: var(--sp-4);
+  padding: var(--sp-5) var(--sp-6) var(--sp-5);
+  border-radius: var(--r-xl);
+}
+
+.np-transport .icon-btn {
+  width: var(--ctl-lg);
+  height: var(--ctl-lg);
+}
+
+.np-side .icon-btn,
+.np-volume .icon-btn {
+  width: var(--ctl-md);
+  height: var(--ctl-md);
+}
+
+.np-play {
+  width: var(--ctl-xl);
+  height: var(--ctl-xl);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-btn,
+  .ui-icon-btn,
+  .ui-segmented button {
+    transition: none;
+  }
+}

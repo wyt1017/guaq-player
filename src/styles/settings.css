@@ -17,6 +17,16 @@
   padding: 20px 26px 10px;
 }
 
+/* 统一页头版设置页头（v1.12）：只保留外层间距，标题层级交给 .ui-page-* */
+.settings-page-head {
+  flex: none;
+  padding: 20px 26px 10px;
+}
+
+.settings-page-head .ui-page-title {
+  font-family: var(--font-display);
+}
+
 .settings-back {
   flex: none;
   width: 32px;
@@ -291,6 +301,10 @@
 
 /* ── 快捷键表 ─────────────────────────────────────────────────────── */
 
+.shortcut-migrate {
+  margin-bottom: var(--sp-3);
+}
+
 .shortcut-groups {
   display: flex;
   flex-direction: column;
@@ -316,6 +330,13 @@
 
 .shortcut-row + .shortcut-row {
   border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.shortcut-note {
+  margin-left: 8px;
+  font-style: normal;
+  font-size: 11px;
+  color: var(--text-dim);
 }
 
 .shortcut-keys {

@@ -4,6 +4,10 @@ import { keyOf, usePlayer } from '../hooks/usePlayer'
 import type { Song, Toplist } from '../hooks/usePlayer'
 import SongRow from './SongRow'
 import ListSkeleton from './ListSkeleton'
+import PageHeader from './ui/PageHeader'
+import Button from './ui/Button'
+import Notice from './ui/Notice'
+import EmptyState from './ui/EmptyState'
 
 type ListStatus = 'idle' | 'loading' | 'done' | 'error' | 'empty'
 
@@ -123,25 +127,26 @@ export default function RankingPage() {
           ))}
         </aside>
 
-        <div className="search-results ranking-results">
-          {status === 'done' && songs.length > 0 && (
-            <div className="list-head">
-              <b className="truncate">
-                {toplists.find((t) => t.id === activeId)?.name ?? '排行榜'}
-              </b>
-              <span className="list-count">{songs.length} 首</span>
-              <button
-                type="button"
-                className="icon-btn solid play-all"
-                title="播放全部"
-                aria-label={`播放当前排行榜全部 ${songs.length} 首`}
-                onClick={() => playList(songs)}
-              >
-                <Play size={15} strokeWidth={2} fill="currentColor" />
-                <span>播放全部</span>
-              </button>
-            </div>
-          )}
+        <div className="ranking-main">
+          <PageHeader
+            title={toplists.find((t) => t.id === activeId)?.name ?? '排行榜'}
+            meta={status === 'done' && songs.length > 0 ? `${songs.length} 首` : undefined}
+            actions={
+              status === 'done' && songs.length > 0 ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon={<Play size={15} strokeWidth={2} fill="currentColor" />}
+                  aria-label={`播放当前排行榜全部 ${songs.length} 首`}
+                  onClick={() => playList(songs)}
+                >
+                  播放全部
+                </Button>
+              ) : undefined
+            }
+          />
+
+          <div className="search-results ranking-results">
           {(status === 'loading' || status === 'idle') && (
             <ListSkeleton
               rows={8}
@@ -149,23 +154,31 @@ export default function RankingPage() {
             />
           )}
           {status === 'error' && (
-            <div className="list-fail">
-              <p className="list-fail-text">加载排行榜失败，检查网络后重试</p>
-              <button type="button" className="list-retry" onClick={retry}>
-                重试
-              </button>
-            </div>
+            <Notice
+              tone="error"
+              className="search-notice"
+              action={
+                <Button size="sm" variant="secondary" onClick={retry}>
+                  重试
+                </Button>
+              }
+            >
+              加载排行榜失败，检查网络后重试
+            </Notice>
           )}
           {status === 'empty' && (
-            <div className="list-fail">
-              <p className="list-fail-text">榜单目录为空，暂时没有可显示的排行榜</p>
-              <button type="button" className="list-retry" onClick={retry}>
-                重新加载
-              </button>
-            </div>
+            <EmptyState
+              title="榜单目录为空"
+              desc="暂时没有可显示的排行榜，稍后再试"
+              action={
+                <Button size="sm" variant="secondary" onClick={retry}>
+                  重新加载
+                </Button>
+              }
+            />
           )}
           {status === 'done' && songs.length === 0 && (
-            <p className="search-empty">这个榜单暂时没有歌曲</p>
+            <EmptyState title="这个榜单暂时没有歌曲" desc="换一个榜单看看" />
           )}
 
           {/* 只在完成态渲染歌曲：否则切榜时旧榜列表会继续留在页面上 */}
@@ -181,6 +194,7 @@ export default function RankingPage() {
                 onPlay={(song) => loadAndPlay(song, undefined, true)}
               />
             ))}
+          </div>
         </div>
       </div>
     </section>

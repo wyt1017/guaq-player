@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import App from './App'
 import './styles/index.css'
 import './styles/components.css'
+import './styles/ui.css'
 import './styles/particle.css'
 import './styles/settings.css'
 

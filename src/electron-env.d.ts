@@ -248,7 +248,7 @@ interface GuaqApi {
   lyricGetVisible: () => Promise<boolean>
   /** 设置页：显式显示/隐藏浮窗，返回落地后的真实状态 */
   lyricSetVisible: (open: boolean) => Promise<boolean>
-  /** 订阅浮窗可见性（L / Ctrl+Shift+L / 播放页按钮 → 设置页开关） */
+  /** 订阅浮窗可见性（Ctrl+Shift+L / 播放页按钮 → 设置页开关） */
   onLyricVisible: (cb: (visible: boolean) => void) => () => void
   /** 下发一组歌词给浮窗 */
   lyricSet: (payload: GuaqLyricPayload) => void

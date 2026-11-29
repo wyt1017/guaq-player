@@ -26,10 +26,10 @@ import {
   pickFamiliarArtists,
   pickSeeds,
   preferUnheard,
+  SEED_SONGS,
   titleArtistKey,
   topNeighbourArtists,
   rankCandidates,
-  SEED_SONGS,
   topGenres,
 } from './recommend'
 import type {
@@ -37,16 +37,32 @@ import type {
   CandidatePools,
   CandidateSource,
   GenreAffinity,
-  RankedSong,
-  SeedSong,
   WeightedArtist,
 } from './recommend'
 import { fetchExploreLists, fetchExtraGenreLists, fetchGenreLists } from './toplistCache'
 import type { CachedList } from './toplistCache'
 import { getDislikedKeys } from './dailyDislikes'
 import { isUsableKugouSong, kugouTagLabel, pickKugouTags } from './kugouTags'
-import { isKnownBad, isKnownPartial, knownBadKeys, markPlayability } from './daily/playability'
+import {
+  isKnownBad,
+  isKnownGood,
+  isKnownPartial,
+  knownBadKeys,
+  markPlayability,
+} from './daily/playability'
 import { planSwap } from './daily/swap'
+import { resolveSeeds } from './daily/seedResolve'
+import type { GuardedSeed, SeedReport } from './daily/seedResolve'
+import { markSeedUnhealthy } from './daily/seedCache'
+import {
+  classifyProbeResponse,
+  PROBE_CONCURRENCY,
+  PROBE_LIMIT,
+  PROBE_TIMEOUT_MS,
+  probeAndReplace,
+  REPLACE_PROBE_LIMIT,
+} from './daily/probe'
+import type { PlayabilityReport, ProbeResult } from './daily/probe'
 
 const LS_DAILY = 'guaq.daily.v2'
 const LS_SALT = 'guaq.daily.salt'
@@ -69,6 +85,16 @@ const RECENT_BATCHES = 3
  * 排序时把计划表拼两遍就有：前 20 是本批，后 20 是同配比的备用池。
  */
 const RESERVE_SIZE = 20
+
+/**
+ * 两项改造的回滚开关（v1.11.0）。
+ *
+ * 置 false 即回到 1.10.0 的旧行为：种子直取加权 top-N（不做核验/恢复），整批不做探测。
+ * 保留开关而不是「回退代码」：两项都只在生成时跑，出问题重启应用即为旧行为，
+ * 且不必回滚已经验证过的缓存与界面改动。
+ */
+const SEED_GUARD_ENABLED = true
+const PLAYABILITY_PROBE_ENABLED = true
 
 interface RecentBatch {
   day: string
@@ -163,7 +189,16 @@ export interface DailySnapshot {
     /** 相似接口原始返回条数（去重/排除前） */
     simi: number
     excluded: number
+    /** 种子核验统计（通过/丢弃/恢复），只进日志与 e2e，不进 UI */
+    seed?: SeedReport
   }
+  /**
+   * 批次可播性探测报告（M1）。
+   *
+   * 只进 console 与 e2e，**不进 UI**：它解释「这批为什么少了一首」，
+   * 不是给用户看的指标。老快照没有该字段，读取时保持 undefined。
+   */
+  playability?: PlayabilityReport
 }
 
 interface SaltStore {
@@ -231,6 +266,7 @@ function readCache(): DailySnapshot | null {
         simi: 0,
         excluded: 0,
       },
+      playability: p.playability,
     }
   } catch {
     return null
@@ -289,116 +325,32 @@ function vocalOnly(songs: Song[]): Song[] {
  * 成本控制：只探测最终入选的酷狗曲目（≤6 首），并行、单条 6s 上限；
  * 探测结果会被服务端 30s 取源缓存复用一次，正式播放时不必再打一遍上游。
  */
-const PROBE_TIMEOUT_MS = 3000
-
-type ProbeState = 'ok' | 'partial' | 'dead'
-
 /**
- * 探测一首歌能否取到源，返回三态。
+ * 探测一首歌能否取到源（只问 url，不下载）。
  *
- * `partial` 必须与 `dead` 分开：上游只给 30 秒试听时，服务端回的是
- * `{url:'', reason:'preview-only'}`（403），而彻底没源时 reason 是 `missing`/`upstream`。
- * 两者对推荐的含义不同——试听是「能出声但不完整」，属于**降权**，不该被当成坏歌排除；
- * 混成一档会让「所有源都只给试听」的那批歌被整批换掉，最后日推变短。
+ * 四态判定在 `daily/probe.ts` 的 `classifyProbeResponse`：只有上游**明确答复**
+ * （有 url / preview-only / 空 url）才算结论；超时、502、抛异常一律 `unknown`，
+ * 由探测编排层跳过写缓存。这条规则是 M1 的核心，别把 catch 改回 dead。
  */
-async function probePlayable(song: Song): Promise<ProbeState> {
+async function probeSongUrl(song: Song): Promise<ProbeResult> {
   const src = song.source ?? 'netease'
-  try {
-    const timeout = new Promise<null>((resolve) =>
-      setTimeout(() => resolve(null), PROBE_TIMEOUT_MS),
-    )
-    const req = musicJson<{ url?: string; reason?: string }>({
-      server: src,
-      type: 'url',
-      id: String(song.id),
-      name: song.name,
-      artist: song.artists,
-      duration: String(song.duration || 0),
-      token: MUSIC_TOKEN,
-      quality: 'standard',
-    })
-    const json = await Promise.race([req, timeout])
-    if (!json) return 'dead'
-    if (json.url) return 'ok'
-    return json.reason === 'preview-only' ? 'partial' : 'dead'
-  } catch {
-    // 探测本身失败一律当作不可播：宁可换一首，也不要把不确定性推给用户
-    return 'dead'
-  }
-}
-
-/**
- * 把入选的酷狗曲目换成「验证过能取到源」的。
- *
- * @param head      已排好序的本批曲目（原地替换，保持位置与配比）
- * @param fallback  备用候选（网易曲风榜等），按顺序补位；不会重复使用已入选的歌
- * @returns 被换掉的曲目数（0 表示全部可用）
- *
- * 替换只发生在**酷狗来源**的条目上：网易条目的可播性由既有五级回退链负责，
- * 在这里再探一遍会把生成耗时翻倍，而它本来就有回退兜底。
- */
-async function replaceUnplayableKugou(head: RankedSong[], fallback: Candidate[]): Promise<number> {
-  const positions = head.map((r, i) => (r.song.source === 'kugou' ? i : -1)).filter((i) => i >= 0)
-  if (positions.length === 0) return 0
-
-  const states = await Promise.all(positions.map((i) => probePlayable(head[i].song)))
-  // 结论写回缓存：下次生成直接跳过对「已知能播」的重复探测；
-  // 只有试听的记 partial（不排除，只降权），彻底没源的记 bad（排除）。
-  positions.forEach((i, k) => {
-    const key = `${head[i].song.source ?? 'netease'}:${head[i].song.id}`
-    const st = states[k]
-    if (st === 'ok') markPlayability(key, true)
-    else markPlayability(key, false, undefined, st === 'partial')
-  })
-
-  const dead = positions.filter((_, k) => states[k] === 'dead')
-  const partial = positions.filter((_, k) => states[k] === 'partial')
-  if (dead.length === 0 && partial.length === 0) return 0
-
-  // 替补筛选：dead 必须有替补；partial 只在**有完整版替补**时才换——
-  // 没有更好的选择时，留着 30 秒试听也比少一首强（用户至少能按播放听到副歌）。
-  const used = new Set(head.map((r) => titleArtistKey(r.song.name, r.song.artists)))
-  const pool = fallback.filter((c) => {
-    const k = titleArtistKey(c.song.name, c.song.artists)
-    if (used.has(k)) return false
-    const key = `${c.song.source ?? 'netease'}:${c.song.id}`
-    // 替补本身已知只有试听 → 不算「完整版替补」
-    return !isKnownBad(key) && !isKnownPartial(key)
-  })
-
-  let cursor = 0
-  let filledDead = 0
-  let filledPartial = 0
-  const take = (): Candidate | null => {
-    while (cursor < pool.length) {
-      const cand = pool[cursor++]
-      const k = titleArtistKey(cand.song.name, cand.song.artists)
-      if (used.has(k)) continue
-      used.add(k)
-      return cand
-    }
-    return null
-  }
-
-  for (const pos of dead) {
-    const cand = take()
-    if (!cand) break
-    head[pos] = { song: cand.song, from: cand.from, slot: pos }
-    filledDead++
-  }
-  for (const pos of partial) {
-    const cand = take()
-    if (!cand) break
-    head[pos] = { song: cand.song, from: cand.from, slot: pos }
-    filledPartial++
-  }
-
-  console.debug(
-    `[dbg] 酷狗候选探测：${positions.length} 首 → 无源 ${dead.length}（补位 ${filledDead}）` +
-      ` / 仅试听 ${partial.length}（补位 ${filledPartial}，保留 ${partial.length - filledPartial}）` +
-      `；替补剩 ${pool.length - cursor}`,
+  const timeout = new Promise<ProbeResult>((resolve) =>
+    setTimeout(() => resolve({ state: 'unknown' }), PROBE_TIMEOUT_MS),
   )
-  return filledDead + filledPartial
+  const req = musicJson<unknown>({
+    server: src,
+    type: 'url',
+    id: String(song.id),
+    name: song.name,
+    artist: song.artists,
+    duration: String(song.duration || 0),
+    token: MUSIC_TOKEN,
+    // 固定标准档：探测只为「能不能播」，用无损探会把生成耗时翻几倍
+    quality: 'standard',
+  })
+    .then(classifyProbeResponse)
+    .catch(() => ({ state: 'unknown' as const }))
+  return Promise.race([req, timeout])
 }
 
 /**
@@ -415,7 +367,7 @@ async function recall(
 ): Promise<{
   pools: CandidatePools
   genres: GenreAffinity[]
-  seeds: SeedSong[]
+  seeds: GuardedSeed[]
   kgTags: string[]
   /** 酷狗候选取不到源时的补位池（网易曲风榜，已按「新歌手优先」排过） */
   fallback: Candidate[]
@@ -493,19 +445,45 @@ async function recall(
     simi: 0,
     excluded: 0,
   }
-  let seeds: SeedSong[] = []
+  let seeds: GuardedSeed[] = []
 
   if (!profile.coldStart) {
     // ── 相似通道（主力）──
     // 每个种子固定只回 5 首，所以取 5 个种子；种子按「不同歌手」挑，避免同源重合。
     // 种子用 recallRand 从加权 top 池里**抽样**而不是确定性 top-N：上游对同一首歌
     // 永远返回同样 5 首，种子不变则相似候选池恒定，「换一批」就只是换顺序。
-    seeds = pickSeeds(history, SEED_SONGS, rand)
-    const settled = await Promise.allSettled(seeds.map((sd) => fetchSimilarSongs(sd.id)))
-    const similarSongs: Song[] = []
-    for (const r of settled) {
-      if (r.status === 'fulfilled') similarSongs.push(...vocalOnly(r.value))
+    // 种子先过「文本 + 身份 + 健康」三层校验：脏 id 会让 simi 返回完全无关的歌。
+    // 核验失败/网络异常一律保留为 unverified，不因核验服务挂了而丢种子。
+    if (SEED_GUARD_ENABLED) {
+      const resolved = await resolveSeeds(history, rand, (kw, src) => searchSongs(kw, src))
+      seeds = resolved.seeds
+      stat.seed = resolved.report
+      console.debug(
+        `[dbg] 种子核验：候选 ${resolved.report.candidates} → 通过 ${seeds.length}` +
+          `（判定 正版 ${resolved.report.canonical} / 恢复 ${resolved.report.recovered} / 待定 ${resolved.report.unverified}）` +
+          `；丢弃 ${resolved.report.rejected}（文本 ${resolved.report.textRejected} / 健康 ${resolved.report.unhealthy} / 搜索失败 ${resolved.report.searchFailed}）` +
+          (resolved.report.expanded ? '；已扩池重抽一轮' : ''),
+      )
+    } else {
+      // 回滚路径：只取网易 id 的加权 top-N，不核验、不恢复
+      seeds = pickSeeds(history, SEED_SONGS, rand).map((s) => ({
+        key: `netease:${s.id}`,
+        neteaseId: String(s.id),
+        name: s.name,
+        artist: s.artist,
+        weight: s.weight,
+        verdict: 'unverified' as const,
+      }))
     }
+    const settled = await Promise.allSettled(seeds.map((sd) => fetchSimilarSongs(sd.neteaseId)))
+    const similarSongs: Song[] = []
+    settled.forEach((r, i) => {
+      if (r.status !== 'fulfilled') return
+      // 请求成功但 0 首：这个 id 的相似接口对它没货，7 天内不再当种子。
+      // 网络异常不记健康缓存，避免一次断网把种子全禁一周。
+      if (r.value.length === 0 && seeds[i]) markSeedUnhealthy(seeds[i].neteaseId)
+      similarSongs.push(...vocalOnly(r.value))
+    })
     stat.simi = similarSongs.length
     // 「没听过的歌手」整体前置：相似接口偶尔会回同一歌手的其他歌
     pools.similar = preferUnheard(
@@ -738,31 +716,63 @@ export async function getDailyRecommend(
     throw new Error(offline ? 'daily-network' : 'daily-empty')
   }
 
-  // 酷狗候选上桌前先验证能取到源（VIP 曲目取不到），失败的用网易候选补位。
-  // 放在「出错也不影响出批」的位置：探测异常一律降级为「保留原曲」，不要让一次
-  // 网络抖动把整批日推弄成失败——失败时 probePlayable 已返回 false，这里只兜住异常。
-  let probeFailed = 0
-  try {
-    // 只探本批：替补不探——它可能永远用不上，为它付取源成本不划算；
-    // 真被换上桌后若也失败，播放失败事件会再把它标记掉并继续换下一首。
-    probeFailed = await replaceUnplayableKugou(head, fallbackGenrePool)
-  } catch (e) {
-    console.debug(`[dbg] 酷狗可播性探测异常，保留原批：${String(e).slice(0, 60)}`)
+  // ── 批次可播性探测（M1）──
+  // 先建候选池再探测：替换要能立刻从池里取人，不能等探完再拼。
+  // 池 = 排名 20 之后的所有候选 + 网易曲风榜兜底（酷狗取不到源时用）。
+  const poolSeen = new Set<string>()
+  const reservePool: Candidate[] = []
+  for (const c of [...ranked.slice(DAILY_TOTAL), ...fallbackGenrePool]) {
+    const k = `${c.song.source ?? 'netease'}:${c.song.id}`
+    const ta = titleArtistKey(c.song.name, c.song.artists)
+    if (poolSeen.has(k) || poolSeen.has(ta)) continue
+    poolSeen.add(k)
+    poolSeen.add(ta)
+    reservePool.push(c)
+  }
+
+  let pool = reservePool
+  let probeReport: PlayabilityReport | undefined
+  // 探测整体失败（不是单条失败）时保留原批：一次上游抖动不能把整批日推弄成失败。
+  if (PLAYABILITY_PROBE_ENABLED) {
+    try {
+      const out = await probeAndReplace(head, pool, {
+        probe: probeSongUrl,
+        mark: markPlayability,
+        isGood: isKnownGood,
+        isBad: isKnownBad,
+        isPartial: isKnownPartial,
+        limit: PROBE_LIMIT,
+        concurrency: PROBE_CONCURRENCY,
+        replaceLimit: REPLACE_PROBE_LIMIT,
+      })
+      head = out.head
+      pool = out.pool
+      probeReport = out.report
+    } catch (e) {
+      console.debug(`[dbg] 可播性探测异常，保留原批：${String(e).slice(0, 60)}`)
+    }
   }
   head = head.filter((r) => !!r.song?.id && !!r.song?.name)
 
-  // 替补队列：与本批去重（探测补位可能从曲风池里拿了同一首），并剔掉已知播不了的
-  const headKeys = new Set(head.map((r) => `${r.song.source ?? 'netease'}:${r.song.id}`))
+  // 替补队列：与本批去重（探测补位可能从池里拿了同一首），并剔掉已知播不了的。
+  // 双键去重：id 防同平台重复，歌名+歌手防「同名异传」顶掉同一首歌。
+  const reservedKeys = new Set<string>()
+  for (const r of head) {
+    reservedKeys.add(`${r.song.source ?? 'netease'}:${r.song.id}`)
+    reservedKeys.add(titleArtistKey(r.song.name, r.song.artists))
+  }
   const reserve: Song[] = []
-  const seenReserve = new Set<string>()
-  for (const r of ranked.slice(DAILY_TOTAL, DAILY_TOTAL + RESERVE_SIZE)) {
-    const s = r.song
+  for (const c of pool) {
+    const s = c.song
     if (!s?.id || !s.name) continue
     const k = `${s.source ?? 'netease'}:${s.id}`
-    if (headKeys.has(k) || seenReserve.has(k)) continue
+    const ta = titleArtistKey(s.name, s.artists)
+    if (reservedKeys.has(k) || reservedKeys.has(ta)) continue
     if (isKnownBad(k)) continue
-    seenReserve.add(k)
+    reservedKeys.add(k)
+    reservedKeys.add(ta)
     reserve.push(s)
+    if (reserve.length >= RESERVE_SIZE) break
   }
 
   // 各来源实际出曲数：质量排查与界面文案都靠它（配比失真时能一眼看出）
@@ -806,6 +816,7 @@ export async function getDailyRecommend(
       kgTags,
     },
     recall: recallStat,
+    playability: probeReport,
   }
 
   writeCache(snap)
@@ -813,7 +824,9 @@ export async function getDailyRecommend(
   rememberBatch(day, salt, snap.songs)
   console.debug(
     `[dbg] 日推已生成 ${snap.day}#${salt}：候选 相似${recallStat.similar}(原始${recallStat.simi})/曲风${recallStat.genre}/熟悉${recallStat.familiar}/探索${recallStat.explore}（酷狗风格 ${kgTags.join('/') || '无'}），排除 ${recallStat.excluded}；出 ${snap.songs.length} 首 → 相似${breakdown.similar}/曲风${breakdown.genre}/熟悉${breakdown.familiar}/探索${breakdown.explore}` +
-      (probeFailed > 0 ? `；酷狗不可播换掉 ${probeFailed} 首` : ''),
+      (probeReport
+        ? `；可播性 探测${probeReport.probed}/跳过${probeReport.cachedSkip}/换掉${probeReport.replacedDead + probeReport.replacedPartial}/留空${probeReport.droppedDead}/待定${probeReport.unknown}`
+        : ''),
   )
   return snap
 }

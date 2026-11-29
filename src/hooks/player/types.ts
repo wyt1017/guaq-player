@@ -86,7 +86,7 @@ const INSTRUMENTAL_BRACKET_MARKERS =
  * `/卡拉ok/i` 匹配不到全角 ＯＫ，伴奏/卡拉OK 版会被当成正常歌曲推出来——
  * 这是实测（2026-11-28 日推第 1 首就是「一个诺言 (卡拉OK版）」）暴露的漏洞。
  */
-function toHalfWidth(s: string): string {
+export function toHalfWidth(s: string): string {
   return s.replace(/[\uFF01-\uFF5E]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
 }
 

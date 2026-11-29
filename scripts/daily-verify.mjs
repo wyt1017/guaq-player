@@ -32,6 +32,49 @@ await build({
 
 const R = await import(pathToFileURL(outfile).href)
 
+// ── 额外模块：种子核验（M2）与批次探测（M1）──────────────────────────
+// 各自单独打包，避免把音乐 API / React 依赖拖进来；localStorage 在导入前 stub，
+// 让 seedCache / seedResolve 能真实读写（自检结束后随临时目录一起清掉）。
+const extraOut = {
+  guard: path.join(dir, 'seedGuard.mjs'),
+  cache: path.join(dir, 'seedCache.mjs'),
+  resolve: path.join(dir, 'seedResolve.mjs'),
+  probe: path.join(dir, 'probe.mjs'),
+}
+await Promise.all(
+  Object.entries({
+    guard: 'src/lib/daily/seedGuard.ts',
+    cache: 'src/lib/daily/seedCache.ts',
+    resolve: 'src/lib/daily/seedResolve.ts',
+    probe: 'src/lib/daily/probe.ts',
+  }).map(([name, entry]) =>
+    build({
+      entryPoints: [path.join(root, entry)],
+      bundle: true,
+      format: 'esm',
+      platform: 'node',
+      outfile: extraOut[name],
+      logLevel: 'error',
+    }),
+  ),
+)
+
+const lsStore = new Map()
+globalThis.localStorage = {
+  getItem: (k) => (lsStore.has(k) ? lsStore.get(k) : null),
+  setItem: (k, v) => lsStore.set(k, String(v)),
+  removeItem: (k) => lsStore.delete(k),
+  key: (i) => [...lsStore.keys()][i] ?? null,
+  get length() {
+    return lsStore.size
+  },
+}
+
+const SG = await import(pathToFileURL(extraOut.guard).href)
+const SC = await import(pathToFileURL(extraOut.cache).href)
+const SR = await import(pathToFileURL(extraOut.resolve).href)
+const PR = await import(pathToFileURL(extraOut.probe).href)
+
 let pass = 0
 const check = (name, fn) => {
   try {
@@ -45,7 +88,18 @@ const check = (name, fn) => {
   }
 }
 
-// ── 合成一份“收听历史” ────────────────────────────────────────────
+/** async 版断言：种子核验要真等搜索桩返回 */
+const checkAsync = async (name, fn) => {
+  try {
+    await fn()
+    pass++
+    console.log(`  ok  ${name}`)
+  } catch (e) {
+    console.error(`FAIL  ${name}`)
+    console.error(String(e).split('\n').slice(0, 6).join('\n'))
+    process.exitCode = 1
+  }
+}
 // 周杰伦：5 首，每首听完两遍（完播强信号）
 // 陈奕迅：3 首，每首只听了 130/240（**刚过有效播放门槛**，弱但算听过）
 // 一首合作曲：李玟/周杰伦，听完一遍
@@ -464,13 +518,7 @@ await build({
   logLevel: 'error',
 })
 
-// 最小 localStorage 桩：模块只用到 getItem/setItem/removeItem
-const lsStore = new Map()
-globalThis.localStorage = {
-  getItem: (k) => (lsStore.has(k) ? lsStore.get(k) : null),
-  setItem: (k, v) => void lsStore.set(k, String(v)),
-  removeItem: (k) => void lsStore.delete(k),
-}
+// localStorage 桩已在文件顶部统一安装（见 extra 模块导入前的 `lsStore`）
 const D = await import(pathToFileURL(path.join(dir, 'dislikes.mjs')).href)
 const LS_KEY = 'guaq.daily.dislikes'
 const readRaw = () => JSON.parse(lsStore.get(LS_KEY) ?? '[]')
@@ -814,6 +862,402 @@ check('换歌后列表仍然没有重复曲目', () => {
   }
   const keys = new Set(cur.map((s) => `${s.source}:${s.id}`))
   assert.equal(keys.size, cur.length, '出现了重复曲目')
+})
+
+// ── [13] 种子治理（M2）──────────────────────────────────────────────
+// 纯判定 + 持久缓存 + 核验编排；搜索用桩，零网络。
+const seedEntry = (key, name, artist, duration) => ({
+  key,
+  name,
+  artist,
+  plays: 1,
+  starts: 1,
+  seconds: 200,
+  duration,
+})
+const fakeSearch = (hits, counter) => async () => {
+  counter.n++
+  return hits
+}
+
+console.log('\n[13] 种子治理（daily/seedGuard + seedCache + seedResolve）')
+
+check('文本层：括号内的「原唱/Live」判可疑，真实曲名不误杀', () => {
+  assert.equal(SG.isSuspectSeedTitle('晴天（原唱 周杰伦）'), true)
+  assert.equal(SG.isSuspectSeedTitle('晴天 (Live)'), true)
+  assert.equal(SG.isSuspectSeedTitle('晴天（伴奏）'), true)
+  assert.equal(SG.isSuspectSeedTitle('Live Forever'), false, '只查括号，不查全文')
+  assert.equal(SG.isSuspectSeedTitle('晴天'), false)
+})
+
+check('三重校验：同名同歌手时长差 2s → 正版', () => {
+  const r = SG.matchCanonical({ name: '晴天', artist: '周杰伦', duration: 269 }, [
+    { id: 9, name: '晴天', artists: '周杰伦', duration: 268 },
+  ])
+  assert.equal(r.verdict, 'canonical')
+  assert.equal(r.hit.id, 9)
+})
+
+check('三重校验：同名但歌手不同 → 翻唱，拒绝', () => {
+  const r = SG.matchCanonical({ name: '晴天', artist: '周杰伦', duration: 269 }, [
+    { id: 9, name: '晴天', artists: 'RyaVocal', duration: 271 },
+  ])
+  assert.equal(r.verdict, 'rejected')
+})
+
+check('三重校验：同名同歌手但时长差 157s → 片段，拒绝', () => {
+  const r = SG.matchCanonical({ name: '晴天', artist: '周杰伦', duration: 269 }, [
+    { id: 9, name: '晴天', artists: '周杰伦', duration: 112 },
+  ])
+  assert.equal(r.verdict, 'rejected')
+})
+
+check('三重校验：时长缺失 → 待定保留（不判死）', () => {
+  const r = SG.matchCanonical({ name: '晴天', artist: '周杰伦' }, [
+    { id: 9, name: '晴天', artists: '周杰伦', duration: 269 },
+  ])
+  assert.equal(r.verdict, 'unverified')
+})
+
+check('三重校验：合作曲歌手顺序不同仍算同一首', () => {
+  const r = SG.matchCanonical({ name: '屋顶', artist: '周杰伦/温岚', duration: 319 }, [
+    { id: 9, name: '屋顶', artists: '温岚, 周杰伦', duration: 318 },
+  ])
+  assert.equal(r.verdict, 'canonical')
+})
+
+check('三重校验：搜不到同名 → 待定，不判死', () => {
+  const r = SG.matchCanonical({ name: '冷门歌', artist: '某人', duration: 200 }, [
+    { id: 9, name: '别的歌', artists: '某人', duration: 200 },
+  ])
+  assert.equal(r.verdict, 'unverified')
+})
+
+check('歌手交集容忍长短写法（G.E.M.邓紫棋 / 邓紫棋）', () => {
+  assert.equal(SG.hasArtistIntersection('G.E.M.邓紫棋', '邓紫棋'), true)
+  assert.equal(SG.hasArtistIntersection('周杰伦', '陈奕迅'), false)
+})
+
+check('种子缓存：正版结论 7 天内命中，重复写不重复落盘', () => {
+  const realNow = Date.now
+  let clock = 1_700_000_000_000
+  Date.now = () => clock
+  try {
+    SC.clearSeedCaches()
+    SC.putSeedVerdict('晴天\u0000周杰伦', 'canonical', '1')
+    assert.equal(SC.getSeedVerdict('晴天\u0000周杰伦').neteaseId, '1')
+    clock += 8 * 24 * 60 * 60 * 1000
+    assert.equal(SC.getSeedVerdict('晴天\u0000周杰伦'), null, '超过 7 天应过期')
+  } finally {
+    Date.now = realNow
+    SC.clearSeedCaches()
+  }
+})
+
+check('种子缓存：待定只有 1 天有效期', () => {
+  const realNow = Date.now
+  let clock = 1_700_000_000_000
+  Date.now = () => clock
+  try {
+    SC.clearSeedCaches()
+    SC.putSeedVerdict('k', 'unverified', '1')
+    clock += 25 * 60 * 60 * 1000
+    assert.equal(SC.getSeedVerdict('k'), null)
+  } finally {
+    Date.now = realNow
+    SC.clearSeedCaches()
+  }
+})
+
+check('种子缓存：写满 300 条丢最旧', () => {
+  const realNow = Date.now
+  let clock = 1_700_000_000_000
+  Date.now = () => clock
+  try {
+    SC.clearSeedCaches()
+    for (let i = 0; i < 305; i++) {
+      clock += 60_000
+      SC.putSeedVerdict(`k${i}`, 'canonical', String(i))
+    }
+    assert.equal(SC.seedCacheSize(), 300)
+    assert.equal(SC.getSeedVerdict('k0'), null, '最旧的应被淘汰')
+    assert.ok(SC.getSeedVerdict('k304'), '最新的应保留')
+  } finally {
+    Date.now = realNow
+    SC.clearSeedCaches()
+  }
+})
+
+check('健康缓存：7 天内生效，过期中止', () => {
+  const realNow = Date.now
+  let clock = 1_700_000_000_000
+  Date.now = () => clock
+  try {
+    SC.clearSeedCaches()
+    SC.markSeedUnhealthy('1')
+    assert.equal(SC.isSeedUnhealthy('1'), true)
+    clock += 8 * 24 * 60 * 60 * 1000
+    assert.equal(SC.isSeedUnhealthy('1'), false)
+  } finally {
+    Date.now = realNow
+    SC.clearSeedCaches()
+  }
+})
+
+await checkAsync('核验编排：正版种子通过，结果进缓存后不再搜', async () => {
+  SC.clearSeedCaches()
+  const counter = { n: 0 }
+  const search = fakeSearch([{ id: 9, name: '晴天', artists: '周杰伦', duration: 269 }], counter)
+  const entries = [seedEntry('netease:1', '晴天', '周杰伦', 269)]
+  const r1 = await SR.resolveSeeds(entries, R.mulberry32(1), search)
+  assert.equal(r1.seeds.length, 1)
+  assert.equal(r1.seeds[0].verdict, 'canonical')
+  assert.equal(r1.seeds[0].neteaseId, '1')
+  assert.equal(r1.report.canonical, 1)
+  const r2 = await SR.resolveSeeds(entries, R.mulberry32(1), search)
+  assert.equal(r2.seeds.length, 1)
+  assert.equal(counter.n, 1, '第二次应命中缓存，不再打搜索')
+})
+
+await checkAsync('核验编排：翻唱 id 被拒，且拒绝结论会缓存', async () => {
+  SC.clearSeedCaches()
+  const counter = { n: 0 }
+  const search = fakeSearch([{ id: 9, name: '晴天', artists: 'RyaVocal', duration: 271 }], counter)
+  const entries = [seedEntry('netease:1', '晴天', '周杰伦', 269)]
+  const r1 = await SR.resolveSeeds(entries, R.mulberry32(1), search)
+  assert.equal(r1.seeds.length, 0)
+  assert.ok(r1.report.rejected >= 1)
+  await SR.resolveSeeds(entries, R.mulberry32(1), search)
+  assert.equal(counter.n, 1, '拒绝结论应命中缓存')
+})
+
+await checkAsync('核验编排：搜不到同名 → 待定保留', async () => {
+  SC.clearSeedCaches()
+  const counter = { n: 0 }
+  const r = await SR.resolveSeeds(
+    [seedEntry('netease:1', '冷门歌', '某人', 200)],
+    R.mulberry32(1),
+    fakeSearch([], counter),
+  )
+  assert.equal(r.seeds.length, 1)
+  assert.equal(r.seeds[0].verdict, 'unverified')
+  assert.equal(r.report.unverified, 1)
+})
+
+await checkAsync('核验编排：搜索失败 → 待定保留，不写拒绝结论', async () => {
+  SC.clearSeedCaches()
+  const search = async () => {
+    throw new Error('upstream timeout')
+  }
+  const r = await SR.resolveSeeds(
+    [seedEntry('netease:1', '晴天', '周杰伦', 269)],
+    R.mulberry32(1),
+    search,
+  )
+  assert.equal(r.seeds.length, 1)
+  assert.equal(r.seeds[0].verdict, 'unverified')
+  assert.equal(r.report.searchFailed, 1)
+})
+
+await checkAsync('核验编排：腾讯历史经网易搜索恢复成网易 id', async () => {
+  SC.clearSeedCaches()
+  const counter = { n: 0 }
+  const search = fakeSearch([{ id: 269, name: '晴天', artists: '周杰伦', duration: 269 }], counter)
+  const r = await SR.resolveSeeds(
+    [seedEntry('tencent:0039MnYb0qxYhV', '晴天', '周杰伦', 269)],
+    R.mulberry32(1),
+    search,
+  )
+  assert.equal(r.seeds.length, 1)
+  assert.equal(r.seeds[0].verdict, 'recovered')
+  assert.equal(r.seeds[0].neteaseId, '269')
+})
+
+await checkAsync('核验编排：健康熔断的 id 不再当种子', async () => {
+  SC.clearSeedCaches()
+  SC.markSeedUnhealthy('1')
+  const counter = { n: 0 }
+  const r = await SR.resolveSeeds(
+    [seedEntry('netease:1', '晴天', '周杰伦', 269)],
+    R.mulberry32(1),
+    fakeSearch([{ id: 9, name: '晴天', artists: '周杰伦', duration: 269 }], counter),
+  )
+  assert.equal(r.seeds.length, 0)
+  assert.equal(r.report.unhealthy, 1)
+})
+
+await checkAsync('核验编排：文本层直接丢，不发搜索', async () => {
+  SC.clearSeedCaches()
+  const counter = { n: 0 }
+  const r = await SR.resolveSeeds(
+    [seedEntry('netease:1', '晴天 (伴奏)', '周杰伦', 269)],
+    R.mulberry32(1),
+    fakeSearch([], counter),
+  )
+  assert.equal(r.seeds.length, 0)
+  assert.equal(counter.n, 0)
+  assert.ok(r.report.textRejected >= 1)
+})
+
+// ── [14] 批次可播性探测（M1）──────────────────────────────────────────
+console.log('\n[14] 可播性探测（daily/probe）')
+
+check('四态判定：明确答复才算结论，502/异常一律 unknown', () => {
+  assert.equal(PR.classifyProbeResponse({ url: 'http://x', via: 'kuwo' }).state, 'ok')
+  assert.equal(PR.classifyProbeResponse({ url: '', reason: 'preview-only' }).state, 'partial')
+  assert.equal(PR.classifyProbeResponse({ url: '' }).state, 'dead')
+  assert.equal(PR.classifyProbeResponse({ error: 'upstream error' }).state, 'unknown')
+  assert.equal(PR.classifyProbeResponse(null).state, 'unknown')
+  assert.equal(PR.classifyProbeResponse('timeout').state, 'unknown')
+})
+
+const cand = (id, from, name, artists) => ({
+  song: { id, name, artists, duration: 200, source: 'netease' },
+  from,
+})
+const rankedSong = (id, from, name, artists) => ({ ...cand(id, from, name, artists), slot: 0 })
+
+const mkProbeDeps = (states, marks, opts = {}) => ({
+  probe: async (s) => ({ state: states.get(String(s.id)) ?? 'ok' }),
+  mark: (k, ok, via, partial) => marks.set(k, { ok, partial: !!partial }),
+  isGood: (k) => marks.get(k)?.ok === true,
+  isBad: (k) => {
+    const m = marks.get(k)
+    return !!m && m.ok === false && !m.partial
+  },
+  isPartial: (k) => !!marks.get(k)?.partial,
+  limit: 8,
+  concurrency: 2,
+  replaceLimit: 3,
+  ...opts,
+})
+
+check('替补选择：同通道 + 异歌手优先，跳过已知坏', () => {
+  const pool = [
+    cand(10, 'similar', '同歌手', '甲'),
+    cand(11, 'similar', '坏', '乙'),
+    cand(12, 'genre', '异通道', '丙'),
+  ]
+  const got = PR.chooseReplacement(pool, {
+    want: 'similar',
+    failedArtists: ['甲'],
+    used: new Set(),
+    isBad: (k) => k === 'netease:11',
+    isPartial: () => false,
+    needFull: false,
+  })
+  assert.equal(got.song.id, 12)
+})
+
+check('替补选择：需要完整版时跳过已知试听', () => {
+  const pool = [cand(10, 'similar', '试听', '乙'), cand(11, 'similar', '完整', '丙')]
+  const got = PR.chooseReplacement(pool, {
+    want: 'similar',
+    failedArtists: [],
+    used: new Set(),
+    isBad: () => false,
+    isPartial: (k) => k === 'netease:10',
+    needFull: true,
+  })
+  assert.equal(got.song.id, 11)
+})
+
+check('替补选择：没有可用候选返回 null', () => {
+  assert.equal(
+    PR.chooseReplacement([cand(10, 'similar', '坏', '乙')], {
+      want: 'similar',
+      failedArtists: [],
+      used: new Set(),
+      isBad: () => true,
+      isPartial: () => false,
+      needFull: false,
+    }),
+    null,
+  )
+})
+
+await checkAsync('探测编排：确认 dead 的位用替补换掉（同通道、异歌手）', async () => {
+  const states = new Map([
+    ['1', 'dead'],
+    ['2', 'ok'],
+    ['3', 'dead'],
+    ['11', 'dead'],
+    ['12', 'ok'],
+    ['13', 'ok'],
+  ])
+  const marks = new Map()
+  const head = [
+    rankedSong(1, 'similar', '死歌', '甲'),
+    rankedSong(2, 'similar', '好歌', '乙'),
+    rankedSong(3, 'genre', '死歌2', '丙'),
+  ]
+  const pool = [
+    cand(11, 'similar', '替补死', '丁'),
+    cand(12, 'similar', '替补活', '戊'),
+    cand(13, 'genre', '曲风活', '己'),
+  ]
+  const out = await PR.probeAndReplace(head, pool, mkProbeDeps(states, marks))
+  assert.equal(out.head.length, 3)
+  assert.equal(out.head[0].song.id, 12, '同通道的活替补应顶上')
+  assert.equal(out.head[2].song.id, 13, '曲风位应补曲风替补')
+  assert.equal(out.report.replacedDead, 2)
+  assert.equal(out.report.droppedDead, 0)
+  assert.equal(marks.get('netease:1').ok, false)
+  assert.equal(marks.get('netease:12').ok, true)
+})
+
+await checkAsync('探测编排：unknown 不写缓存、不换歌', async () => {
+  const states = new Map([['5', 'unknown']])
+  const marks = new Map()
+  const out = await PR.probeAndReplace(
+    [rankedSong(5, 'similar', '未知', '甲')],
+    [],
+    mkProbeDeps(states, marks),
+  )
+  assert.equal(out.head.length, 1)
+  assert.equal(out.head[0].song.id, 5)
+  assert.equal(marks.size, 0, 'unknown 绝不能写可播性缓存')
+  assert.equal(out.report.unknown, 1)
+})
+
+await checkAsync('探测编排：dead 且无替补 → 留空，宁少一首', async () => {
+  const states = new Map([['5', 'dead']])
+  const out = await PR.probeAndReplace(
+    [rankedSong(5, 'similar', '死歌', '甲')],
+    [],
+    mkProbeDeps(states, new Map()),
+  )
+  assert.equal(out.head.length, 0)
+  assert.equal(out.report.droppedDead, 1)
+  assert.equal(out.report.missing, 1)
+})
+
+await checkAsync('探测编排：只有试听且无完整替补 → 保留原曲并标 partial', async () => {
+  const states = new Map([['6', 'partial']])
+  const marks = new Map([['netease:7', { ok: false, partial: true }]])
+  const out = await PR.probeAndReplace(
+    [rankedSong(6, 'similar', '试听', '甲')],
+    [cand(7, 'similar', '另一个试听', '乙')],
+    mkProbeDeps(states, marks),
+  )
+  assert.equal(out.head.length, 1)
+  assert.equal(out.head[0].song.id, 6)
+  assert.equal(out.report.partialKept, 1)
+  assert.equal(marks.get('netease:6').partial, true)
+})
+
+await checkAsync('探测编排：替补探测预算用完后接受未验证候选，但不写缓存', async () => {
+  const states = new Map([['8', 'dead']])
+  const marks = new Map()
+  const out = await PR.probeAndReplace(
+    [rankedSong(8, 'similar', '死歌', '甲')],
+    [cand(9, 'similar', '未验证', '乙')],
+    mkProbeDeps(states, marks, { replaceLimit: 0 }),
+  )
+  assert.equal(out.head.length, 1)
+  assert.equal(out.head[0].song.id, 9)
+  assert.equal(marks.has('netease:9'), false, '未验证候选不能写缓存')
+  assert.ok(out.report.unknown >= 1)
 })
 
 await rm(dir, { recursive: true, force: true })

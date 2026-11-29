@@ -963,6 +963,10 @@
   color: var(--text-low);
 }
 
+.search-notice {
+  margin: var(--sp-2) 0;
+}
+
 .search-input {
   flex: 1;
   min-width: 0;
@@ -1372,6 +1376,19 @@
   min-width: 0;
 }
 
+/* 排行榜右栏改用统一页头（v1.12）：页头固定在列表上方，不随歌曲滚动 */
+.ranking-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ranking-main .ui-page-head {
+  padding: 2px 6px 10px;
+}
+
 .row-rank {
   flex: none;
   width: 34px;
@@ -1405,6 +1422,11 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  padding: 0 6px 14px;
+}
+
+/* 收藏页改用统一页头（v1.12）：只保留原侧栏的水平内边距 */
+.likes-head {
   padding: 0 6px 14px;
 }
 
