@@ -121,6 +121,7 @@ CLOUDBASE_API_KEY=你的API密钥
 | `npm run daily:verify` | 每日推荐纯函数回归 |
 | `npm run daily:e2e` | 每日推荐端到端演练（走真实上游，看各通道产出） |
 | `npm run alt:smoke` | 同名重搜版本甄别（防伴奏/翻唱） |
+| `npm run resolve:verify` | 取源回退链离线回归（eapi 兜底 / 5xx 重试 / 延迟重试并行） |
 | `npm run db:check` | 云后台只读体检 |
 | `npm run migrate:verify` | 本地数据按账号分仓迁移自检 |
 

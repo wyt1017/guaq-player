@@ -1,0 +1,385 @@
+// 取源回退链的离线回归：假上游 + 真链路，断言「谁先被问、谁被重试、谁被赛跑抢先」。
+//
+// 为什么必须离线：这条链的失效方式全是**静默**的 —— 每一行代码都对，但
+//   ① 同名候选明明能走官方 eapi 拿到完整音频，旧实现只问 gdstudio，于是整首被判「没版权」；
+//   ② gdstudio 撞 Cloudflare 503 时单次重试不够，整首退化成 preview-only；
+//   ③ 同曲延迟重试排在整条链末尾，一首「自身 id 有源」的歌要空跑 8 条候选才重试（实测 23.9s / 43.1s）。
+// 这三种都不会抛异常，`check` / `lint` 也拦不住；只能把上游换成假的，把「调用次数、先后顺序、
+// 耗时下界」钉死。覆盖范围对应 docs/取源失败修复说明.md §5-2 记的那笔欠账。
+//
+// 四条契约：
+//   ① 第一轮命中即返回，不再触发同名重搜（省掉整轮搜索与 8 条候选直链）；
+//   ② 2a：同名候选先走官方 eapi，命中后**不再**问 gdstudio；
+//   ③ 2b：gdstudio 只对 5xx 重试（500ms→1000ms，共 3 次），4xx 一律不重试；
+//   ④ 2c + race：延迟 2s 的同 id 重试与同名重搜并行，先命中先返回；两路都空才判 preview-only。
+//
+// 做法：用 esbuild 把真实的 server/music.ts 打包成 ESM，替换 globalThis.fetch 为假上游
+// （eapi 的 POST body 是 AES 加密的，这里解出 ids 才能「按 id 给不同响应」），
+// 然后直接调 handleMusicRequest。因此测的是**生产代码本身**，不是复制品。
+//
+// 用法：node scripts/resolve-fallback-verify.mjs
+//      node scripts/resolve-fallback-verify.mjs --verbose  打印每次上游调用
+import { build } from 'esbuild'
+import { createDecipheriv } from 'node:crypto'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const verbose = process.argv.includes('--verbose')
+
+// ── 假上游的基础件 ──
+/** 假 CDN 用公网 IP 字面量：assertPublicTarget 对字面量直接判定，不做 DNS 解析 */
+const CDN = 'https://1.1.1.1'
+const jsonRes = (obj, status = 200) =>
+  new Response(JSON.stringify(obj), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  })
+const statusRes = (status) => new Response('', { status })
+/** HEAD 只回 Content-Length：体检逻辑读的就是这个头 */
+const headRes = (len) =>
+  new Response(null, { status: 200, headers: { 'Content-Length': String(len) } })
+
+const EAPI_KEY = Buffer.from('e82ckenh8dichen8', 'utf8')
+
+/**
+ * 从 eapi 的加密请求体里解出 song id。
+ *
+ * 体检/重试的断言必须能区分「当前曲」与「同名候选」，否则假上游只能按调用顺序猜，
+ * 测试会随实现里的并发顺序漂移。eapi 的 body 是 `params=<hex>`，AES-128-ECB +
+ * PKCS7，解出来是 `<path>-36cd479b6b5-<json>-36cd479b6b5-<sign>`。
+ */
+function eapiSongId(init) {
+  const body = typeof init?.body === 'string' ? init.body : ''
+  const m = /params=([0-9A-Fa-f]+)/.exec(body)
+  if (!m) return ''
+  try {
+    const d = createDecipheriv('aes-128-ecb', EAPI_KEY, null)
+    const text = Buffer.concat([d.update(Buffer.from(m[1], 'hex')), d.final()]).toString('utf8')
+    const json = text.split('-36cd479b6b5-')[1]
+    const ids = JSON.parse(json)?.ids
+    const one = Array.isArray(ids) ? ids[0] : ids
+    return one === undefined || one === null ? '' : String(one)
+  } catch {
+    return ''
+  }
+}
+
+// 只装一次 stub：测试里会有「赛跑落败后仍在后台跑」的任务，逐条恢复 fetch 会让它们
+// 打到真实上游（既慢又脏），所以 route 可变、fetch 不变，进程结束时整体退出。
+let route = () => statusRes(404)
+let calls = []
+globalThis.fetch = async (input, init = {}) => {
+  const url = typeof input === 'string' ? input : String(input.url)
+  const method = String(init?.method || 'GET').toUpperCase()
+  calls.push({ url, method })
+  if (verbose) console.log(`    · ${method} ${url.slice(0, 110)}`)
+  return route(url, method, init)
+}
+
+const useRoute = (fn) => {
+  route = fn
+  calls = []
+}
+
+const countCalls = (pred) => calls.filter(pred).length
+const gdCallsFor = (id) =>
+  countCalls((c) => c.url.includes('gdstudio') && c.url.includes(`&id=${encodeURIComponent(id)}`))
+
+// ── 断言 ──
+let failed = 0
+let total = 0
+function ok(cond, label, detail = '') {
+  total += 1
+  if (cond) console.log(`  ok  ${label}`)
+  else {
+    failed += 1
+    console.log(`  ✗   ${label}${detail ? `（${detail}）` : ''}`)
+  }
+}
+const section = (t) => console.log(`\n[${t}]`)
+const delay = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// ── 打包真实实现 ──
+const tmp = join(root, 'node_modules', '.cache', 'resolve-fallback-verify')
+let handleMusicRequest
+let MUSIC_TOKEN
+try {
+  mkdirSync(tmp, { recursive: true })
+  const outfile = join(tmp, 'music.mjs')
+  writeFileSync(
+    join(tmp, 'entry.ts'),
+    `export { handleMusicRequest, MUSIC_TOKEN } from '${root.replace(/\\/g, '/')}/server/music.ts'`,
+  )
+  await build({
+    entryPoints: [join(tmp, 'entry.ts')],
+    outfile,
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    packages: 'external', // @meting/core 只提供 ESM，保持外置由 node 直接加载
+    logLevel: 'silent',
+  })
+  const mod = await import(pathToFileURL(outfile).href)
+  handleMusicRequest = mod.handleMusicRequest
+  MUSIC_TOKEN = mod.MUSIC_TOKEN
+
+  /** 调一次 type=url，返回 { status, body, ms } */
+  const requestUrl = async (params) => {
+    const q = new URLSearchParams({
+      server: 'netease',
+      type: 'url',
+      token: MUSIC_TOKEN,
+      ...params,
+    })
+    const t0 = Date.now()
+    const res = await handleMusicRequest(q)
+    const body = await res.json().catch(() => ({}))
+    return { status: res.status, body, ms: Date.now() - t0 }
+  }
+
+  // 每条的公共参数：同一首歌里 name/artist 必须「足够真」才能通过同名候选甄别
+  const SONG = { name: '同名曲', artist: '测试歌手', duration: '263' }
+
+  // ─────────────────────────────────────────────────────────────
+  section('① 第一轮命中：不触发同名重搜')
+  {
+    useRoute((url, method) => {
+      if (url.includes('/eapi/song/enhance/player/url'))
+        return jsonRes({ data: [{ url: `${CDN}/t1-full.mp3`, size: 5_000_000, br: 320000 }] })
+      if (url.includes('/eapi/cloudsearch/pc')) return jsonRes({ result: { songs: [] } })
+      if (url.includes('gdstudio')) return jsonRes({})
+      if (method === 'HEAD') return headRes(5_000_000)
+      return statusRes(404)
+    })
+    const r = await requestUrl({ id: '1001', ...SONG })
+    ok(r.body.via === 'netease-meting', 'via=netease-meting', JSON.stringify(r.body))
+    ok(r.body.rejected === 0, 'rejected=0（第一条候选即通过）', String(r.body.rejected))
+    ok(
+      countCalls((c) => c.url.includes('/eapi/cloudsearch/pc')) === 0,
+      '第一轮命中后不发起同名重搜',
+    )
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  section('② 2a：同名候选先走官方 eapi，命中即不再问 gdstudio')
+  {
+    const CUR = '2001'
+    const ALT = '2002'
+    useRoute((url, method, init) => {
+      if (url.includes('/eapi/song/enhance/player/url')) {
+        const id = eapiSongId(init)
+        // 当前曲只给试听片段，同名候选给完整音频
+        return id === ALT
+          ? jsonRes({ data: [{ url: `${CDN}/t2-full.mp3`, size: 5_000_000, br: 128000 }] })
+          : jsonRes({ data: [{ url: `${CDN}/t2-preview.mp3`, size: 300_000, br: 128000 }] })
+      }
+      if (url.includes('/eapi/cloudsearch/pc'))
+        return jsonRes({
+          result: {
+            songs: [
+              {
+                id: Number(ALT),
+                name: SONG.name,
+                al: { name: '专辑' },
+                ar: [{ name: SONG.artist }],
+                dt: 263000,
+              },
+            ],
+          },
+        })
+      if (url.includes('gdstudio')) return jsonRes({})
+      if (method === 'HEAD') return headRes(url.includes('t2-full.mp3') ? 5_000_000 : 300_000)
+      return statusRes(404)
+    })
+    const r = await requestUrl({ id: CUR, ...SONG })
+    ok(r.body.via === 'netease-eapi-alt', 'via=netease-eapi-alt', JSON.stringify(r.body))
+    ok(
+      String(r.body.picked || '').startsWith(SONG.name),
+      'picked 能反查到命中的版本',
+      String(r.body.picked),
+    )
+    ok(gdCallsFor(ALT) === 0, '官方 eapi 命中后不再为同名候选请求 gdstudio')
+    ok(r.body.rejected === 1, 'rejected=1（当前曲的试听片段被体检拦下）', String(r.body.rejected))
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  section('③ 2b：gdstudio 只对 5xx 重试（500ms→1000ms，共 3 次）')
+  {
+    const CUR = '3001'
+    const ALT = '3002'
+    let gdHits = 0
+    useRoute((url, method, init) => {
+      if (url.includes('/eapi/song/enhance/player/url')) {
+        const id = eapiSongId(init)
+        return id === ALT
+          ? jsonRes({ data: [{ url: '' }] })
+          : jsonRes({ data: [{ url: `${CDN}/t3-preview.mp3`, size: 300_000, br: 128000 }] })
+      }
+      if (url.includes('/eapi/cloudsearch/pc'))
+        return jsonRes({
+          result: {
+            songs: [
+              {
+                id: Number(ALT),
+                name: SONG.name,
+                al: { name: '专辑' },
+                ar: [{ name: SONG.artist }],
+                dt: 263000,
+              },
+            ],
+          },
+        })
+      if (url.includes('gdstudio')) {
+        if (!url.includes(`&id=${ALT}`)) return jsonRes({})
+        gdHits += 1
+        // 前两次模拟 Cloudflare 503，第三次给完整 320k
+        if (gdHits <= 2) return statusRes(503)
+        return jsonRes({ url: `${CDN}/t3-full.mp3`, br: 320, size: 11_000_000 })
+      }
+      if (method === 'HEAD') return headRes(300_000)
+      return statusRes(404)
+    })
+    const r = await requestUrl({ id: CUR, ...SONG })
+    ok(r.body.via === 'netease-alt', 'via=netease-alt（第三次重试救回）', JSON.stringify(r.body))
+    ok(gdHits === 3, '5xx 共请求 3 次（1 次 + 2 次重试）', `实际 ${gdHits}`)
+    ok(r.ms >= 1500, '退避下界 500+1000ms 被遵守', `${r.ms}ms`)
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  section('④ 2b 反例：4xx 不重试，且 race 先返回 null 时仍等另一路')
+  {
+    const CUR = '3003'
+    const ALT = '3004'
+    useRoute((url, method, init) => {
+      if (url.includes('/eapi/song/enhance/player/url')) {
+        const id = eapiSongId(init)
+        return id === ALT
+          ? jsonRes({ data: [{ url: '' }] })
+          : jsonRes({ data: [{ url: `${CDN}/t4-preview.mp3`, size: 300_000, br: 128000 }] })
+      }
+      if (url.includes('/eapi/cloudsearch/pc'))
+        return jsonRes({
+          result: {
+            songs: [
+              {
+                id: Number(ALT),
+                name: SONG.name,
+                al: { name: '专辑' },
+                ar: [{ name: SONG.artist }],
+                dt: 263000,
+              },
+            ],
+          },
+        })
+      if (url.includes('gdstudio')) return statusRes(404) // 4xx：不重试
+      if (method === 'HEAD') return headRes(300_000)
+      return statusRes(404)
+    })
+    const r = await requestUrl({ id: CUR, ...SONG })
+    ok(
+      r.status === 403 && r.body.reason === 'preview-only',
+      '两路皆空 → 403 preview-only',
+      JSON.stringify(r.body),
+    )
+    ok(gdCallsFor(ALT) === 1, '4xx 不为同名候选重试（只 1 次）', `实际 ${gdCallsFor(ALT)}`)
+    ok(r.ms >= 1900, 'race 先拿到 null 后仍等延迟重试那一路', `${r.ms}ms`)
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  section('⑤ 2c：延迟 2s 的同 id 重试胜出')
+  {
+    const CUR = '4001'
+    const ALT = '4002'
+    let gdCur = 0
+    useRoute((url, method, init) => {
+      if (url.includes('/eapi/song/enhance/player/url')) {
+        const id = eapiSongId(init)
+        return id === ALT
+          ? jsonRes({ data: [{ url: '' }] })
+          : jsonRes({ data: [{ url: `${CDN}/t5-preview.mp3`, size: 300_000, br: 128000 }] })
+      }
+      if (url.includes('/eapi/cloudsearch/pc'))
+        return jsonRes({
+          result: {
+            songs: [
+              {
+                id: Number(ALT),
+                name: SONG.name,
+                al: { name: '专辑' },
+                ar: [{ name: SONG.artist }],
+                dt: 263000,
+              },
+            ],
+          },
+        })
+      if (url.includes('gdstudio')) {
+        if (!url.includes(`&id=${CUR}`)) return jsonRes({})
+        gdCur += 1
+        // 第一轮空源，延迟重试那次给完整 320k
+        if (gdCur === 1) return jsonRes({})
+        return jsonRes({ url: `${CDN}/t5-full.mp3`, br: 320, size: 11_000_000 })
+      }
+      if (method === 'HEAD') return headRes(300_000)
+      return statusRes(404)
+    })
+    const r = await requestUrl({ id: CUR, ...SONG })
+    ok(r.body.via === 'gdstudio-retry', 'via=gdstudio-retry', JSON.stringify(r.body))
+    ok(r.ms >= 1900, '重试确实等了 2s（不是立刻重发）', `${r.ms}ms`)
+    ok(!r.body.picked, '网易云当前曲同 id 重试不带 picked（版本必然不变）', String(r.body.picked))
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  section('⑥ 2c 并行：同名重搜慢时，先命中的重试立即返回')
+  {
+    const CUR = '5001'
+    const ALT = '5002'
+    let gdCur = 0
+    useRoute(async (url, method, init) => {
+      if (url.includes('/eapi/song/enhance/player/url')) {
+        const id = eapiSongId(init)
+        // 同名候选的官方 eapi 故意拖 4s：用来证明「不被慢的那一路拖住」
+        if (id === ALT) {
+          await delay(4000)
+          return jsonRes({ data: [{ url: '' }] })
+        }
+        return jsonRes({ data: [{ url: `${CDN}/t6-preview.mp3`, size: 300_000, br: 128000 }] })
+      }
+      if (url.includes('/eapi/cloudsearch/pc'))
+        return jsonRes({
+          result: {
+            songs: [
+              {
+                id: Number(ALT),
+                name: SONG.name,
+                al: { name: '专辑' },
+                ar: [{ name: SONG.artist }],
+                dt: 263000,
+              },
+            ],
+          },
+        })
+      if (url.includes('gdstudio')) {
+        if (!url.includes(`&id=${CUR}`)) return jsonRes({})
+        gdCur += 1
+        if (gdCur === 1) return jsonRes({})
+        return jsonRes({ url: `${CDN}/t6-full.mp3`, br: 320, size: 11_000_000 })
+      }
+      if (method === 'HEAD') return headRes(300_000)
+      return statusRes(404)
+    })
+    const r = await requestUrl({ id: CUR, ...SONG })
+    ok(r.body.via === 'gdstudio-retry', 'via=gdstudio-retry', JSON.stringify(r.body))
+    ok(r.ms < 3900, '不被慢的同名重搜拖住（< 3.9s）', `${r.ms}ms`)
+  }
+} finally {
+  rmSync(tmp, { recursive: true, force: true })
+}
+
+console.log(`\n${total - failed}/${total} 项通过`)
+if (failed) {
+  console.log(`${failed} 项未通过`)
+  process.exit(1)
+}
+process.exit(0)

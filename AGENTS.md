@@ -351,6 +351,7 @@
 | 取源版本甄别 | `server/textMatch.ts`（唯一口径）+ `src/hooks/player/types.ts`（`isNonVocalTitle`，渲染层同口径） |
 | 跨源兜底源 | `server/sources/registry.ts`（加源只改数组）+ `server/sources/kuwo.ts` |
 | 版本甄别自检 | `scripts/alt-pick-smoke.mjs` → `npm run alt:smoke`（喂真实上游快照，断言伴奏/翻唱不会当选） |
+| 取源回退链自检 | `scripts/resolve-fallback-verify.mjs` → `npm run resolve:verify`（假上游跑真实 `handleMusicRequest`：2a 官方 eapi 兜底 / 2b 5xx 重试 / 2c 延迟重试与重搜并行） |
 | 每日推荐 · 画像/重排（纯函数） | `src/lib/recommend.ts`（完播权重、曲风占比、同歌手打散、探索位、种子 PRNG） |
 | 每日推荐 · 编排与当日缓存 | `src/lib/dailyRecommend.ts`（四通道召回 + 缓存 + salt 换一批；酷狗候选含可播性探测） |
 | 每日推荐 · 酷狗风格标签 | `src/lib/kugouTags.ts`（18 个风格标签表 + 按语种/轮换选标签，纯函数） |
@@ -461,6 +462,14 @@ npm run daily:verify
 # 渲染层 isNonVocalTitle 钉在同一套样例上。改动 pickAltCandidates / 标记词表后必跑——
 # 这类失效是静默的：代码跑通、体检通过，只是用户听到纯伴奏。
 npm run alt:smoke
+
+# 取源回退链自检（约 10 秒，零网络）：替换 globalThis.fetch 造假上游，跑**真实**
+# handleMusicRequest（eapi 的 POST body 会解密出 ids，按 id 给不同响应），断言四条契约——
+# ① 第一轮命中不触发同名重搜；② 2a 官方 eapi 命中后不再问 gdstudio；③ 2b 只对 5xx 重试
+# （3 次、500+1000ms），4xx 不重试；④ 2c 延迟 2s 的重试与重搜并行、先命中先返回。
+# 改动 type=url 的 lanes 顺序、gdstudioUrl 的重试策略、lateGd 或分批并发后必跑——
+# 这类失效是静默的：不抛错，只是变慢、或把「有源」判成「没版权」。
+npm run resolve:verify
 
 # 云后台体检（约 2 秒，纯只读、一个字节都不写）：走 PostgREST 查三张表是否齐全 /
 # 字段是否完整 / 有多少行 / 最后一次写库时间。**验证 schema 用这个，不要重跑建表 SQL**——
