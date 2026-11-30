@@ -6,13 +6,20 @@
  *   npm run release:version -- --note "..." --mirror "https://..." --force
  *   npm run release:version -- --note "..." --print      # 只打印，不落盘
  *
+ * 换分发渠道（例如从 GitHub Releases 换成腾讯云 COS）时配一次环境变量即可：
+ *   set GUAQ_DOWNLOAD_BASE=https://xxx.cos.ap-shanghai.myqcloud.com
+ * 之后每版自动拼成 `${GUAQ_DOWNLOAD_BASE}/GUAQ-<version>.exe`；
+ * 单次临时指定用 `--url "https://..."`。
+ *
  * 为什么要有这个脚本而不是手改 JSON：
  *   1. 版本号必须与 package.json 一致 —— 手抄错一位，客户端就会「一直提示更新但装上去还是老的」；
  *   2. 下载地址是按 tag + artifactName 拼出来的，规则写死在代码里比记在脑子里可靠；
  *   3. notes 里的换行必须是真的 \n 转义，手写容易变成字面换行，JSON 直接失效。
  *
- * 产物写在 deploy/site/version.json（项目内留一份可追溯的副本）；
- * 真正对外的是 Trae 托管的那份 —— 把这个文件的内容贴过去重新部署即可。
+ * 产物写在 deploy/site/public/version.json —— 它同时是**部署源目录**：
+ * 静态部署工具要求 <source-dir>/public/ 下必须有 index.html，所以站点根是
+ * deploy/site/public/，而不是项目根的 public/（后者是 Vite 的，会被打进 asar）。
+ * 发完版直接重新部署 deploy/site 即可，页面与清单一起更新，链接不变。
  */
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
@@ -20,7 +27,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-const OUT_DIR = join(ROOT, 'deploy', 'site')
+const OUT_DIR = join(ROOT, 'deploy', 'site', 'public')
 const OUT_FILE = join(OUT_DIR, 'version.json')
 
 const argv = process.argv.slice(2)
@@ -68,7 +75,23 @@ if (!lines.length) {
 const repo = repoSlug()
 const tag = `v${version}`
 const asset = `${pkg.productName ?? 'GUAQ'}-${version}.exe`
-const url = value('url') || `https://github.com/${repo}/releases/download/${tag}/${asset}`
+
+/**
+ * 下载地址的三个来源，优先级从高到低：
+ *   1. `--url "https://..."`      单次指定，最直接
+ *   2. 环境变量 `GUAQ_DOWNLOAD_BASE`  换分发渠道后只配一次，以后每版自动拼
+ *   3. GitHub Releases 默认拼法      兜底
+ *
+ * 为什么要 2：GitHub 在国内经常连不上（本机实测直连 100% 超时），
+ * 而安装包改放腾讯云 COS 之后，每版都要手拼一遍对象地址太容易错。
+ * 配好 `set GUAQ_DOWNLOAD_BASE=https://xxx.cos.ap-shanghai.myqcloud.com` 即可。
+ */
+const baseFromEnv = (process.env.GUAQ_DOWNLOAD_BASE ?? '').trim().replace(/\/+$/, '')
+const url =
+  value('url') ||
+  (baseFromEnv
+    ? `${baseFromEnv}/${asset}`
+    : `https://github.com/${repo}/releases/download/${tag}/${asset}`)
 const mirror = value('mirror')
 
 const manifest = {
@@ -105,12 +128,20 @@ if (flag('print')) {
 mkdirSync(OUT_DIR, { recursive: true })
 writeFileSync(OUT_FILE, text, 'utf8')
 
-console.log(`\n✓ 已写出 deploy/site/version.json`)
-console.log('\n接下来的四步：')
+console.log(`\n✓ 已写出 deploy/site/public/version.json`)
+console.log('\n接下来的步骤：')
 if (!exeReady) console.log(`  0) npm run dist        # 还没看到 release/${asset}`)
-console.log(`  1) git tag ${tag} && git push origin ${tag}`)
-console.log(
-  `  2) gh release create ${tag} "release/${asset}" --title "GUAQ ${version}" --notes "${lines[0]}"`,
-)
-console.log('  3) 把 deploy/site/version.json 的内容贴到 Trae 站点，重新部署')
-console.log('  4) 打开应用，3 秒后应出现更新横幅')
+if (baseFromEnv) {
+  // 走对象存储：没有 tag、没有 Release，只有"传文件 + 改清单"
+  console.log(`  1) 把 release/${asset} 上传到 ${baseFromEnv}/（保持文件名不变）`)
+  console.log('  2) 无痕窗口打开上面的 url，确认能下载（不是 403/404）')
+  console.log('  3) 重新部署 deploy/site（链接不变，页面与清单一起更新）')
+  console.log('  4) 打开应用，5 秒后应出现更新横幅')
+} else {
+  console.log(`  1) git tag ${tag} && git push origin ${tag}`)
+  console.log(
+    `  2) gh release create ${tag} "release/${asset}" --title "GUAQ ${version}" --notes "${lines[0]}"`,
+  )
+  console.log('  3) 重新部署 deploy/site（链接不变，页面与清单一起更新）')
+  console.log('  4) 打开应用，5 秒后应出现更新横幅')
+}

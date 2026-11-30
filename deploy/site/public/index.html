@@ -1,0 +1,550 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>GUAQ 版本更新</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b0d12;
+        --bg-glow: #161d2b;
+        --card: rgba(255, 255, 255, 0.045);
+        --card-border: rgba(255, 255, 255, 0.1);
+        --text: #eef1f7;
+        --muted: #98a1b3;
+        --accent: #6ea8ff;
+        --accent-strong: #4f8df6;
+        --warn-bg: rgba(255, 176, 32, 0.12);
+        --warn-border: rgba(255, 176, 32, 0.35);
+        --warn-text: #ffcf7a;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 32px 18px;
+        background:
+          radial-gradient(120% 90% at 50% -10%, var(--bg-glow) 0%, transparent 62%),
+          var(--bg);
+        color: var(--text);
+        font-family:
+          -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+          "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+        font-size: 15px;
+        line-height: 1.65;
+        -webkit-font-smoothing: antialiased;
+      }
+      .page {
+        width: 100%;
+        max-width: 620px;
+      }
+      .force {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 18px;
+        padding: 10px 14px;
+        border: 1px solid var(--warn-border);
+        border-radius: 10px;
+        background: var(--warn-bg);
+        color: var(--warn-text);
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+      }
+      .force[hidden] {
+        display: none;
+      }
+      .brand {
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: 0.32em;
+        color: var(--accent);
+        text-transform: uppercase;
+      }
+      h1 {
+        margin: 6px 0 4px;
+        font-size: 26px;
+        line-height: 1.3;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+      }
+      .tagline {
+        margin: 0 0 22px;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .card {
+        padding: 22px;
+        border: 1px solid var(--card-border);
+        border-radius: 16px;
+        background: var(--card);
+        backdrop-filter: blur(14px);
+      }
+      .meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-bottom: 20px;
+      }
+      .meta-item {
+        flex: 1 1 160px;
+        padding: 12px 14px;
+        border: 1px solid rgba(255, 255, 255, 0.07);
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.03);
+      }
+      .label {
+        display: block;
+        margin-bottom: 2px;
+        color: var(--muted);
+        font-size: 12px;
+        letter-spacing: 0.04em;
+      }
+      .value {
+        display: block;
+        font-size: 16px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        word-break: break-word;
+      }
+      h2 {
+        margin: 0 0 8px;
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        color: var(--muted);
+        text-transform: uppercase;
+      }
+      .notes-body {
+        margin: 0 0 22px;
+        white-space: pre-wrap;
+        word-break: break-word;
+        font-size: 14.5px;
+      }
+      .actions {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .btn {
+        display: block;
+        padding: 13px 18px;
+        border-radius: 11px;
+        font-size: 15px;
+        font-weight: 600;
+        text-align: center;
+        text-decoration: none;
+        transition:
+          transform 0.15s ease,
+          background-color 0.15s ease,
+          border-color 0.15s ease;
+      }
+      .btn[hidden] {
+        display: none;
+      }
+      .btn-primary {
+        background: var(--accent-strong);
+        color: #fff;
+        border: 1px solid var(--accent-strong);
+      }
+      .btn-primary:hover {
+        background: #5b99ff;
+        border-color: #5b99ff;
+      }
+      .btn-primary:active {
+        transform: translateY(1px);
+      }
+      .btn-ghost {
+        border: 1px solid var(--card-border);
+        background: transparent;
+        color: var(--text);
+        font-weight: 500;
+        font-size: 14px;
+      }
+      .btn-ghost:hover {
+        border-color: rgba(255, 255, 255, 0.28);
+        background: rgba(255, 255, 255, 0.04);
+      }
+      .btn:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      .status {
+        margin: 14px 0 0;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .status[hidden] {
+        display: none;
+      }
+      .status.error {
+        color: #ff9f9f;
+      }
+
+      /* ── 升级前必读：刻意做成页面里最重的一块，避免用户跳过就直接安装 ── */
+      .migrate {
+        position: relative;
+        margin-top: 20px;
+        padding: 26px 24px 24px;
+        border: 1px solid rgba(110, 168, 255, 0.45);
+        border-left: 5px solid var(--accent-strong);
+        border-radius: 18px;
+        background:
+          linear-gradient(180deg, rgba(110, 168, 255, 0.16) 0%, rgba(110, 168, 255, 0.05) 100%),
+          rgba(9, 14, 24, 0.6);
+        box-shadow: 0 26px 70px -46px rgba(110, 168, 255, 0.9);
+      }
+      .migrate-head {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 14px;
+      }
+      .migrate-icon {
+        flex: 0 0 auto;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 36px;
+        height: 36px;
+        border-radius: 50%;
+        background: var(--accent-strong);
+        color: #fff;
+        font-size: 20px;
+        font-weight: 800;
+        line-height: 1;
+        box-shadow: 0 0 0 5px rgba(110, 168, 255, 0.14);
+      }
+      .migrate-tag {
+        display: inline-block;
+        margin-bottom: 2px;
+        padding: 3px 11px;
+        border-radius: 999px;
+        background: var(--accent-strong);
+        color: #fff;
+        font-size: 12.5px;
+        font-weight: 700;
+        letter-spacing: 0.1em;
+      }
+      .migrate h2 {
+        margin: 4px 0 0;
+        font-size: 23px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+        color: var(--text);
+        text-transform: none;
+        line-height: 1.35;
+      }
+      .migrate-lead {
+        margin: 0 0 16px;
+        padding: 12px 15px;
+        border-radius: 11px;
+        background: rgba(110, 168, 255, 0.1);
+        color: #dbe8ff;
+        font-size: 15px;
+        font-weight: 500;
+        line-height: 1.7;
+      }
+      .migrate ol {
+        margin: 0;
+        padding-left: 22px;
+      }
+      .migrate li {
+        margin-bottom: 15px;
+        font-size: 14.5px;
+      }
+      .migrate li:last-child {
+        margin-bottom: 0;
+      }
+      .migrate li strong {
+        display: block;
+        margin-bottom: 3px;
+        font-size: 15.5px;
+        font-weight: 650;
+        color: var(--text);
+      }
+      .migrate li p {
+        margin: 0;
+        color: #b6c0d2;
+      }
+      .migrate code {
+        padding: 1px 5px;
+        border-radius: 5px;
+        background: rgba(255, 255, 255, 0.09);
+        font-family: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace;
+        font-size: 12.5px;
+        color: #d7e3f7;
+        word-break: break-all;
+      }
+      .guide {
+        margin-top: 18px;
+        padding-top: 18px;
+        border-top: 1px solid rgba(110, 168, 255, 0.22);
+      }
+      .guide .btn {
+        display: block;
+        padding: 14px 18px;
+        border: 1px solid rgba(110, 168, 255, 0.55);
+        background: rgba(110, 168, 255, 0.18);
+        color: #eaf2ff;
+        font-size: 15px;
+        font-weight: 650;
+      }
+      .guide .btn:hover {
+        background: rgba(110, 168, 255, 0.28);
+        border-color: rgba(110, 168, 255, 0.8);
+      }
+      .guide-note {
+        margin: 9px 0 0;
+        color: var(--muted);
+        font-size: 12.5px;
+        text-align: center;
+      }
+      footer {
+        margin-top: 20px;
+        color: var(--muted);
+        font-size: 12px;
+        text-align: center;
+        line-height: 1.8;
+      }
+      @media (max-width: 420px) {
+        body {
+          padding: 22px 14px;
+        }
+        h1 {
+          font-size: 22px;
+        }
+        .card {
+          padding: 18px;
+        }
+        .migrate {
+          padding: 20px 17px;
+        }
+        .migrate h2 {
+          font-size: 20px;
+        }
+        .migrate-icon {
+          width: 30px;
+          height: 30px;
+          font-size: 17px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="page">
+      <div class="force" id="force" role="status" hidden>此版本为强制更新</div>
+
+      <header>
+        <div class="brand">GUAQ</div>
+        <h1>GUAQ 桌面音乐播放器</h1>
+        <p class="tagline">版本更新与安装包下载</p>
+      </header>
+
+      <section class="card">
+        <div class="meta">
+          <div class="meta-item">
+            <span class="label">最新版本</span>
+            <span class="value" id="version">—</span>
+          </div>
+          <div class="meta-item">
+            <span class="label">发布时间</span>
+            <span class="value" id="published">—</span>
+          </div>
+        </div>
+
+        <h2>更新说明</h2>
+        <p class="notes-body" id="notes">正在获取版本信息…</p>
+
+        <div class="actions">
+          <a
+            class="btn btn-primary"
+            id="download"
+            href="#"
+            target="_blank"
+            rel="noopener noreferrer"
+            hidden
+            >下载 Windows 安装包</a
+          >
+          <a
+            class="btn btn-ghost"
+            id="mirror"
+            href="#"
+            target="_blank"
+            rel="noopener noreferrer"
+            hidden
+            >备用下载</a
+          >
+        </div>
+
+        <p class="status" id="status">正在获取版本信息…</p>
+      </section>
+
+      <section class="migrate" id="migrate" aria-labelledby="migrate-title">
+        <div class="migrate-head">
+          <span class="migrate-icon" aria-hidden="true">!</span>
+          <div>
+            <div class="migrate-tag">升级前必读</div>
+            <h2 id="migrate-title">老版本数据迁移说明</h2>
+          </div>
+        </div>
+
+        <p class="migrate-lead">
+          一句话流程：<strong>完全退出</strong> → <strong>备份数据</strong> →
+          <strong>安装新版</strong> → <strong>注册并登录</strong> → 点「上传本机历史」和「备份收藏与歌单」。
+        </p>
+
+        <ol>
+          <li>
+            <strong>覆盖安装不会清空本地数据</strong>
+            <p>
+              新版本装在原目录，听歌统计与历史、收藏、歌单、队列、音效 / 外观 / 桌面歌词偏好都保存在
+              <code>%APPDATA%\GUAQ</code>，升级后自动沿用。卸载时请不要勾选「同时删除应用数据」。
+            </p>
+          </li>
+          <li>
+            <strong>从 1.8.0 之前的旧版本升级：首次登录会自动认领</strong>
+            <p>
+              1.8.0 起本地数据按账号分开存放。升级后第一次登录时，未登录期间产生的听歌历史、收藏与歌单会被
+              <em>复制</em>一份到当前账号名下（原数据保留、不删除），每台设备只认领一次；此后同一台电脑上换账号互不影响，不会串数据。
+            </p>
+          </li>
+          <li>
+            <strong>登录后看不到老数据怎么办</strong>
+            <p>
+              先确认登录的是当时使用的那个账号：认领只在本机第一次登录时发生，之后换账号不会重复认领。如果仍然缺失，用升级前做的备份恢复。
+            </p>
+          </li>
+          <li>
+            <strong>升级前建议先备份一次</strong>
+            <p>
+              完全退出 GUAQ 后，把整个 <code>%APPDATA%\GUAQ</code> 目录复制一份留档（可跳过其中的
+              <code>audio-cache</code>、<code>Cache</code>、<code>GPUCache</code> 等缓存目录）；需要回退时把备份目录覆盖回去即可。
+            </p>
+          </li>
+        </ol>
+
+        <div class="guide">
+          <a
+            class="btn"
+            href="./GUAQ-guide-login-data-migration.zip"
+            download="使用说明-登录版与数据迁移.zip"
+            >下载完整使用说明（含备份工具）</a
+          >
+          <p class="guide-note">
+            压缩包内含《登录版 · 数据迁移完整步骤》与「备份恢复用户数据.bat」，约 8 KB。
+          </p>
+        </div>
+      </section>
+
+      <footer>安装包约 85 MB，Windows 10/11，下载后双击安装即可覆盖升级</footer>
+    </main>
+
+    <script>
+      ;(function () {
+        var els = {
+          force: document.getElementById('force'),
+          version: document.getElementById('version'),
+          published: document.getElementById('published'),
+          notes: document.getElementById('notes'),
+          download: document.getElementById('download'),
+          mirror: document.getElementById('mirror'),
+          status: document.getElementById('status'),
+        }
+
+        function showError(message) {
+          els.version.textContent = '—'
+          els.published.textContent = '—'
+          els.notes.textContent = ''
+          els.notes.hidden = true
+          els.download.hidden = true
+          els.mirror.hidden = true
+          els.force.hidden = true
+          els.status.hidden = false
+          els.status.classList.add('error')
+          els.status.textContent = message
+        }
+
+        function formatTime(value) {
+          if (!value) return '—'
+          var date = new Date(value)
+          if (isNaN(date.getTime())) return String(value)
+          try {
+            return new Intl.DateTimeFormat('zh-CN', {
+              dateStyle: 'medium',
+              timeStyle: 'short',
+            }).format(date)
+          } catch (e) {
+            var pad = function (n) {
+              return n < 10 ? '0' + n : String(n)
+            }
+            return (
+              date.getFullYear() +
+              '-' +
+              pad(date.getMonth() + 1) +
+              '-' +
+              pad(date.getDate()) +
+              ' ' +
+              pad(date.getHours()) +
+              ':' +
+              pad(date.getMinutes())
+            )
+          }
+        }
+
+        function isHttpsUrl(value) {
+          return typeof value === 'string' && /^https:\/\/\S+$/i.test(value)
+        }
+
+        function render(data) {
+          if (!data || typeof data !== 'object' || !data.version || !isHttpsUrl(data.url)) {
+            showError('暂时无法获取版本信息，请稍后重试')
+            return
+          }
+
+          els.version.textContent = String(data.version)
+          els.published.textContent = formatTime(data.publishedAt)
+          els.notes.textContent =
+            typeof data.notes === 'string' && data.notes ? data.notes : '本次更新暂无说明。'
+          els.notes.hidden = false
+
+          els.download.href = data.url
+          els.download.hidden = false
+
+          if (typeof data.mirror === 'string' && isHttpsUrl(data.mirror)) {
+            els.mirror.href = data.mirror
+            els.mirror.hidden = false
+          } else {
+            els.mirror.hidden = true
+          }
+
+          els.force.hidden = data.force !== true
+          els.status.hidden = true
+          els.status.classList.remove('error')
+        }
+
+        fetch('./version.json', { cache: 'no-store' })
+          .then(function (res) {
+            if (!res.ok) throw new Error('HTTP ' + res.status)
+            return res.json()
+          })
+          .then(render)
+          .catch(function () {
+            showError('暂时无法获取版本信息，请稍后重试')
+          })
+      })()
+    </script>
+  </body>
+</html>
