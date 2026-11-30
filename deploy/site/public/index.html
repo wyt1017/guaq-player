@@ -4,24 +4,38 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
-    <title>GUAQ 版本更新</title>
+    <meta name="theme-color" content="#05070d" />
+    <meta
+      name="description"
+      content="GUAQ 桌面音乐播放器版本更新页：下载 Windows 安装包，查看更新说明与老版本数据迁移指引。"
+    />
+    <title>GUAQ · 版本更新</title>
     <style>
       :root {
         color-scheme: dark;
-        --bg: #0b0d12;
-        --bg-glow: #161d2b;
-        --card: rgba(255, 255, 255, 0.045);
-        --card-border: rgba(255, 255, 255, 0.1);
-        --text: #eef1f7;
-        --muted: #98a1b3;
-        --accent: #6ea8ff;
-        --accent-strong: #4f8df6;
-        --warn-bg: rgba(255, 176, 32, 0.12);
-        --warn-border: rgba(255, 176, 32, 0.35);
-        --warn-text: #ffcf7a;
+        --ink: #05070d;
+        --text: #eef3fb;
+        --muted: #9aa7bd;
+        --line: rgba(255, 255, 255, 0.09);
+        --panel: rgba(255, 255, 255, 0.045);
+        --glass: rgba(11, 17, 28, 0.66);
+        --blue: #7aa2ff;
+        --cyan: #7ce7ff;
+        --violet: #b58cff;
+        --amber: #ffb545;
+        --amber-ink: #241703;
+        --danger: #ff9f9f;
+        --r-lg: 26px;
+        --r-md: 18px;
+        --r-sm: 12px;
+        --page: 1120px;
+        --ease: cubic-bezier(0.22, 1, 0.36, 1);
       }
       * {
         box-sizing: border-box;
+      }
+      html {
+        scroll-behavior: smooth;
       }
       html,
       body {
@@ -30,451 +44,1081 @@
       }
       body {
         min-height: 100vh;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 32px 18px;
+        overflow-x: hidden;
         background:
-          radial-gradient(120% 90% at 50% -10%, var(--bg-glow) 0%, transparent 62%),
-          var(--bg);
+          radial-gradient(1100px 720px at 80% -10%, rgba(124, 231, 255, 0.16), transparent 62%),
+          radial-gradient(900px 700px at 4% 8%, rgba(181, 140, 255, 0.16), transparent 64%),
+          radial-gradient(900px 640px at 52% 112%, rgba(122, 162, 255, 0.13), transparent 66%),
+          var(--ink);
         color: var(--text);
         font-family:
           -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
           "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
-        font-size: 15px;
-        line-height: 1.65;
+        font-size: 16px;
+        line-height: 1.7;
         -webkit-font-smoothing: antialiased;
       }
-      .page {
-        width: 100%;
-        max-width: 620px;
+      a {
+        color: inherit;
       }
-      .force {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        margin-bottom: 18px;
-        padding: 10px 14px;
-        border: 1px solid var(--warn-border);
-        border-radius: 10px;
-        background: var(--warn-bg);
-        color: var(--warn-text);
-        font-size: 13px;
-        font-weight: 600;
-        letter-spacing: 0.02em;
+      /* ── 背景：缓慢漂移的极光 + 网格，纯 CSS ── */
+      .aurora {
+        position: fixed;
+        inset: -20vmax;
+        z-index: -2;
+        pointer-events: none;
+        filter: blur(70px);
+        opacity: 0.7;
       }
-      .force[hidden] {
-        display: none;
-      }
-      .brand {
-        font-size: 13px;
-        font-weight: 700;
-        letter-spacing: 0.32em;
-        color: var(--accent);
-        text-transform: uppercase;
-      }
-      h1 {
-        margin: 6px 0 4px;
-        font-size: 26px;
-        line-height: 1.3;
-        font-weight: 650;
-        letter-spacing: -0.01em;
-      }
-      .tagline {
-        margin: 0 0 22px;
-        color: var(--muted);
-        font-size: 14px;
-      }
-      .card {
-        padding: 22px;
-        border: 1px solid var(--card-border);
-        border-radius: 16px;
-        background: var(--card);
-        backdrop-filter: blur(14px);
-      }
-      .meta {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 12px;
-        margin-bottom: 20px;
-      }
-      .meta-item {
-        flex: 1 1 160px;
-        padding: 12px 14px;
-        border: 1px solid rgba(255, 255, 255, 0.07);
-        border-radius: 10px;
-        background: rgba(255, 255, 255, 0.03);
-      }
-      .label {
+      .aurora i {
+        position: absolute;
         display: block;
-        margin-bottom: 2px;
-        color: var(--muted);
-        font-size: 12px;
-        letter-spacing: 0.04em;
+        border-radius: 50%;
+        mix-blend-mode: screen;
       }
-      .value {
-        display: block;
-        font-size: 16px;
-        font-weight: 600;
-        font-variant-numeric: tabular-nums;
-        word-break: break-word;
+      .aurora .a1 {
+        width: 46vmax;
+        height: 46vmax;
+        left: 52%;
+        top: 4%;
+        background: radial-gradient(circle, rgba(124, 231, 255, 0.34), transparent 68%);
+        animation: drift1 26s var(--ease) infinite alternate;
       }
-      h2 {
-        margin: 0 0 8px;
-        font-size: 13px;
-        font-weight: 600;
-        letter-spacing: 0.08em;
-        color: var(--muted);
-        text-transform: uppercase;
+      .aurora .a2 {
+        width: 42vmax;
+        height: 42vmax;
+        left: 8%;
+        top: 24%;
+        background: radial-gradient(circle, rgba(181, 140, 255, 0.32), transparent 68%);
+        animation: drift2 32s var(--ease) infinite alternate;
       }
-      .notes-body {
-        margin: 0 0 22px;
-        white-space: pre-wrap;
-        word-break: break-word;
-        font-size: 14.5px;
+      .aurora .a3 {
+        width: 38vmax;
+        height: 38vmax;
+        left: 34%;
+        bottom: 2%;
+        background: radial-gradient(circle, rgba(122, 162, 255, 0.26), transparent 70%);
+        animation: drift3 24s var(--ease) infinite alternate;
       }
-      .actions {
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
+      @keyframes drift1 {
+        from {
+          transform: translate3d(0, 0, 0) scale(1);
+        }
+        to {
+          transform: translate3d(-8vmax, 6vmax, 0) scale(1.12);
+        }
       }
-      .btn {
-        display: block;
-        padding: 13px 18px;
-        border-radius: 11px;
-        font-size: 15px;
-        font-weight: 600;
-        text-align: center;
-        text-decoration: none;
-        transition:
-          transform 0.15s ease,
-          background-color 0.15s ease,
-          border-color 0.15s ease;
+      @keyframes drift2 {
+        from {
+          transform: translate3d(0, 0, 0) scale(1.05);
+        }
+        to {
+          transform: translate3d(9vmax, -5vmax, 0) scale(0.94);
+        }
       }
-      .btn[hidden] {
-        display: none;
+      @keyframes drift3 {
+        from {
+          transform: translate3d(0, 0, 0) scale(0.96);
+        }
+        to {
+          transform: translate3d(5vmax, -7vmax, 0) scale(1.1);
+        }
       }
-      .btn-primary {
-        background: var(--accent-strong);
-        color: #fff;
-        border: 1px solid var(--accent-strong);
-      }
-      .btn-primary:hover {
-        background: #5b99ff;
-        border-color: #5b99ff;
-      }
-      .btn-primary:active {
-        transform: translateY(1px);
-      }
-      .btn-ghost {
-        border: 1px solid var(--card-border);
-        background: transparent;
-        color: var(--text);
-        font-weight: 500;
-        font-size: 14px;
-      }
-      .btn-ghost:hover {
-        border-color: rgba(255, 255, 255, 0.28);
-        background: rgba(255, 255, 255, 0.04);
-      }
-      .btn:focus-visible {
-        outline: 2px solid var(--accent);
-        outline-offset: 2px;
-      }
-      .status {
-        margin: 14px 0 0;
-        color: var(--muted);
-        font-size: 13px;
-      }
-      .status[hidden] {
-        display: none;
-      }
-      .status.error {
-        color: #ff9f9f;
+      .grid {
+        position: fixed;
+        inset: 0;
+        z-index: -1;
+        pointer-events: none;
+        background-image:
+          linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+        background-size: 72px 72px;
+        mask-image: radial-gradient(80% 60% at 50% 0%, #000 0%, transparent 78%);
+        -webkit-mask-image: radial-gradient(80% 60% at 50% 0%, #000 0%, transparent 78%);
       }
 
-      /* ── 升级前必读：刻意做成页面里最重的一块，避免用户跳过就直接安装 ── */
-      .migrate {
-        position: relative;
-        margin-top: 20px;
-        padding: 26px 24px 24px;
-        border: 1px solid rgba(110, 168, 255, 0.45);
-        border-left: 5px solid var(--accent-strong);
-        border-radius: 18px;
-        background:
-          linear-gradient(180deg, rgba(110, 168, 255, 0.16) 0%, rgba(110, 168, 255, 0.05) 100%),
-          rgba(9, 14, 24, 0.6);
-        box-shadow: 0 26px 70px -46px rgba(110, 168, 255, 0.9);
+      .shell {
+        width: min(var(--page), calc(100% - 40px));
+        margin: 0 auto;
       }
-      .migrate-head {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        margin-bottom: 14px;
-      }
-      .migrate-icon {
-        flex: 0 0 auto;
+
+      /* ── 强制更新条 ── */
+      .force-bar {
         display: flex;
         align-items: center;
         justify-content: center;
-        width: 36px;
-        height: 36px;
-        border-radius: 50%;
-        background: var(--accent-strong);
-        color: #fff;
-        font-size: 20px;
+        gap: 10px;
+        padding: 11px 18px;
+        background: linear-gradient(90deg, #ffb545, #ff9d2e);
+        color: #241703;
+        font-size: 14px;
         font-weight: 800;
-        line-height: 1;
-        box-shadow: 0 0 0 5px rgba(110, 168, 255, 0.14);
+        letter-spacing: 0.02em;
+        text-align: center;
       }
-      .migrate-tag {
-        display: inline-block;
-        margin-bottom: 2px;
-        padding: 3px 11px;
+      .force-bar[hidden] {
+        display: none;
+      }
+      .force-bar::before {
+        content: "!";
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        background: #241703;
+        color: #ffb545;
+        font-size: 13px;
+        line-height: 1;
+      }
+
+      /* ── 顶部导航 ── */
+      .nav {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+        background: rgba(5, 7, 13, 0.66);
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+      }
+      .nav-inner {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        height: 62px;
+      }
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 800;
+        letter-spacing: 0.26em;
+        font-size: 14px;
+        text-decoration: none;
+      }
+      .brand-mark {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        border-radius: 9px;
+        background: linear-gradient(140deg, var(--cyan), var(--violet));
+        color: #06101a;
+        font-size: 15px;
+        font-weight: 900;
+        letter-spacing: 0;
+        box-shadow: 0 6px 20px -8px rgba(124, 231, 255, 0.9);
+      }
+      .nav-links {
+        display: flex;
+        gap: 4px;
+        margin-left: auto;
+      }
+      .nav-links a {
+        padding: 7px 12px;
         border-radius: 999px;
-        background: var(--accent-strong);
-        color: #fff;
+        color: var(--muted);
+        font-size: 13.5px;
+        text-decoration: none;
+        transition: color 0.2s, background 0.2s;
+      }
+      .nav-links a:hover {
+        color: var(--text);
+        background: rgba(255, 255, 255, 0.06);
+      }
+      .ver-pill {
+        padding: 5px 12px;
+        border: 1px solid rgba(124, 231, 255, 0.28);
+        border-radius: 999px;
+        background: rgba(124, 231, 255, 0.08);
+        color: var(--cyan);
         font-size: 12.5px;
         font-weight: 700;
-        letter-spacing: 0.1em;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+
+      /* ── 首屏 ── */
+      .hero {
+        display: grid;
+        grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+        gap: clamp(28px, 5vw, 64px);
+        align-items: center;
+        padding: clamp(48px, 7vw, 92px) 0 clamp(36px, 5vw, 64px);
+      }
+      .eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        margin: 0 0 18px;
+        color: var(--cyan);
+        font-size: 12.5px;
+        font-weight: 700;
+        letter-spacing: 0.22em;
+        text-transform: uppercase;
+      }
+      .eyebrow::before {
+        content: "";
+        width: 26px;
+        height: 1px;
+        background: linear-gradient(90deg, transparent, var(--cyan));
+      }
+      h1 {
+        margin: 0 0 20px;
+        font-size: clamp(42px, 7vw, 78px);
+        line-height: 1.04;
+        letter-spacing: -0.035em;
+        font-weight: 800;
+      }
+      h1 em {
+        font-style: normal;
+        background: linear-gradient(96deg, var(--cyan) 0%, var(--blue) 46%, var(--violet) 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      .lede {
+        max-width: 34em;
+        margin: 0 0 30px;
+        color: var(--muted);
+        font-size: clamp(15px, 1.6vw, 17px);
+      }
+      .hero-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-bottom: 34px;
+      }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 9px;
+        padding: 13px 22px;
+        border: 1px solid transparent;
+        border-radius: 13px;
+        font-size: 15px;
+        font-weight: 700;
+        text-decoration: none;
+        cursor: pointer;
+        transition:
+          transform 0.18s var(--ease),
+          box-shadow 0.18s,
+          background 0.18s,
+          border-color 0.18s;
+      }
+      .btn:focus-visible {
+        outline: 2px solid var(--cyan);
+        outline-offset: 3px;
+      }
+      .btn-primary {
+        background: linear-gradient(120deg, var(--cyan), var(--blue) 55%, var(--violet));
+        color: #04101c;
+        box-shadow:
+          0 18px 46px -20px rgba(124, 231, 255, 0.85),
+          inset 0 1px 0 rgba(255, 255, 255, 0.5);
+      }
+      .btn-primary:hover {
+        transform: translateY(-2px);
+        box-shadow:
+          0 24px 56px -22px rgba(124, 231, 255, 0.95),
+          inset 0 1px 0 rgba(255, 255, 255, 0.6);
+      }
+      .btn-primary:active {
+        transform: translateY(0);
+      }
+      .btn-ghost {
+        border-color: rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.03);
+        color: var(--text);
+        font-weight: 600;
+      }
+      .btn-ghost:hover {
+        border-color: rgba(255, 255, 255, 0.3);
+        background: rgba(255, 255, 255, 0.07);
+      }
+      .btn.is-disabled {
+        opacity: 0.45;
+        pointer-events: none;
+      }
+      .stats {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 10px;
+        margin: 0;
+      }
+      .stats div {
+        padding: 12px 14px;
+        border: 1px solid var(--line);
+        border-radius: var(--r-sm);
+        background: rgba(255, 255, 255, 0.025);
+      }
+      .stats dt {
+        margin-bottom: 2px;
+        color: var(--muted);
+        font-size: 11.5px;
+        letter-spacing: 0.06em;
+      }
+      .stats dd {
+        margin: 0;
+        font-size: 14.5px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        word-break: break-word;
+      }
+
+      .hero-visual {
+        position: relative;
+        min-height: 320px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .disc {
+        position: absolute;
+        top: 4%;
+        right: 2%;
+        width: clamp(180px, 24vw, 250px);
+        aspect-ratio: 1;
+        border-radius: 50%;
+        background:
+          repeating-radial-gradient(
+            circle at 50% 50%,
+            rgba(255, 255, 255, 0.1) 0 1px,
+            transparent 1px 7px
+          ),
+          conic-gradient(
+            from 210deg,
+            rgba(124, 231, 255, 0.5),
+            rgba(181, 140, 255, 0.55),
+            rgba(122, 162, 255, 0.4),
+            rgba(124, 231, 255, 0.5)
+          );
+        box-shadow:
+          0 40px 90px -40px rgba(124, 231, 255, 0.7),
+          inset 0 0 60px rgba(0, 0, 0, 0.55);
+        animation: spin 26s linear infinite;
+      }
+      .disc::after {
+        content: "";
+        position: absolute;
+        inset: 36%;
+        border-radius: 50%;
+        background: radial-gradient(circle at 40% 35%, #1a2637, #05070d 70%);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      .glass-card {
+        position: relative;
+        z-index: 1;
+        width: min(320px, 92%);
+        padding: 20px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: var(--r-md);
+        background: linear-gradient(160deg, rgba(20, 29, 45, 0.9), rgba(8, 12, 20, 0.82));
+        backdrop-filter: blur(20px);
+        -webkit-backdrop-filter: blur(20px);
+        box-shadow:
+          0 30px 70px -34px rgba(0, 0, 0, 0.9),
+          inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      }
+      .gc-title {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 0 0 14px;
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.16em;
+      }
+      .gc-title::before {
+        content: "";
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--cyan);
+        box-shadow: 0 0 12px var(--cyan);
+      }
+      .gc-list {
+        margin: 0 0 16px;
+        padding: 0;
+        list-style: none;
+      }
+      .gc-list li {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 0;
+        border-bottom: 1px dashed rgba(255, 255, 255, 0.07);
+        font-size: 14px;
+      }
+      .gc-list li:last-child {
+        border-bottom: 0;
+      }
+      .gc-check {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 19px;
+        height: 19px;
+        border-radius: 50%;
+        background: rgba(124, 231, 255, 0.14);
+        color: var(--cyan);
+        font-size: 11px;
+        font-weight: 800;
+      }
+      .eq {
+        display: flex;
+        align-items: flex-end;
+        gap: 4px;
+        height: 54px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: rgba(0, 0, 0, 0.32);
+        overflow: hidden;
+      }
+      .eq span {
+        flex: 1;
+        height: var(--h, 40%);
+        border-radius: 3px;
+        background: linear-gradient(180deg, var(--cyan), rgba(122, 162, 255, 0.35));
+        transform-origin: bottom;
+        animation: pulse 1.1s ease-in-out infinite alternate;
+        animation-delay: var(--d, 0s);
+        opacity: 0.9;
+      }
+      @keyframes pulse {
+        from {
+          transform: scaleY(0.35);
+          opacity: 0.55;
+        }
+        to {
+          transform: scaleY(1);
+          opacity: 1;
+        }
+      }
+
+      /* ── 区块通用 ── */
+      section {
+        scroll-margin-top: 82px;
+      }
+      .section-head {
+        margin-bottom: 22px;
+      }
+      .section-head h2,
+      .migrate h2 {
+        margin: 0;
+        font-size: clamp(25px, 3.4vw, 34px);
+        font-weight: 800;
+        letter-spacing: -0.02em;
+      }
+      .section-head p {
+        margin: 6px 0 0;
+        color: var(--muted);
+        font-size: 14px;
+      }
+
+      /* ── 升级前必读：整页最重的一块 ── */
+      .migrate {
+        position: relative;
+        margin: clamp(20px, 4vw, 38px) 0;
+        padding: clamp(24px, 4vw, 44px);
+        border: 1px solid rgba(255, 181, 69, 0.42);
+        border-radius: var(--r-lg);
+        background:
+          radial-gradient(900px 420px at 88% -10%, rgba(255, 181, 69, 0.2), transparent 62%),
+          linear-gradient(165deg, rgba(255, 181, 69, 0.13), rgba(255, 181, 69, 0.035) 56%),
+          rgba(9, 11, 16, 0.72);
+        box-shadow:
+          0 40px 110px -58px rgba(255, 181, 69, 0.75),
+          inset 0 1px 0 rgba(255, 220, 160, 0.18);
+        overflow: hidden;
+      }
+      .migrate::before {
+        content: "!";
+        position: absolute;
+        right: clamp(10px, 4vw, 40px);
+        top: -6%;
+        font-size: clamp(180px, 26vw, 300px);
+        font-weight: 900;
+        line-height: 1;
+        color: rgba(255, 181, 69, 0.055);
+        pointer-events: none;
+        user-select: none;
+      }
+      .migrate-head {
+        position: relative;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px 14px;
+        margin-bottom: 14px;
+      }
+      .badge-alert {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 15px;
+        border-radius: 999px;
+        background: var(--amber);
+        color: var(--amber-ink);
+        font-size: 13px;
+        font-weight: 900;
+        letter-spacing: 0.14em;
+        box-shadow: 0 10px 30px -12px rgba(255, 181, 69, 0.9);
+      }
+      .badge-alert::before {
+        content: "!";
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 17px;
+        height: 17px;
+        border-radius: 50%;
+        background: var(--amber-ink);
+        color: var(--amber);
+        font-size: 11px;
+        line-height: 1;
       }
       .migrate h2 {
-        margin: 4px 0 0;
-        font-size: 23px;
-        font-weight: 700;
-        letter-spacing: -0.01em;
-        color: var(--text);
-        text-transform: none;
-        line-height: 1.35;
+        font-size: clamp(27px, 4vw, 42px);
+        color: #fff4df;
       }
-      .migrate-lead {
-        margin: 0 0 16px;
-        padding: 12px 15px;
-        border-radius: 11px;
-        background: rgba(110, 168, 255, 0.1);
-        color: #dbe8ff;
-        font-size: 15px;
-        font-weight: 500;
-        line-height: 1.7;
+      .migrate-why {
+        position: relative;
+        max-width: 62em;
+        margin: 0 0 20px;
+        color: #e8cd9e;
+        font-size: clamp(14.5px, 1.6vw, 16px);
       }
-      .migrate ol {
-        margin: 0;
-        padding-left: 22px;
+      .flow {
+        position: relative;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 10px;
+        margin: 0 0 24px;
+        padding: 13px 16px;
+        border: 1px dashed rgba(255, 181, 69, 0.35);
+        border-radius: var(--r-sm);
+        background: rgba(0, 0, 0, 0.24);
+        color: #ffe3b0;
+        font-size: 13.5px;
+        font-weight: 600;
       }
-      .migrate li {
-        margin-bottom: 15px;
-        font-size: 14.5px;
+      .flow b {
+        color: #fff;
+        font-weight: 800;
       }
-      .migrate li:last-child {
-        margin-bottom: 0;
+      .flow i {
+        color: rgba(255, 181, 69, 0.7);
+        font-style: normal;
       }
-      .migrate li strong {
-        display: block;
-        margin-bottom: 3px;
+      .steps {
+        position: relative;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+        margin: 0 0 24px;
+        padding: 0;
+        list-style: none;
+      }
+      .steps li {
+        padding: 18px 18px 16px;
+        border: 1px solid rgba(255, 181, 69, 0.18);
+        border-radius: 15px;
+        background: rgba(7, 9, 14, 0.5);
+      }
+      .step-no {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 30px;
+        height: 30px;
+        margin-bottom: 10px;
+        border-radius: 10px;
+        background: rgba(255, 181, 69, 0.16);
+        color: var(--amber);
+        font-size: 12.5px;
+        font-weight: 800;
+        font-variant-numeric: tabular-nums;
+      }
+      .steps h3 {
+        margin: 0 0 5px;
         font-size: 15.5px;
-        font-weight: 650;
-        color: var(--text);
+        font-weight: 800;
+        color: #fff;
       }
-      .migrate li p {
+      .steps p {
         margin: 0;
-        color: #b6c0d2;
+        color: #c7b391;
+        font-size: 13.5px;
+        line-height: 1.65;
       }
-      .migrate code {
+      .steps code {
         padding: 1px 5px;
         border-radius: 5px;
         background: rgba(255, 255, 255, 0.09);
         font-family: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace;
-        font-size: 12.5px;
-        color: #d7e3f7;
+        font-size: 12px;
+        color: #ffe9c7;
         word-break: break-all;
       }
-      .guide {
-        margin-top: 18px;
-        padding-top: 18px;
-        border-top: 1px solid rgba(110, 168, 255, 0.22);
+      .migrate-actions {
+        position: relative;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px 16px;
       }
-      .guide .btn {
-        display: block;
-        padding: 14px 18px;
-        border: 1px solid rgba(110, 168, 255, 0.55);
-        background: rgba(110, 168, 255, 0.18);
-        color: #eaf2ff;
+      .btn-guide {
+        background: linear-gradient(120deg, #ffc86b, var(--amber));
+        color: var(--amber-ink);
+        box-shadow: 0 18px 40px -20px rgba(255, 181, 69, 0.95);
+      }
+      .btn-guide:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 24px 50px -22px rgba(255, 181, 69, 1);
+      }
+      .file-note {
+        color: #bda27a;
+        font-size: 12.5px;
+      }
+
+      /* ── 更新说明 ── */
+      .notes {
+        margin: clamp(34px, 6vw, 64px) 0;
+      }
+      .panel {
+        padding: clamp(20px, 3vw, 30px);
+        border: 1px solid var(--line);
+        border-radius: var(--r-md);
+        background: linear-gradient(170deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.02));
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+      }
+      .note-list {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .note-list li {
+        position: relative;
+        padding: 10px 0 10px 22px;
+        border-bottom: 1px dashed rgba(255, 255, 255, 0.07);
+        color: #d9e2f2;
         font-size: 15px;
-        font-weight: 650;
       }
-      .guide .btn:hover {
-        background: rgba(110, 168, 255, 0.28);
-        border-color: rgba(110, 168, 255, 0.8);
+      .note-list li:last-child {
+        border-bottom: 0;
       }
-      .guide-note {
-        margin: 9px 0 0;
+      .note-list li::before {
+        content: "";
+        position: absolute;
+        left: 2px;
+        top: 1.35em;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: linear-gradient(140deg, var(--cyan), var(--violet));
+        box-shadow: 0 0 10px rgba(124, 231, 255, 0.8);
+      }
+      .note-list li.loading {
+        padding-left: 0;
+        color: var(--muted);
+      }
+      .note-list li.loading::before {
+        display: none;
+      }
+      .note-error {
+        margin: 0;
+        color: var(--danger);
+        font-size: 14px;
+      }
+      .note-error[hidden] {
+        display: none;
+      }
+
+      /* ── 下载 ── */
+      .download {
+        margin: clamp(34px, 6vw, 64px) 0 clamp(46px, 7vw, 80px);
+      }
+      .dl-card {
+        display: grid;
+        grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.75fr);
+        gap: clamp(22px, 4vw, 42px);
+        padding: clamp(24px, 4vw, 42px);
+        border: 1px solid rgba(124, 231, 255, 0.24);
+        border-radius: var(--r-lg);
+        background:
+          radial-gradient(700px 360px at 20% 0%, rgba(124, 231, 255, 0.14), transparent 66%),
+          linear-gradient(160deg, rgba(18, 26, 40, 0.9), rgba(7, 10, 16, 0.9));
+        box-shadow: 0 40px 110px -60px rgba(124, 231, 255, 0.8);
+      }
+      .dl-card h2 {
+        margin: 0 0 8px;
+        font-size: clamp(24px, 3.4vw, 34px);
+        font-weight: 800;
+        letter-spacing: -0.02em;
+      }
+      .dl-card .dl-desc {
+        margin: 0 0 22px;
+        color: var(--muted);
+        font-size: 14.5px;
+      }
+      .dl-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-bottom: 10px;
+      }
+      .btn-lg {
+        padding: 15px 26px;
+        font-size: 16px;
+      }
+      .dl-status {
+        margin: 8px 0 0;
+        color: var(--danger);
+        font-size: 13.5px;
+      }
+      .dl-status[hidden] {
+        display: none;
+      }
+      .dl-side {
+        padding: 18px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: var(--r-md);
+        background: rgba(0, 0, 0, 0.24);
+      }
+      .side-title {
+        margin: 0 0 10px;
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.14em;
+      }
+      .dl-side ul {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .dl-side li {
+        position: relative;
+        padding: 7px 0 7px 18px;
+        color: #c3cddd;
+        font-size: 13.5px;
+        line-height: 1.6;
+      }
+      .dl-side li::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        top: 1.15em;
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: var(--cyan);
+      }
+
+      footer {
+        padding: 26px 0 40px;
+        border-top: 1px solid rgba(255, 255, 255, 0.06);
         color: var(--muted);
         font-size: 12.5px;
         text-align: center;
       }
-      footer {
-        margin-top: 20px;
-        color: var(--muted);
-        font-size: 12px;
-        text-align: center;
-        line-height: 1.8;
+      footer p {
+        margin: 4px 0;
       }
-      @media (max-width: 420px) {
-        body {
-          padding: 22px 14px;
+      footer .foot-brand {
+        color: rgba(255, 255, 255, 0.55);
+        letter-spacing: 0.26em;
+        font-weight: 700;
+      }
+
+      @media (max-width: 900px) {
+        .hero {
+          grid-template-columns: minmax(0, 1fr);
+          padding-top: 40px;
         }
-        h1 {
-          font-size: 22px;
+        .hero-visual {
+          order: -1;
+          min-height: 260px;
+          justify-content: flex-start;
+          padding-left: 6px;
         }
-        .card {
-          padding: 18px;
+        .disc {
+          right: auto;
+          left: 18%;
+          width: 190px;
+          opacity: 0.8;
         }
-        .migrate {
-          padding: 20px 17px;
+        .glass-card {
+          width: min(330px, 100%);
         }
-        .migrate h2 {
-          font-size: 20px;
+        .stats {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
         }
-        .migrate-icon {
-          width: 30px;
-          height: 30px;
-          font-size: 17px;
+        .steps {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .dl-card {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+      @media (max-width: 560px) {
+        .nav-links {
+          display: none;
+        }
+        .hero-visual {
+          min-height: 230px;
+        }
+        .btn {
+          width: 100%;
+        }
+        .hero-actions,
+        .dl-actions {
+          flex-direction: column;
+        }
+        .file-note {
+          width: 100%;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        html {
+          scroll-behavior: auto;
+        }
+        .aurora i,
+        .disc,
+        .eq span {
+          animation: none !important;
         }
       }
     </style>
   </head>
   <body>
-    <main class="page">
-      <div class="force" id="force" role="status" hidden>此版本为强制更新</div>
+    <div class="aurora" aria-hidden="true"><i class="a1"></i><i class="a2"></i><i class="a3"></i></div>
+    <div class="grid" aria-hidden="true"></div>
 
-      <header>
-        <div class="brand">GUAQ</div>
-        <h1>GUAQ 桌面音乐播放器</h1>
-        <p class="tagline">版本更新与安装包下载</p>
-      </header>
+    <div class="force-bar" id="forceBar" role="status" hidden>此版本为强制更新，建议尽快升级</div>
 
-      <section class="card">
-        <div class="meta">
-          <div class="meta-item">
-            <span class="label">最新版本</span>
-            <span class="value" id="version">—</span>
+    <header class="nav">
+      <div class="shell nav-inner">
+        <a class="brand" href="#top" aria-label="GUAQ 首页">
+          <span class="brand-mark" aria-hidden="true">G</span>
+          GUAQ
+        </a>
+        <nav class="nav-links" aria-label="页面导航">
+          <a href="#migrate">迁移说明</a>
+          <a href="#notes">更新说明</a>
+          <a href="#download">下载</a>
+        </nav>
+        <span class="ver-pill" id="navVersion">版本 —</span>
+      </div>
+    </header>
+
+    <main class="shell" id="top">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <p class="eyebrow">Release · 版本更新</p>
+          <h1 id="hero-title">升级，<br /><em>不该弄丢你的歌。</em></h1>
+          <p class="lede">
+            GUAQ 桌面音乐播放器新版本已就绪。覆盖安装会保留全部本地数据——听歌历史、收藏、歌单、音效与外观偏好，都留在原来的位置。
+          </p>
+          <div class="hero-actions">
+            <a
+              class="btn btn-primary"
+              id="heroDownload"
+              href="#download"
+              aria-disabled="true"
+              >下载 Windows 安装包</a
+            >
+            <a class="btn btn-ghost" href="#migrate">先读数据迁移说明</a>
           </div>
-          <div class="meta-item">
-            <span class="label">发布时间</span>
-            <span class="value" id="published">—</span>
-          </div>
+          <dl class="stats">
+            <div>
+              <dt>最新版本</dt>
+              <dd id="statVersion">—</dd>
+            </div>
+            <div>
+              <dt>发布时间</dt>
+              <dd id="statPublished">—</dd>
+            </div>
+            <div>
+              <dt>安装包</dt>
+              <dd>约 294 MB</dd>
+            </div>
+            <div>
+              <dt>适用系统</dt>
+              <dd>Windows 10/11</dd>
+            </div>
+          </dl>
         </div>
 
-        <h2>更新说明</h2>
-        <p class="notes-body" id="notes">正在获取版本信息…</p>
-
-        <div class="actions">
-          <a
-            class="btn btn-primary"
-            id="download"
-            href="#"
-            target="_blank"
-            rel="noopener noreferrer"
-            hidden
-            >下载 Windows 安装包</a
-          >
-          <a
-            class="btn btn-ghost"
-            id="mirror"
-            href="#"
-            target="_blank"
-            rel="noopener noreferrer"
-            hidden
-            >备用下载</a
-          >
+        <div class="hero-visual" aria-hidden="true">
+          <div class="disc"></div>
+          <div class="glass-card">
+            <p class="gc-title">升级后保留</p>
+            <ul class="gc-list">
+              <li><span class="gc-check">✓</span> 听歌统计与历史</li>
+              <li><span class="gc-check">✓</span> 收藏与自建歌单</li>
+              <li><span class="gc-check">✓</span> 音效 / 外观 / 歌词偏好</li>
+            </ul>
+            <div class="eq" id="eq"></div>
+          </div>
         </div>
-
-        <p class="status" id="status">正在获取版本信息…</p>
       </section>
 
       <section class="migrate" id="migrate" aria-labelledby="migrate-title">
         <div class="migrate-head">
-          <span class="migrate-icon" aria-hidden="true">!</span>
-          <div>
-            <div class="migrate-tag">升级前必读</div>
-            <h2 id="migrate-title">老版本数据迁移说明</h2>
-          </div>
+          <span class="badge-alert">升级前必读</span>
+          <h2 id="migrate-title">老版本数据迁移说明</h2>
         </div>
-
-        <p class="migrate-lead">
-          一句话流程：<strong>完全退出</strong> → <strong>备份数据</strong> →
-          <strong>安装新版</strong> → <strong>注册并登录</strong> → 点「上传本机历史」和「备份收藏与歌单」。
+        <p class="migrate-why">
+          1.8.0 起本地数据按账号分开存放。第一次用登录版时，升级前没登录时期的记录要先“认领”到账号，否则统计与收藏看起来会像空的。
         </p>
-
-        <ol>
+        <div class="flow">
+          <b>一句话流程</b>
+          <span>完全退出</span><i>→</i>
+          <span>备份数据</span><i>→</i>
+          <span>安装新版</span><i>→</i>
+          <span>注册并登录</span><i>→</i>
+          <span>上传本机历史 + 备份收藏与歌单</span>
+        </div>
+        <ol class="steps">
           <li>
-            <strong>覆盖安装不会清空本地数据</strong>
+            <span class="step-no">01</span>
+            <h3>覆盖安装不会清空本地数据</h3>
             <p>
-              新版本装在原目录，听歌统计与历史、收藏、歌单、队列、音效 / 外观 / 桌面歌词偏好都保存在
-              <code>%APPDATA%\GUAQ</code>，升级后自动沿用。卸载时请不要勾选「同时删除应用数据」。
+              新版本装在原目录，用户数据保存在 <code>%APPDATA%\GUAQ</code>，升级后自动沿用。卸载时请不要勾选「同时删除应用数据」。
             </p>
           </li>
           <li>
-            <strong>从 1.8.0 之前的旧版本升级：首次登录会自动认领</strong>
+            <span class="step-no">02</span>
+            <h3>首次登录会自动认领旧数据</h3>
             <p>
-              1.8.0 起本地数据按账号分开存放。升级后第一次登录时，未登录期间产生的听歌历史、收藏与歌单会被
-              <em>复制</em>一份到当前账号名下（原数据保留、不删除），每台设备只认领一次；此后同一台电脑上换账号互不影响，不会串数据。
+              从 1.8.0 之前的版本升级后，第一次登录时会把未登录期间的听歌历史、收藏与歌单<strong>复制</strong>一份到当前账号（原数据保留、不删除）。每台设备只认领一次。
             </p>
           </li>
           <li>
-            <strong>登录后看不到老数据怎么办</strong>
+            <span class="step-no">03</span>
+            <h3>登录后看不到老数据怎么办</h3>
             <p>
-              先确认登录的是当时使用的那个账号：认领只在本机第一次登录时发生，之后换账号不会重复认领。如果仍然缺失，用升级前做的备份恢复。
+              先确认登录的是当时使用的那个账号：认领只在本机第一次登录时发生，之后换账号不会重复认领。仍缺失时，用升级前做的备份恢复。
             </p>
           </li>
           <li>
-            <strong>升级前建议先备份一次</strong>
+            <span class="step-no">04</span>
+            <h3>升级前建议先备份一次</h3>
             <p>
-              完全退出 GUAQ 后，把整个 <code>%APPDATA%\GUAQ</code> 目录复制一份留档（可跳过其中的
-              <code>audio-cache</code>、<code>Cache</code>、<code>GPUCache</code> 等缓存目录）；需要回退时把备份目录覆盖回去即可。
+              完全退出 GUAQ 后，把整个 <code>%APPDATA%\GUAQ</code> 目录复制留档（可跳过 <code>audio-cache</code>、<code>Cache</code>、<code>GPUCache</code>）；需要回退时覆盖回去即可。
             </p>
           </li>
         </ol>
-
-        <div class="guide">
+        <div class="migrate-actions">
           <a
-            class="btn"
+            class="btn btn-guide"
             href="./GUAQ-guide-login-data-migration.zip"
             download="使用说明-登录版与数据迁移.zip"
             >下载完整使用说明（含备份工具）</a
           >
-          <p class="guide-note">
-            压缩包内含《登录版 · 数据迁移完整步骤》与「备份恢复用户数据.bat」，约 8 KB。
-          </p>
+          <span class="file-note">压缩包含 7 步操作说明与「备份恢复用户数据.bat」· 约 8 KB</span>
         </div>
       </section>
 
-      <footer>安装包约 294 MB，Windows 10/11，下载后双击安装即可覆盖升级</footer>
+      <section class="notes" id="notes" aria-labelledby="notes-title">
+        <div class="section-head">
+          <p class="eyebrow">Changelog</p>
+          <h2 id="notes-title">本次更新说明</h2>
+          <p>内容来自版本清单 <code>version.json</code>，与客户端看到的提示一致。</p>
+        </div>
+        <div class="panel">
+          <ul class="note-list" id="noteList" aria-live="polite">
+            <li class="loading">正在获取版本信息…</li>
+          </ul>
+          <p class="note-error" id="noteError" hidden>暂时无法获取版本信息，请稍后重试</p>
+        </div>
+      </section>
+
+      <section class="download" id="download" aria-labelledby="download-title">
+        <div class="dl-card">
+          <div>
+            <p class="eyebrow">Download</p>
+            <h2 id="download-title">下载 <span id="dlVersion">最新版</span></h2>
+            <p class="dl-desc">
+              Windows 10 / 11 · 安装包约 294 MB · 下载后双击安装，即可覆盖升级并保留全部本地数据。
+            </p>
+            <div class="dl-actions">
+              <a
+                class="btn btn-primary btn-lg"
+                id="downloadBtn"
+                href="#"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-disabled="true"
+                >下载 Windows 安装包</a
+              >
+            </div>
+            <p class="dl-status" id="dlStatus" hidden>暂时无法获取版本信息，请稍后重试</p>
+          </div>
+          <aside class="dl-side">
+            <p class="side-title">升级后自查</p>
+            <ul>
+              <li>统计页的今日时长、连续天数还是你熟悉的数字</li>
+              <li>收藏页的收藏与自建歌单都在</li>
+              <li>统计页底部「云端同步」显示你的用户名 · 最近上报「刚刚」</li>
+            </ul>
+          </aside>
+        </div>
+      </section>
     </main>
+
+    <footer>
+      <p class="foot-brand">GUAQ</p>
+      <p>安装包约 294 MB，Windows 10/11，下载后双击安装即可覆盖升级</p>
+      <p>版本清单直链：<span id="footUrl">/version.json</span></p>
+    </footer>
 
     <script>
       ;(function () {
+        var $ = function (id) {
+          return document.getElementById(id)
+        }
         var els = {
-          force: document.getElementById('force'),
-          version: document.getElementById('version'),
-          published: document.getElementById('published'),
-          notes: document.getElementById('notes'),
-          download: document.getElementById('download'),
-          mirror: document.getElementById('mirror'),
-          status: document.getElementById('status'),
+          forceBar: $('forceBar'),
+          navVersion: $('navVersion'),
+          statVersion: $('statVersion'),
+          statPublished: $('statPublished'),
+          heroDownload: $('heroDownload'),
+          downloadBtn: $('downloadBtn'),
+          dlVersion: $('dlVersion'),
+          dlStatus: $('dlStatus'),
+          noteList: $('noteList'),
+          noteError: $('noteError'),
+          footUrl: $('footUrl'),
         }
 
-        function showError(message) {
-          els.version.textContent = '—'
-          els.published.textContent = '—'
-          els.notes.textContent = ''
-          els.notes.hidden = true
-          els.download.hidden = true
-          els.mirror.hidden = true
-          els.force.hidden = true
-          els.status.hidden = false
-          els.status.classList.add('error')
-          els.status.textContent = message
+        // 频谱条只是装饰：数量固定，延迟各错开一点，避免整排同步跳动
+        var eq = $('eq')
+        if (eq) {
+          for (var i = 0; i < 22; i++) {
+            var bar = document.createElement('span')
+            bar.style.setProperty('--h', 22 + ((i * 37) % 62) + '%')
+            bar.style.setProperty('--d', (i * -0.09).toFixed(2) + 's')
+            eq.appendChild(bar)
+          }
+        }
+
+        function isHttpsUrl(value) {
+          return typeof value === 'string' && /^https:\/\/\S+$/i.test(value)
         }
 
         function formatTime(value) {
@@ -487,52 +1131,85 @@
               timeStyle: 'short',
             }).format(date)
           } catch (e) {
-            var pad = function (n) {
-              return n < 10 ? '0' + n : String(n)
-            }
-            return (
-              date.getFullYear() +
-              '-' +
-              pad(date.getMonth() + 1) +
-              '-' +
-              pad(date.getDate()) +
-              ' ' +
-              pad(date.getHours()) +
-              ':' +
-              pad(date.getMinutes())
-            )
+            return date.toLocaleString()
           }
         }
 
-        function isHttpsUrl(value) {
-          return typeof value === 'string' && /^https:\/\/\S+$/i.test(value)
+        function disable(link) {
+          link.setAttribute('aria-disabled', 'true')
+          link.classList.add('is-disabled')
+          link.removeAttribute('target')
+          link.removeAttribute('rel')
+          link.href = '#'
+        }
+
+        function enable(link, url) {
+          link.setAttribute('aria-disabled', 'false')
+          link.classList.remove('is-disabled')
+          link.href = url
+          link.target = '_blank'
+          link.rel = 'noopener noreferrer'
+        }
+
+        function fail() {
+          els.statVersion.textContent = '—'
+          els.statPublished.textContent = '—'
+          els.navVersion.textContent = '版本 —'
+          els.dlVersion.textContent = '最新版'
+          els.noteList.innerHTML = ''
+          var li = document.createElement('li')
+          li.className = 'loading'
+          li.textContent = '暂时无法获取版本信息，请稍后重试'
+          els.noteList.appendChild(li)
+          els.noteError.hidden = true
+          els.dlStatus.hidden = false
+          els.dlStatus.textContent = '暂时无法获取版本信息，请稍后重试'
+          els.forceBar.hidden = true
+          disable(els.heroDownload)
+          disable(els.downloadBtn)
         }
 
         function render(data) {
           if (!data || typeof data !== 'object' || !data.version || !isHttpsUrl(data.url)) {
-            showError('暂时无法获取版本信息，请稍后重试')
+            fail()
             return
           }
 
-          els.version.textContent = String(data.version)
-          els.published.textContent = formatTime(data.publishedAt)
-          els.notes.textContent =
-            typeof data.notes === 'string' && data.notes ? data.notes : '本次更新暂无说明。'
-          els.notes.hidden = false
+          var version = String(data.version).replace(/^v/i, '')
+          var published = formatTime(data.publishedAt)
 
-          els.download.href = data.url
-          els.download.hidden = false
+          els.navVersion.textContent = '版本 ' + version
+          els.statVersion.textContent = version
+          els.statPublished.textContent = published
+          els.dlVersion.textContent = version
 
-          if (typeof data.mirror === 'string' && isHttpsUrl(data.mirror)) {
-            els.mirror.href = data.mirror
-            els.mirror.hidden = false
-          } else {
-            els.mirror.hidden = true
+          enable(els.heroDownload, data.url)
+          enable(els.downloadBtn, data.url)
+
+          els.noteList.innerHTML = ''
+          var lines =
+            typeof data.notes === 'string'
+              ? data.notes
+                  .split(/\r?\n/)
+                  .map(function (line) {
+                    return line.trim()
+                  })
+                  .filter(Boolean)
+              : []
+          if (!lines.length) lines = ['本次更新暂无说明。']
+          lines.forEach(function (line) {
+            var li = document.createElement('li')
+            li.textContent = line
+            els.noteList.appendChild(li)
+          })
+
+          els.noteError.hidden = true
+          els.dlStatus.hidden = true
+          els.forceBar.hidden = data.force !== true
+
+          if (els.footUrl) {
+            els.footUrl.textContent = location.origin + '/version.json'
           }
-
-          els.force.hidden = data.force !== true
-          els.status.hidden = true
-          els.status.classList.remove('error')
         }
 
         fetch('./version.json', { cache: 'no-store' })
@@ -541,9 +1218,7 @@
             return res.json()
           })
           .then(render)
-          .catch(function () {
-            showError('暂时无法获取版本信息，请稍后重试')
-          })
+          .catch(fail)
       })()
     </script>
   </body>
