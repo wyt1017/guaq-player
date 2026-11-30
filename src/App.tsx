@@ -11,6 +11,7 @@ import MiniTaskbarBridge from './components/MiniTaskbarBridge'
 import ErrorBoundary from './components/ErrorBoundary'
 import GuaqBackground from './components/GuaqBackground'
 import PlaybackStatus from './components/PlaybackStatus'
+import UpdateBanner from './components/UpdateBanner'
 import TitleBar from './components/TitleBar'
 import type { View } from './components/TitleBar'
 import NowPlaying from './components/NowPlaying'
@@ -26,6 +27,7 @@ import SettingsPage from './components/SettingsPage'
 import type { SettingsTab } from './components/settings/types'
 import { useAccount } from './hooks/useAccount'
 import { useCloudSync } from './hooks/useCloudSync'
+import { useUpdate } from './hooks/useUpdate'
 
 const LS_VIEW = 'guaq.view'
 
@@ -88,6 +90,10 @@ export default function App() {
     favoritesCount: favorites.length,
     playlistsCount: playlists.length,
   })
+
+  // 版本检查：启动 3 秒后查一次静态站点上的 version.json（不碰云开发、不计资源点）。
+  // 没有新版或查不到都返回空，横幅自己决定要不要露出来。
+  const update = useUpdate()
 
   /**
    * 本次运行临时放行标记（不持久化）。
@@ -228,6 +234,8 @@ export default function App() {
           挂在 TitleBar 之外、所有页面之上 —— 它要能在搜索页、日推页起播失败时
           被看见（历史问题：提示只在「正在播放」页渲染，其它页等于没反馈）。 */}
       <PlaybackStatus />
+      {/* 新版本提示：底部浮层，不进文档流（与 PlaybackStatus 同一套定位策略） */}
+      <UpdateBanner update={update} />
       <main className="app-main">
         {/* 视图内容包在 ErrorBoundary 内：单个页面渲染异常只降级该区域，
             不再让整棵树卸载成白屏。TitleBar / 背景 / 歌词桥留在外层，

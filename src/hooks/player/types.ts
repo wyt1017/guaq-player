@@ -110,7 +110,18 @@ export interface LyricLine {
   trans?: string
 }
 
-export type PlayMode = 'order' | 'shuffle' | 'loop'
+/**
+ * 播放模式（对齐网易云 PC / 酷狗 SDK 的四档）。
+ *
+ * - order  顺序播放：按队列顺序播，**最后一首播完就停**，不绕回队首
+ * - repeat 列表循环：顺序播完回到第一首继续
+ * - shuffle 随机播放：洗牌序，一轮内不重复（伪随机，与网易云一致）
+ * - loop   单曲循环
+ *
+ * 历史上 order 一档曾是「取模回卷」（实际是列表循环）却对外叫「顺序播放」，
+ * 名实不符；拆成两个档位后，语义靠 pickNext / next / prev / peekNextSongs 共同兑现。
+ */
+export type PlayMode = 'order' | 'repeat' | 'shuffle' | 'loop'
 
 /** 自建歌单。收藏列表(favorites)即默认歌单「我的收藏」，不在此列 */
 export interface Playlist {
@@ -133,12 +144,7 @@ export interface Toplist {
  * 文案必须不一样——network 该引导查连接，timeout 该引导重试或换网络。
  */
 export type UrlFailureReason =
-  | 'preview-only'
-  | 'network'
-  | 'upstream'
-  | 'missing'
-  | 'disk'
-  | 'timeout'
+  'preview-only' | 'network' | 'upstream' | 'missing' | 'disk' | 'timeout'
 
 export interface UrlResult {
   /** 可直接喂给 <audio> 的地址；失败时为 null */

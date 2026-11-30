@@ -133,6 +133,33 @@ export async function removeQuietly(file: string): Promise<void> {
 }
 
 /**
+ * 上游 CDN 要求特定 Referer 才能下载的域名表。
+ *
+ * 目前只有 B 站：`dash.audio[].baseUrl` 指向 bilivideo 系列 CDN，实测**不带 Referer
+ * 一律 403**（HEAD 同样 403），带上 `Referer: https://www.bilibili.com/` 才 200。
+ * 这条规则收敛在下载器里，而不是让源返回一个「下载要用的请求头」：
+ * 否则取源契约（MetaHit）要新增字段，一路穿透 music.ts → cacheSet → IPC → audioResolve，
+ * 四处都得同步，且每加一个源就多一处会漂移的约定。放在这里只有一处。
+ */
+const REFERER_RULES: Array<{ host: RegExp; referer: string }> = [
+  {
+    host: /(^|\.)(bilivideo\.com|bilivideo\.cn|bilibili\.com)$/i,
+    referer: 'https://www.bilibili.com/',
+  },
+]
+
+/** 按目标 URL 的 host 决定下载时要补的请求头（目前只补 Referer） */
+function downloadHeaders(rawUrl: string): Record<string, string> {
+  try {
+    const host = new URL(rawUrl).hostname
+    for (const r of REFERER_RULES) if (r.host.test(host)) return { Referer: r.referer }
+  } catch {
+    /* URL 非法：不补头，交给下载失败路径如实回报 */
+  }
+  return {}
+}
+
+/**
  * 下载直链到本地缓存目录。
  * 先写 .part 临时文件，成功后 rename 到正式名——避免渲染层在下载中途
  * 把不完整文件当成有效缓存命中（autoSkip 场景下会反复播半首歌）。
@@ -146,7 +173,7 @@ export async function downloadTo(
   const timer = setTimeout(() => ctrl.abort(), DOWNLOAD_TIMEOUT_MS)
   const part = `${file}.part`
   try {
-    const resp = await net.fetch(url, { signal: ctrl.signal })
+    const resp = await net.fetch(url, { signal: ctrl.signal, headers: downloadHeaders(url) })
     if (!resp.ok || !resp.body) {
       // 非 2xx 时上游常带一段错误页 body；不 cancel 会把连接挂在 socket 上，
       // 长时间批量取源会累积泄漏。cancel 失败不影响下面的错误分类。

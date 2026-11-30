@@ -7,12 +7,11 @@
 //      走主进程 net.fetch 转发后同源且带 CORS 头，取色与频谱才可用。
 import { net, protocol } from 'electron'
 import { createReadStream } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { open, readFile, stat } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { extname, join, resolve as resolvePath, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web'
-import { readFile } from 'node:fs/promises'
 import { getAudioCacheDir } from './audioCache'
 import { bgFilenameAllowed, bgTypeInfo, getBackgroundsDir } from './background'
 import { dlog } from './log'
@@ -53,6 +52,33 @@ function localAudioAllowed(path: string): boolean {
   // 防目录穿越：必须严格落在缓存目录内，且不能只靠前缀相似（xx-evil 目录）
   if (target !== base && !target.startsWith(base + sep)) return false
   return extname(target).toLowerCase() === '.mp3'
+}
+
+/**
+ * 按文件头嗅探音频容器，返回给 <audio> 的正确 MIME。
+ *
+ * 为什么不能写死 audio/mpeg：缓存槽位统一命名 `.mp3`（见 audioCachePath），但新接入的
+ * B 站源落盘的是 **AAC in MP4**（文件头偏移 4 是 `ftyp`）。若仍标 `audio/mpeg`，
+ * Chromium 会把 MP4 容器交给 MP3 解码器，直接 SRC_NOT_SUPPORTED —— 文件完整、字节数对、
+ * 就是不发声，而且从日志上完全看不出问题（下载成功、local 200/206 都正常）。
+ * 这里只读前 12 字节，Range 请求每次重读一次（一次 open+read，代价可忽略）。
+ */
+async function sniffAudioMime(file: string): Promise<string> {
+  try {
+    const fh = await open(file, 'r')
+    try {
+      const buf = Buffer.alloc(12)
+      const { bytesRead } = await fh.read(buf, 0, 12, 0)
+      if (bytesRead >= 8 && buf.subarray(4, 8).toString('latin1') === 'ftyp') return 'audio/mp4'
+      if (bytesRead >= 4 && buf.subarray(0, 4).toString('latin1') === 'fLaC') return 'audio/flac'
+      return 'audio/mpeg'
+    } finally {
+      await fh.close()
+    }
+  } catch {
+    // 读不到头就当 mp3：这是历史缓存（全部 mp3）的实际情形，保持旧行为
+    return 'audio/mpeg'
+  }
 }
 
 /** 封面代理允许的最大响应体积（封面几 MB 足够，防代理被当成大文件下载器） */
@@ -370,6 +396,8 @@ export function registerMediaProtocol(): void {
 
         const size = st.size
         const range = parseRange(rangeHdr, size)
+        // 容器按内容嗅探：B 站源落盘的是 AAC/MP4（不是 mp3），mime 必须跟着内容走
+        const mime = await sniffAudioMime(path)
         dlog(
           '[stream] local path=%s size=%s range=%s -> status=%s',
           path,
@@ -378,7 +406,7 @@ export function registerMediaProtocol(): void {
           range ? 206 : 200,
         )
         const headers: Record<string, string> = {
-          'content-type': 'audio/mpeg',
+          'content-type': mime,
           'accept-ranges': 'bytes',
           'access-control-allow-origin': '*',
           'cache-control': 'no-cache',

@@ -5,6 +5,7 @@ import {
   Pause,
   Play,
   Repeat,
+  Repeat1,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -16,6 +17,7 @@ import {
 import { formatTime, keyOf, usePlayer, usePosition } from '../hooks/usePlayer'
 import type { PlayMode } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
+import { PLAY_MODE_LABEL } from '../lib/playMode'
 import { useLyricPrefs } from '../hooks/useLyricPrefs'
 import { useLyricScroll } from '../hooks/useLyricScroll'
 import { activeLyricIndex } from '../lib/lyrics'
@@ -29,15 +31,13 @@ import Spectrum from './Spectrum'
 
 const MODE_ICON: Record<PlayMode, typeof ListOrdered> = {
   order: ListOrdered,
+  repeat: Repeat,
   shuffle: Shuffle,
-  loop: Repeat,
+  loop: Repeat1,
 }
 
-const MODE_TEXT: Record<PlayMode, string> = {
-  order: '顺序播放',
-  shuffle: '随机播放',
-  loop: '单曲循环',
-}
+// 文案来自唯一真源：顺序播放与列表循环是两档，不能靠各组件各写一份
+const MODE_TEXT = PLAY_MODE_LABEL
 
 interface Props {
   /** 歌词主题（glass/focus/flow）——由 App 持有，CSS 按 data 属性消费 */

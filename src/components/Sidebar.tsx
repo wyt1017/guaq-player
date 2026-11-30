@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { Check, GripVertical, ListChecks, ListMusic, Trash2, X } from 'lucide-react'
 import { formatTime, keyOf, usePlayer } from '../hooks/usePlayer'
 import type { Song } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
+import { PLAY_MODE_LABEL } from '../lib/playMode'
 import { matchShortcut } from '../lib/shortcuts'
 import { useConfirm } from '../hooks/useConfirm'
 
@@ -12,6 +13,8 @@ export default function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }) 
     queue,
     currentSong,
     playing,
+    mode,
+    cycleMode,
     loadAndPlay,
     moveQueueItem,
     removeManyFromQueue,
@@ -169,6 +172,21 @@ export default function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }) 
           {multi ? `${selectedCount}/${list.length}` : list.length}
         </span>
 
+        {/* 队列按什么顺序播必须能看见：顺序播放与列表循环是两个档位，
+            只靠播放页那个图标的话，用户在队列页删歌/排序时完全不知道会不会回卷。
+            多选模式下隐藏：那一行要塞「全选 / 删除 / 退出」三个按钮，宽度不够。 */}
+        {!multi && (
+          <button
+            type="button"
+            className="sidebar-mode"
+            title={`播放模式：${PLAY_MODE_LABEL[mode]}（点击切换）`}
+            aria-label={`播放模式：${PLAY_MODE_LABEL[mode]}，点击切换`}
+            onClick={() => cycleMode()}
+          >
+            {PLAY_MODE_LABEL[mode]}
+          </button>
+        )}
+
         {list.length > 0 &&
           (multi ? (
             <>
@@ -287,128 +305,136 @@ export default function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }) 
             const dropBefore = dropAt?.key === k && !dropAt.after
             const dropAfter = dropAt?.key === k && dropAt.after
             return (
-              <div
-                key={`${k}-${i}`}
-                data-queue-key={k}
-                ref={active ? activeRowRef : undefined}
-                draggable={canDrag}
-                className={`row${active ? ' on' : ''}${multi ? ' multi' : ''}${multi && checked ? ' sel' : ''}${dragging ? ' dragging' : ''}${dropBefore ? ' drop-before' : ''}${dropAfter ? ' drop-after' : ''}`}
-                role="button"
-                tabIndex={0}
-                aria-keyshortcuts={canDrag ? 'Alt+Shift+ArrowUp Alt+Shift+ArrowDown' : undefined}
-                onDragStart={(e) => {
-                  if (!canDrag) return
-                  setDragKey(k)
-                  setDropAt(null)
-                  // 拖拽结束浏览器可能补一个 click，先标记；dragend 后一帧再放开
-                  suppressClickRef.current = true
-                  e.dataTransfer.effectAllowed = 'move'
-                  e.dataTransfer.setData('text/plain', k)
-                }}
-                onDragEnd={() => {
-                  clearDrag()
-                  setTimeout(() => {
-                    suppressClickRef.current = false
-                  }, 0)
-                }}
-                onDragOver={(e) => {
-                  if (!dragKey) return
-                  // 不 stopPropagation：让外层 .sidebar-list 继续做边缘自动滚动
-                  e.preventDefault()
-                  if (k === dragKey) {
+              <Fragment key={`${k}-${i}`}>
+                <div
+                  data-queue-key={k}
+                  ref={active ? activeRowRef : undefined}
+                  draggable={canDrag}
+                  className={`row${active ? ' on' : ''}${multi ? ' multi' : ''}${multi && checked ? ' sel' : ''}${dragging ? ' dragging' : ''}${dropBefore ? ' drop-before' : ''}${dropAfter ? ' drop-after' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  aria-keyshortcuts={canDrag ? 'Alt+Shift+ArrowUp Alt+Shift+ArrowDown' : undefined}
+                  onDragStart={(e) => {
+                    if (!canDrag) return
+                    setDragKey(k)
                     setDropAt(null)
-                    return
-                  }
-                  const rect = e.currentTarget.getBoundingClientRect()
-                  const after = e.clientY > rect.top + rect.height / 2
-                  setDropAt((prev) =>
-                    prev?.key === k && prev.after === after ? prev : { key: k, after },
-                  )
-                }}
-                onDrop={(e) => {
-                  if (!dragKey || !dropAt) return
-                  e.preventDefault()
-                  e.stopPropagation()
-                  const key = dragKey
-                  const beforeKey = beforeKeyForDrop(dropAt.key, dropAt.after)
-                  clearDrag()
-                  // 目标行在拖拽期间消失时 beforeKey 为 undefined：不做「移到队尾」的兜底
-                  if (beforeKey !== undefined) moveQueueItem(key, beforeKey)
-                }}
-                onClick={() => {
-                  if (suppressClickRef.current) return
-                  if (multi) {
-                    toggleSelect(k)
-                    return
-                  }
-                  loadAndPlay(s, undefined, true)
-                }}
-                onKeyDown={(e) => {
-                  // Alt+Shift+↑/↓ 是拖拽的键盘等价操作（键位定义在 lib/shortcuts）；
-                  // 排序后焦点回到同一首歌，否则连按第二次会落到 body 上。
-                  const queueAction = canDrag ? matchShortcut(e, 'queue') : null
-                  if (queueAction === 'queueUp' || queueAction === 'queueDown') {
+                    // 拖拽结束浏览器可能补一个 click，先标记；dragend 后一帧再放开
+                    suppressClickRef.current = true
+                    e.dataTransfer.effectAllowed = 'move'
+                    e.dataTransfer.setData('text/plain', k)
+                  }}
+                  onDragEnd={() => {
+                    clearDrag()
+                    setTimeout(() => {
+                      suppressClickRef.current = false
+                    }, 0)
+                  }}
+                  onDragOver={(e) => {
+                    if (!dragKey) return
+                    // 不 stopPropagation：让外层 .sidebar-list 继续做边缘自动滚动
                     e.preventDefault()
-                    if (queueAction === 'queueUp' && i > 0) {
-                      pendingFocusKey.current = k
-                      if (!moveQueueItem(k, keyOf(list[i - 1]))) pendingFocusKey.current = null
-                    } else if (queueAction === 'queueDown' && i < list.length - 1) {
-                      const before = i + 2 < list.length ? keyOf(list[i + 2]) : null
-                      pendingFocusKey.current = k
-                      if (!moveQueueItem(k, before)) pendingFocusKey.current = null
+                    if (k === dragKey) {
+                      setDropAt(null)
+                      return
                     }
-                    return
-                  }
-                  if (e.key === 'Enter' || e.key === ' ') {
+                    const rect = e.currentTarget.getBoundingClientRect()
+                    const after = e.clientY > rect.top + rect.height / 2
+                    setDropAt((prev) =>
+                      prev?.key === k && prev.after === after ? prev : { key: k, after },
+                    )
+                  }}
+                  onDrop={(e) => {
+                    if (!dragKey || !dropAt) return
                     e.preventDefault()
-                    if (multi) toggleSelect(k)
-                    else loadAndPlay(s, undefined, true)
-                  }
-                }}
-              >
-                {canDrag && (
-                  <span
-                    className="row-grip"
-                    title="拖动排序；也可 Alt+Shift+↑ / Alt+Shift+↓"
-                    aria-hidden="true"
-                  >
-                    <GripVertical size={13} strokeWidth={2} />
-                  </span>
-                )}
-                {multi && (
-                  <span
-                    className={`row-check${checked ? ' on' : ''}`}
-                    onClick={(e) => {
-                      e.stopPropagation()
+                    e.stopPropagation()
+                    const key = dragKey
+                    const beforeKey = beforeKeyForDrop(dropAt.key, dropAt.after)
+                    clearDrag()
+                    // 目标行在拖拽期间消失时 beforeKey 为 undefined：不做「移到队尾」的兜底
+                    if (beforeKey !== undefined) moveQueueItem(key, beforeKey)
+                  }}
+                  onClick={() => {
+                    if (suppressClickRef.current) return
+                    if (multi) {
                       toggleSelect(k)
-                    }}
-                    aria-hidden="true"
-                  >
-                    {checked && <Check size={12} strokeWidth={3} />}
+                      return
+                    }
+                    loadAndPlay(s, undefined, true)
+                  }}
+                  onKeyDown={(e) => {
+                    // Alt+Shift+↑/↓ 是拖拽的键盘等价操作（键位定义在 lib/shortcuts）；
+                    // 排序后焦点回到同一首歌，否则连按第二次会落到 body 上。
+                    const queueAction = canDrag ? matchShortcut(e, 'queue') : null
+                    if (queueAction === 'queueUp' || queueAction === 'queueDown') {
+                      e.preventDefault()
+                      if (queueAction === 'queueUp' && i > 0) {
+                        pendingFocusKey.current = k
+                        if (!moveQueueItem(k, keyOf(list[i - 1]))) pendingFocusKey.current = null
+                      } else if (queueAction === 'queueDown' && i < list.length - 1) {
+                        const before = i + 2 < list.length ? keyOf(list[i + 2]) : null
+                        pendingFocusKey.current = k
+                        if (!moveQueueItem(k, before)) pendingFocusKey.current = null
+                      }
+                      return
+                    }
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      if (multi) toggleSelect(k)
+                      else loadAndPlay(s, undefined, true)
+                    }
+                  }}
+                >
+                  {canDrag && (
+                    <span
+                      className="row-grip"
+                      title="拖动排序；也可 Alt+Shift+↑ / Alt+Shift+↓"
+                      aria-hidden="true"
+                    >
+                      <GripVertical size={13} strokeWidth={2} />
+                    </span>
+                  )}
+                  {multi && (
+                    <span
+                      className={`row-check${checked ? ' on' : ''}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        toggleSelect(k)
+                      }}
+                      aria-hidden="true"
+                    >
+                      {checked && <Check size={12} strokeWidth={3} />}
+                    </span>
+                  )}
+                  <span className="row-thumb">
+                    {s.cover ? (
+                      <img src={coverUrl(s.cover)} alt="" draggable={false} />
+                    ) : (
+                      <i className="thumb-empty" />
+                    )}
+                    {active && playing && (
+                      <i className="row-eq playing" aria-hidden="true">
+                        <i />
+                        <i />
+                        <i />
+                      </i>
+                    )}
                   </span>
+                  <span className="row-main">
+                    <b className="truncate">{s.name}</b>
+                    <em className="truncate">
+                      {s.artists}
+                      {s.duration ? ` · ${formatTime(s.duration)}` : ''}
+                    </em>
+                  </span>
+                </div>
+                {/* 当前曲之后才是「接下来」：与网易云队列页的「正在播放 / 待播放」分组同义。
+                  当前曲在队尾时不渲染（下面没有内容可标）。 */}
+                {active && i < list.length - 1 && (
+                  <div className="queue-group-label" aria-hidden="true">
+                    接下来播放
+                  </div>
                 )}
-                <span className="row-thumb">
-                  {s.cover ? (
-                    <img src={coverUrl(s.cover)} alt="" draggable={false} />
-                  ) : (
-                    <i className="thumb-empty" />
-                  )}
-                  {active && playing && (
-                    <i className="row-eq playing" aria-hidden="true">
-                      <i />
-                      <i />
-                      <i />
-                    </i>
-                  )}
-                </span>
-                <span className="row-main">
-                  <b className="truncate">{s.name}</b>
-                  <em className="truncate">
-                    {s.artists}
-                    {s.duration ? ` · ${formatTime(s.duration)}` : ''}
-                  </em>
-                </span>
-              </div>
+              </Fragment>
             )
           })
         )}

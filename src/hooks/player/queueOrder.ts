@@ -60,3 +60,31 @@ export function remapShuffleOrder(order: number[], from: number, to: number): nu
     return idx >= to && idx < from ? idx + 1 : idx
   })
 }
+
+/**
+ * 队列**插入**一个元素后的洗牌序重映射：新元素插在下标 `at` 处，
+ * 因此旧序列里所有 `>= at` 的下标都要 +1，序列对应的歌曲顺序保持不变。
+ *
+ * 为什么必须做：shuffleOrder 存的是「队列下标」。队列一插入，后面所有歌的下标
+ * 都后移一位；不重映射的话随机模式「下一首」会指向前一首歌的下下首，
+ * 表现为跳歌 / 重复（与 moveSong 的坑同源）。
+ */
+export function remapAfterInsert(order: number[], at: number): number[] {
+  return order.map((idx) => (idx >= at ? idx + 1 : idx))
+}
+
+/**
+ * 把 `idx` 提到「当前曲之后」（随机模式下的「下一首播放」）。
+ *
+ * 语义：用户明确要求「这首紧接着播」，所以随机模式也不能任它随机落位 ——
+ * 序列变成 [.., curIdx, idx, ..]，当前的下一首恰好是这个，之后仍按原序列继续。
+ * `curIdx` 不在序列里（序列过期）时返回 null，调用方按「序列作废、等引擎重建」处理。
+ */
+export function placeAfterCurrent(order: number[], curIdx: number, idx: number): number[] | null {
+  if (idx === curIdx) return null
+  const pos = order.indexOf(curIdx)
+  if (pos === -1) return null
+  const without = order.filter((i) => i !== idx)
+  const curPos = without.indexOf(curIdx)
+  return [...without.slice(0, curPos + 1), idx, ...without.slice(curPos + 1)]
+}

@@ -440,7 +440,7 @@ function CacheCard() {
  * 视角分层摆开，一屏能读完。
  */
 export default function StatsPage({ onOpenSettings }: StatsPageProps) {
-  const { queue, favorites, playlists, loadAndPlay } = usePlayer()
+  const { queue, favorites, playlists, playSong } = usePlayer()
   // 惰性初值直接读一次统计：避免在 effect 体内同步 setState（会触发级联渲染，
   // 也是 react-hooks/set-state-in-effect 报的那条）。effect 只负责起定时器。
   // 三份数据（概览 / 地图 / 派生指标）由 getStatsReport 一次性读完，保证同源同刻。
@@ -510,7 +510,7 @@ export default function StatsPage({ onOpenSettings }: StatsPageProps) {
       return
     }
     setTip('')
-    loadAndPlay(song, undefined, true)
+    playSong(song)
   }
   // 封面优先取队列/收藏/歌单里的实时数据（能拿到最新封面），落空则回退统计项自带的历史封面。
   // 统计页是全量历史，绝大多数歌早已不在那三个集合里，只靠 lookup 会整页无封面。

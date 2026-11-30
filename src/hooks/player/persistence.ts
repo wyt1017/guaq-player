@@ -3,13 +3,14 @@
 // 从 usePlayer.ts 抽出：4 个 LS key、读取（含 JSON 解析与结构校验）、写入（含 try/catch）。
 // 上层（store 壳 / library / queueStore）只关心「存什么」，不再重复写
 // localStorage + try/catch 的样板；隐私模式（localStorage 抛错）统一在此吞掉并回退默认值。
-import type { Playlist, Song } from './types'
+import type { Playlist, PlayMode, Song } from './types'
 import { scopedKey } from '../../lib/accountScope'
 
 const LS_QUEUE = 'guaq.queue'
 const LS_VOLUME = 'guaq.volume'
 const LS_FAVORITES = 'guaq.favorites'
 const LS_PLAYLISTS = 'guaq.playlists'
+const LS_MODE = 'guaq.mode'
 
 /** 音量缺省值（无存档或存档非法时使用） */
 const DEFAULT_VOLUME = 0.8
@@ -97,6 +98,29 @@ export function loadVolume(): number {
 
 export function saveQueue(queue: Song[]): void {
   save(LS_QUEUE, queue)
+}
+
+/**
+ * 播放模式存档。旧版本不持久化模式（每次启动都回 'order'），因此不存在需要迁移的
+ * 旧值；这里仍做白名单校验，防止手改存档或未来加档后残留的非法值把引擎喂进未知分支。
+ */
+const PLAY_MODES: PlayMode[] = ['order', 'repeat', 'shuffle', 'loop']
+
+export function loadMode(): PlayMode {
+  try {
+    const raw = localStorage.getItem(scopedKey(LS_MODE))
+    return PLAY_MODES.includes(raw as PlayMode) ? (raw as PlayMode) : 'order'
+  } catch {
+    return 'order'
+  }
+}
+
+export function saveMode(mode: PlayMode): void {
+  try {
+    localStorage.setItem(scopedKey(LS_MODE), mode)
+  } catch {
+    /* 隐私模式等场景忽略 */
+  }
 }
 
 export function saveVolume(volume: number): void {

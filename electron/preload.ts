@@ -132,6 +132,26 @@ export interface CloudPullPayload {
   blob: { favorites?: unknown; playlists?: unknown; prefs?: unknown; updated_at?: string } | null
 }
 
+/**
+ * 版本清单（与静态站点 version.json 同形）。
+ * 这里只是搬运：合法性（https、版本号形态、字段类型）全部在主进程的
+ * electron/version.ts 里判定，渲染层拿到的已经是校验过的版本。
+ */
+export interface UpdateManifestPayload {
+  version: string
+  notes: string
+  url: string
+  mirror: string
+  publishedAt: string
+  force: boolean
+}
+
+export interface UpdateCheckPayload {
+  /** 当前运行版本（app.getVersion()），横幅要显示「从 x 升到 y」 */
+  current: string
+  latest: UpdateManifestPayload
+}
+
 const api = {
   isDesktop: true,
   platform: process.platform,
@@ -528,6 +548,17 @@ const api = {
     onSignedOut: (cb: (reason: string) => void): void => {
       ipcRenderer.on('cloud:signed-out', (_e, reason) => cb(String(reason ?? '')))
     },
+  },
+
+  /**
+   * 版本更新：读静态站点上的 version.json（**不走云开发，不消耗资源点**）。
+   * check() 没有新版本或任何失败都返回 null，渲染层不需要区分「没更新」和「查不到」。
+   */
+  update: {
+    check: (): Promise<UpdateCheckPayload | null> => ipcRenderer.invoke('update:check'),
+    /** 打开下载页：主进程只放行 https，其它地址返回 { ok: false } */
+    open: (url: string): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('update:open', url),
   },
 }
 

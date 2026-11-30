@@ -178,7 +178,7 @@ function useWindowed(items: Song[], scrollRef: RefObject<HTMLElement>, initialSc
 
 /** 搜索页：输入 → 回车/按钮触发 → 三平台并行搜索并去重合并，每项提供「收藏 / 歌单 / 入队 / 播放」 */
 export default function SearchPage() {
-  const { searchSongs, addToQueue, loadAndPlay, playList, favorites, toggleFavorite } = usePlayer()
+  const { searchSongs, addToQueue, playSong, playList, favorites, toggleFavorite } = usePlayer()
   // 初始值来自上次离开时的缓存：切 tab 回来不用重新输入关键词、不用重搜。
   const [keyword, setKeyword] = useState(() => readSearchCache()?.keyword ?? '')
   const [rawResults, setRawResults] = useState<Song[]>(() => readSearchCache()?.rawResults ?? [])
@@ -527,7 +527,7 @@ export default function SearchPage() {
                 liked={favorites.some((f) => keyOf(f) === keyOf(s))}
                 onToggleLike={(song) => toggleFavorite(song)}
                 onEnqueue={addToQueue}
-                onPlay={(song) => loadAndPlay(song, undefined, true)}
+                onPlay={(song) => playSong(song)}
               />
             ))}
             {padBottom > 0 && (

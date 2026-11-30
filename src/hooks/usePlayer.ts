@@ -24,7 +24,7 @@
 //   markPosition() 高频进度 tick（250ms 一次）→ 只推 usePosition() 订阅方，不重建快照
 import { useSyncExternalStore } from 'react'
 import { onDirty, onPosition, playerState } from './player/state'
-import { loadFavorites, loadPlaylists, loadQueue, loadVolume } from './player/persistence'
+import { loadFavorites, loadMode, loadPlaylists, loadQueue, loadVolume } from './player/persistence'
 import { readEnergy, readSpectrumBars } from './player/analyser'
 import * as engine from './player/engine'
 import * as library from './player/library'
@@ -59,6 +59,7 @@ playerState.queue = loadQueue()
 playerState.favorites = loadFavorites()
 playerState.playlists = loadPlaylists()
 playerState.volume = loadVolume()
+playerState.mode = loadMode()
 
 /**
  * 快照刻意**不含 currentTime**：进度走独立通道，不进快照。

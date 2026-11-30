@@ -1446,6 +1446,48 @@
   color: var(--text-dim);
 }
 
+/* 队列页的播放模式胶囊（顺序播放 / 列表循环 / 随机播放 / 单曲循环，点击切换）。
+   为什么要摆在队列页：四档拆分后「会不会回卷」直接决定播完是停还是从头开始，
+   用户在队列里删歌 / 排序时必须能看见当前档位，不能只藏在播放页的一个图标里。 */
+.sidebar-mode {
+  padding: 2px var(--sp-2);
+  border-radius: var(--r-pill);
+  border: 1px solid color-mix(in srgb, var(--text-hi) 16%, transparent);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: var(--fs-2xs);
+  line-height: 1.6;
+  cursor: pointer;
+  transition:
+    color 0.16s ease,
+    border-color 0.16s ease;
+}
+
+.sidebar-mode:hover {
+  color: var(--text-hi);
+  border-color: color-mix(in srgb, var(--text-hi) 34%, transparent);
+}
+
+/* 「接下来播放」分组标签（网易云队列页的「正在播放 / 待播放」结构）。
+   细线 + 小字，克制到不打断列表节奏；当前曲在队尾时不渲染。 */
+.queue-group-label {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: var(--sp-1) 0;
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-2xs);
+  color: var(--text-dim);
+  letter-spacing: 0.08em;
+}
+
+.queue-group-label::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: color-mix(in srgb, var(--text-hi) 12%, transparent);
+}
+
 .sidebar-head .icon-btn {
   width: 28px;
   height: 28px;
@@ -4094,4 +4136,143 @@ html[data-bg-mode='cover'] .app-main::before {
   color: var(--text-mid);
   background: rgba(88, 150, 236, 0.13);
   border-color: rgba(88, 150, 236, 0.3);
+}
+
+/* ── 新版本提示横幅 ───────────────────────────────────────────
+   定位与 .playback-status 同一套策略：底部居中浮层、不进文档流。
+   放在它上面 48px 是因为两者可能同时出现（起播失败 + 有新版本），
+   叠在一起会互相盖住文案。z-index 高一级，保证优先可见。 */
+.update-banner {
+  position: fixed;
+  bottom: 74px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 61;
+  width: min(520px, calc(100vw - 96px));
+  padding: 12px 14px;
+  border-radius: 14px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-hi, #eef2f8);
+  background: rgba(12, 12, 20, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42);
+  animation: ps-in 0.22s ease-out;
+}
+
+.ub-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ub-badge {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: #b9c6ff;
+  background: rgba(120, 140, 255, 0.22);
+}
+
+.ub-ver {
+  font-size: 13.5px;
+  font-weight: 600;
+  /* 版本号用等宽数字，避免 1.9.0 / 1.10.0 宽度跳动 */
+  font-variant-numeric: tabular-nums;
+}
+
+.ub-from {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-mid, #9fa8ba);
+  font-variant-numeric: tabular-nums;
+}
+
+.ub-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--text-mid, #9fa8ba);
+  background: transparent;
+  cursor: pointer;
+}
+
+.ub-close:hover {
+  color: var(--text-hi, #eef2f8);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.ub-notes {
+  margin: 8px 0 0;
+  padding-left: 15px;
+  color: var(--text-mid, #9fa8ba);
+}
+
+.ub-notes li {
+  margin: 2px 0;
+  /* 单行截断：说明可能很长，浮层不该被撑高 */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ub-force {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #ffd7a8;
+}
+
+.ub-error {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #ffd7d7;
+}
+
+.ub-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.ub-dl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(140, 160, 255, 0.42);
+  background: rgba(120, 140, 255, 0.22);
+  color: #e8ecff;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.ub-dl:hover:not(:disabled) {
+  background: rgba(120, 140, 255, 0.34);
+}
+
+.ub-dl:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.ub-later {
+  padding: 5px 10px;
+  border-radius: 9px;
+  border: 0;
+  background: transparent;
+  color: var(--text-mid, #9fa8ba);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.ub-later:hover {
+  color: var(--text-hi, #eef2f8);
 }

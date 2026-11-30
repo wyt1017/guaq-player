@@ -9,6 +9,7 @@ import { registerBackgroundIpc } from './background'
 import { registerAudioResolveIpc } from './audioResolve'
 import { registerMusicHostIpc } from './musicHost'
 import { registerCloudIpc } from './cloudHost'
+import { registerUpdateIpc } from './updater'
 import { cleanupPartFiles, enforceCacheLimit } from './audioCache'
 import {
   APP_ICON,
@@ -65,6 +66,7 @@ app.whenReady().then(() => {
   registerBackgroundIpc()
   registerMusicHostIpc()
   registerCloudIpc()
+  registerUpdateIpc()
   registerWindowControlIpc()
   // 托盘播放状态更新：渲染层切歌/暂停时通知主进程刷新菜单和 tooltip。
   // payload 必须判空：跨进程消息不做运行时校验，渲染端传 null 时直接解构

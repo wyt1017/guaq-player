@@ -34,6 +34,7 @@ const MOCKS = {
       return new Promise((resolve) => globalThis.__fetchPending.push({ song, resolve }))
     }
     export function fetchSimilarSongs() { return Promise.resolve([]) }
+    export function searchSongs() { return Promise.resolve([]) }
   `,
   'mock:lyric': `
     export function fetchLyrics() { return Promise.resolve([]) }
@@ -47,6 +48,7 @@ const MOCKS = {
   `,
   'mock:queueStore': `
     export function addToQueue() { return true }
+    export function insertPlayNext() {}
     export function removeFromQueue() { return { removingCurrent: false, emptied: false } }
     export function removeManyFromQueue() { return { removingCurrent: false, emptied: false } }
     export function clearQueue() {}
@@ -55,6 +57,7 @@ const MOCKS = {
   'mock:persistence': `
     export function saveQueue() {}
     export function saveVolume() {}
+    export function saveMode() {}
     export function loadQueue() { return [] }
     export function loadVolume() { return 1 }
   `,

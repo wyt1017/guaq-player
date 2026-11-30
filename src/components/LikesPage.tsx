@@ -277,11 +277,11 @@ export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }
                 className={`row${active ? ' on' : ''}`}
                 role="button"
                 tabIndex={0}
-                onClick={() => loadAndPlay(s, undefined, true)}
+                onClick={() => loadAndPlay(s, list, true)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault()
-                    loadAndPlay(s, undefined, true)
+                    loadAndPlay(s, list, true)
                   }
                 }}
               >

@@ -27,7 +27,7 @@ export default function RankingPage() {
     fetchToplists,
     fetchToplistSongs,
     addToQueue,
-    loadAndPlay,
+    playSong,
     playList,
     favorites,
     toggleFavorite,
@@ -147,53 +147,53 @@ export default function RankingPage() {
           />
 
           <div className="search-results ranking-results">
-          {(status === 'loading' || status === 'idle') && (
-            <ListSkeleton
-              rows={8}
-              label={status === 'loading' ? '正在加载榜单歌曲…' : '正在加载榜单…'}
-            />
-          )}
-          {status === 'error' && (
-            <Notice
-              tone="error"
-              className="search-notice"
-              action={
-                <Button size="sm" variant="secondary" onClick={retry}>
-                  重试
-                </Button>
-              }
-            >
-              加载排行榜失败，检查网络后重试
-            </Notice>
-          )}
-          {status === 'empty' && (
-            <EmptyState
-              title="榜单目录为空"
-              desc="暂时没有可显示的排行榜，稍后再试"
-              action={
-                <Button size="sm" variant="secondary" onClick={retry}>
-                  重新加载
-                </Button>
-              }
-            />
-          )}
-          {status === 'done' && songs.length === 0 && (
-            <EmptyState title="这个榜单暂时没有歌曲" desc="换一个榜单看看" />
-          )}
-
-          {/* 只在完成态渲染歌曲：否则切榜时旧榜列表会继续留在页面上 */}
-          {status === 'done' &&
-            songs.map((s, i) => (
-              <SongRow
-                key={`${s.id}-${i}`}
-                song={s}
-                rank={i + 1}
-                liked={favorites.some((f) => keyOf(f) === keyOf(s))}
-                onToggleLike={(song) => toggleFavorite(song)}
-                onEnqueue={addToQueue}
-                onPlay={(song) => loadAndPlay(song, undefined, true)}
+            {(status === 'loading' || status === 'idle') && (
+              <ListSkeleton
+                rows={8}
+                label={status === 'loading' ? '正在加载榜单歌曲…' : '正在加载榜单…'}
               />
-            ))}
+            )}
+            {status === 'error' && (
+              <Notice
+                tone="error"
+                className="search-notice"
+                action={
+                  <Button size="sm" variant="secondary" onClick={retry}>
+                    重试
+                  </Button>
+                }
+              >
+                加载排行榜失败，检查网络后重试
+              </Notice>
+            )}
+            {status === 'empty' && (
+              <EmptyState
+                title="榜单目录为空"
+                desc="暂时没有可显示的排行榜，稍后再试"
+                action={
+                  <Button size="sm" variant="secondary" onClick={retry}>
+                    重新加载
+                  </Button>
+                }
+              />
+            )}
+            {status === 'done' && songs.length === 0 && (
+              <EmptyState title="这个榜单暂时没有歌曲" desc="换一个榜单看看" />
+            )}
+
+            {/* 只在完成态渲染歌曲：否则切榜时旧榜列表会继续留在页面上 */}
+            {status === 'done' &&
+              songs.map((s, i) => (
+                <SongRow
+                  key={`${s.id}-${i}`}
+                  song={s}
+                  rank={i + 1}
+                  liked={favorites.some((f) => keyOf(f) === keyOf(s))}
+                  onToggleLike={(song) => toggleFavorite(song)}
+                  onEnqueue={addToQueue}
+                  onPlay={(song) => playSong(song)}
+                />
+              ))}
           </div>
         </div>
       </div>

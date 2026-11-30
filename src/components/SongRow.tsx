@@ -1,5 +1,5 @@
-import { Heart, ListPlus, Play, ThumbsDown } from 'lucide-react'
-import { formatTime, SOURCE_LABEL } from '../hooks/usePlayer'
+import { Heart, ListPlus, Play, SkipForward, ThumbsDown } from 'lucide-react'
+import { formatTime, SOURCE_LABEL, usePlayer } from '../hooks/usePlayer'
 import type { Song } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
 import PlaylistMenu from './PlaylistMenu'
@@ -45,6 +45,8 @@ export default function SongRow({
   onPlay,
   onDislike,
 }: SongRowProps) {
+  // 「下一首播放」直接用引擎动作：它是单一动作，不需要每个页面各传一遍回调
+  const { playNext } = usePlayer()
   return (
     <div className="row search-row">
       {rank !== undefined && <span className="row-rank">{rank}</span>}
@@ -85,6 +87,15 @@ export default function SongRow({
           <Heart size={15} strokeWidth={2} fill={liked ? 'currentColor' : 'none'} />
         </button>
         <PlaylistMenu song={song} />
+        <button
+          type="button"
+          className="icon-btn ghost"
+          title="下一首播放"
+          aria-label="下一首播放"
+          onClick={() => playNext(song)}
+        >
+          <SkipForward size={16} strokeWidth={2} />
+        </button>
         <button
           type="button"
           className="icon-btn ghost"

@@ -1,8 +1,8 @@
 // 播放引擎（重构 P1 步骤 8）。
 //
-// 定位：播放控制与取源编排 —— loadAndPlay / play / pause / toggle / next / prev /
-// seek / setVolume / setMode / cycleMode / stopAudio / playList / pickNext，外加洗牌、
-// 自动跳歌延迟，以及「队列变空→停播、加入即播」这类需要引擎侧副作用的队列编排。
+// 定位：播放控制与取源编排 —— loadAndPlay / playSong / playNext / play / pause / toggle /
+// next / prev / seek / setVolume / setMode / cycleMode / stopAudio / playList / pickNext，
+// 外加洗牌、自动跳歌延迟，以及「队列变空→停播、加入即播」这类需要引擎侧副作用的队列编排。
 //
 // 层级：引擎 → { state(读写 playerState), queueStore(队列数据), musicApi, lyric,
 // analyser, playStats, persistence }。引擎不 import React、不 import 壳层，状态变更
@@ -11,7 +11,8 @@ import { keyOf, normalizeTitle, sameSong } from './types'
 import type { MusicSource, PlayMode, Song, UrlFailureReason, UrlResult } from './types'
 import { artistTokens, pickRescueCandidates } from './rescue'
 import { markDirty, markPosition, playerState } from './state'
-import { saveQueue, saveVolume } from './persistence'
+import { saveMode, saveQueue, saveVolume } from './persistence'
+import { PLAY_MODE_CYCLE } from '../../lib/playMode'
 import { fetchSongUrl, searchSongs } from '../../lib/musicApi'
 import { fetchLyrics } from './lyric'
 import {
@@ -998,7 +999,14 @@ function pickNext(): Song | null {
     return q[idx]
   }
   const idx = q.findIndex((s) => sameSong(s, playerState.currentSong))
-  if (idx === -1) return q[0]
+  if (idx === -1) {
+    // 幽灵态（当前曲已被移出队列）：顺序播放没有「下一首」，停在这里；
+    // 列表循环/单曲循环仍从队首接上，避免删歌之后彻底静音。
+    return playerState.mode === 'order' ? null : q[0]
+  }
+  // 顺序播放（order）到最后一首就结束：**不绕回队首**。
+  // 回卷由列表循环（repeat）承担 —— 这是两档分开的唯一点，写错就等于两档没区别。
+  if (playerState.mode === 'order' && idx === q.length - 1) return null
   return q[(idx + 1) % q.length]
 }
 
@@ -1011,7 +1019,8 @@ function pickNext(): Song | null {
  * - 随机模式：只有「洗牌序与队列同步且当前曲之后还有歌」才能确定性预测；
  *   序列过期（order.length ≠ q.length）或轮末重洗（shufflePickIndex 会
  *   buildShuffleOrder）都预判不了，返回 []。
- * - 顺序模式：循环队列往后数，去重且跳过当前曲。
+ * - 顺序模式：顺序播放（order）到队尾就停，不预取「绕回队首」的歌；
+ *   列表循环（repeat）才按循环队列往后数。两者去重且跳过当前曲。
  */
 export function peekNextSongs(count: number): Song[] {
   const q = playerState.queue
@@ -1033,11 +1042,19 @@ export function peekNextSongs(count: number): Song[] {
   }
   const curIdx = q.findIndex((s) => sameSong(s, playerState.currentSong))
   if (curIdx === -1) {
+    // 幽灵态（当前曲已移出队列）：顺序播放与 pickNext 保持一致 —— 没有下一首，
+    // 预取只会白下；其余模式从队首接上
+    if (playerState.mode === 'order') return out
     // 与 next() 的回退一致：找不到当前曲时下一首是队首
     for (let k = 0; k < q.length && out.length < count; k++) push(k)
     return out
   }
-  for (let k = 1; k <= q.length && out.length < count; k++) push((curIdx + k) % q.length)
+  // 顺序播放不绕回队首：队尾之后没有「下一首」，多预取只会白下（还可能是错歌）
+  const wraps = playerState.mode !== 'order'
+  for (let k = 1; k <= q.length && out.length < count; k++) {
+    if (!wraps && curIdx + k >= q.length) break
+    push((curIdx + k) % q.length)
+  }
   return out
 }
 
@@ -1086,6 +1103,17 @@ function pickUntriedAfter(): Song | null {
 export function playList(list: Song[]) {
   if (list.length === 0) return
   loadAndPlay(list[0], list, true)
+}
+
+/**
+ * 主动播放**单曲**（搜索结果 / 日推 / 榜单 / 收藏 / 统计行上的「播放」）。
+ *
+ * 队列重置为这一首 —— 与网易云、酷狗一致：点单曲 = 新建一个只有它的播放队列，
+ * 不会把上一张列表的歌拖在「下一首」里。要保留现有队列请用 addToQueue / playNext；
+ * 队列内点歌（Sidebar）与失败重试走 loadAndPlay(song, undefined, true)，不重置队列。
+ */
+export function playSong(song: Song) {
+  loadAndPlay(song, [song], true)
 }
 
 // ── 取源预算 ──
@@ -1526,6 +1554,14 @@ export function next() {
     target = q[idx]
   } else {
     const idx = q.findIndex((s) => sameSong(s, playerState.currentSong))
+    // 顺序播放到最后一首：再点「下一首」**不绕回队首**（那是列表循环的行为）。
+    // 也不能静默无反应 —— 给一条中性提示，否则按钮看起来就是失灵了。
+    if (idx !== -1 && playerState.mode === 'order' && idx === q.length - 1) {
+      playerState.notice = '已经是最后一首（顺序播放）'
+      markDirty()
+      clearNoticeLater()
+      return
+    }
     target = idx === -1 ? q[0] : q[(idx + 1) % q.length]
   }
   loadAndPlay(target)
@@ -1562,6 +1598,13 @@ export function prev() {
     }
   } else {
     const idx = q.findIndex((s) => sameSong(s, playerState.currentSong))
+    // 顺序播放的第一首再点「上一首」不绕回队尾（与 next() 的「不绕回队首」对称）
+    if (idx === 0 && playerState.mode === 'order') {
+      playerState.notice = '已经是第一首（顺序播放）'
+      markDirty()
+      clearNoticeLater()
+      return
+    }
     target = idx === -1 ? q[0] : q[(idx - 1 + q.length) % q.length]
   }
   // q 非空已在上方保证，两个分支都必然取到一首；此守卫只为满足类型收窄
@@ -1612,14 +1655,18 @@ export function getLiveTime(): number {
 
 export function setMode(m: PlayMode) {
   playerState.mode = m
+  saveMode(m)
   if (m === 'shuffle') resetShuffleForManual()
   markDirty()
 }
 
 export function cycleMode() {
-  const order: PlayMode[] = ['order', 'shuffle', 'loop']
-  playerState.mode = order[(order.indexOf(playerState.mode) + 1) % order.length]
-  if (playerState.mode === 'shuffle') resetShuffleForManual()
+  // 切换顺序来自 lib/playMode 的唯一真源（顺序 → 列表循环 → 随机 → 单曲循环）
+  const next =
+    PLAY_MODE_CYCLE[(PLAY_MODE_CYCLE.indexOf(playerState.mode) + 1) % PLAY_MODE_CYCLE.length]
+  playerState.mode = next
+  saveMode(next)
+  if (next === 'shuffle') resetShuffleForManual()
   markDirty()
 }
 
@@ -1672,6 +1719,15 @@ export function clearQueue() {
 /** 加入队列；若当前无播放歌曲则自动开播 */
 export function addToQueue(song: Song) {
   if (!queueStore.addToQueue(song)) return
+  if (!playerState.currentSong) loadAndPlay(song, undefined, true)
+}
+
+/**
+ * 「下一首播放」：把这首插到当前曲之后（已在队列里则移过去），下一次切歌就播它。
+ * 数据变更全在 queueStore（含随机模式 shuffleOrder 的优先级处理），引擎只补「无在播时开播」。
+ */
+export function playNext(song: Song) {
+  queueStore.insertPlayNext(song)
   if (!playerState.currentSong) loadAndPlay(song, undefined, true)
 }
 

@@ -376,20 +376,58 @@ async function recall(
   // 本批的酷狗风格标签：首位是主语言方向（确定性），其余按 salt 轮换。
   // 标签数 3 = 90 首候选，足够填 4 个曲风位并留出排除余量。
   const kgTagDefs = pickKugouTags(profile.zhRatio, rand, 3)
+  // 召回内部分段计时：这四段目前是串行的（榜单 → 种子核验 → 相似 → 熟悉），
+  // 5~6 秒的「换一批」几乎全在这里。分开计时才能判断该并行化还是该缩请求数。
+  const tRecall0 = Date.now()
+  let tSeeds = 0
+  let tSimi = 0
 
-  // 曲风榜与探索榜、酷狗风格日推三者并行拉：互不依赖，串行会让慢上游的等待叠加。
+  // 曲风榜、探索榜、酷狗风格日推三者并行拉：互不依赖，串行会让慢上游的等待叠加。
   // 酷狗**按标签逐个请求**（3 个并行）而不是一次传 3 个标签：上游对多标签是
   // 「并集后再取 30 首」，等于每个风格只分到 10 首，标签失去意义；逐个拉能拿到
   // 3 × 30 首，且某个标签失败只丢它自己那一份。
   // 酷狗失败不能影响整批——它只是曲风位的主要来源，兜底还有网易曲风榜。
-  const [genreLists, exploreLists, kgSettled] = await Promise.all([
+  const listsTask = Promise.all([
     fetchGenreLists(),
     fetchExploreLists(),
     Promise.allSettled(kgTagDefs.map((t) => fetchKugouStyleSongs([t.id]))),
   ])
+
+  // 种子核验与榜单**并行**启动，而不是串在榜单之后。
+  // 实测（2026-11-29）核验 12 个候选要 5 秒、榜单 1.9 秒，串行就是纯叠加——
+  // 这是「换一批要等 8 秒」的第一大来源。两者互不依赖，没有理由排队。
+  // 调用顺序有意保持「pickSeeds → pickFamiliarArtists」：两者共用 recallRand，
+  // 同步部分按此顺序执行才能维持与旧实现相同的随机序列（否则换一批抽到的种子整体漂移）。
+  let seedsTask: Promise<{ seeds: GuardedSeed[]; report: SeedReport | null } | null> =
+    Promise.resolve(null)
+  if (!profile.coldStart) {
+    seedsTask = SEED_GUARD_ENABLED
+      ? resolveSeeds(history, rand, (kw, src) => searchSongs(kw, src))
+      : Promise.resolve({
+          seeds: pickSeeds(history, SEED_SONGS, rand).map((s) => ({
+            key: `netease:${s.id}`,
+            neteaseId: String(s.id),
+            name: s.name,
+            artist: s.artist,
+            weight: s.weight,
+            verdict: 'unverified' as const,
+          })),
+          report: null,
+        })
+  }
+  // 熟悉歌手的搜索同样与榜单/核验并行：它只依赖画像，不依赖任何一条召回结果。
+  const familiarSeeds = profile.coldStart
+    ? []
+    : pickFamiliarArtists(profile.artists, ARTIST_SEEDS, rand)
+  const familiarTask: Promise<Array<PromiseSettledResult<Song[]>>> = familiarSeeds.length
+    ? Promise.allSettled(familiarSeeds.map((a) => searchSongs(a.name)))
+    : Promise.resolve([])
+
+  const [genreLists, exploreLists, kgSettled] = await listsTask
   const kgSongs: Song[] = []
   let kgFailed = 0
   let kgErr = ''
+  const tLists = Date.now() - tRecall0
   for (const r of kgSettled) {
     if (r.status === 'fulfilled') kgSongs.push(...r.value)
     else {
@@ -454,28 +492,22 @@ async function recall(
     // 永远返回同样 5 首，种子不变则相似候选池恒定，「换一批」就只是换顺序。
     // 种子先过「文本 + 身份 + 健康」三层校验：脏 id 会让 simi 返回完全无关的歌。
     // 核验失败/网络异常一律保留为 unverified，不因核验服务挂了而丢种子。
-    if (SEED_GUARD_ENABLED) {
-      const resolved = await resolveSeeds(history, rand, (kw, src) => searchSongs(kw, src))
+    const resolved = await seedsTask
+    if (resolved) {
       seeds = resolved.seeds
-      stat.seed = resolved.report
-      console.debug(
-        `[dbg] 种子核验：候选 ${resolved.report.candidates} → 通过 ${seeds.length}` +
-          `（判定 正版 ${resolved.report.canonical} / 恢复 ${resolved.report.recovered} / 待定 ${resolved.report.unverified}）` +
-          `；丢弃 ${resolved.report.rejected}（文本 ${resolved.report.textRejected} / 健康 ${resolved.report.unhealthy} / 搜索失败 ${resolved.report.searchFailed}）` +
-          (resolved.report.expanded ? '；已扩池重抽一轮' : ''),
-      )
-    } else {
-      // 回滚路径：只取网易 id 的加权 top-N，不核验、不恢复
-      seeds = pickSeeds(history, SEED_SONGS, rand).map((s) => ({
-        key: `netease:${s.id}`,
-        neteaseId: String(s.id),
-        name: s.name,
-        artist: s.artist,
-        weight: s.weight,
-        verdict: 'unverified' as const,
-      }))
+      if (resolved.report) {
+        stat.seed = resolved.report
+        console.debug(
+          `[dbg] 种子核验：候选 ${resolved.report.candidates} → 通过 ${seeds.length}` +
+            `（判定 正版 ${resolved.report.canonical} / 恢复 ${resolved.report.recovered} / 待定 ${resolved.report.unverified}）` +
+            `；丢弃 ${resolved.report.rejected}（文本 ${resolved.report.textRejected} / 健康 ${resolved.report.unhealthy} / 搜索失败 ${resolved.report.searchFailed}）` +
+            (resolved.report.expanded ? '；已扩池重抽一轮' : ''),
+        )
+      }
     }
+    tSeeds = Date.now() - tRecall0
     const settled = await Promise.allSettled(seeds.map((sd) => fetchSimilarSongs(sd.neteaseId)))
+    tSimi = Date.now() - tRecall0
     const similarSongs: Song[] = []
     settled.forEach((r, i) => {
       if (r.status !== 'fulfilled') return
@@ -537,8 +569,7 @@ async function recall(
     // （实测「周杰伦」前 10 条 pay_type 全为 3），本项目没有酷狗账号，取源拿不到地址，
     // 最后只能落到网易同名重传——那正是「推了播错版本」的来源。
     // 网易搜索质量一般（合作曲/翻唱偏多），但**它给出的歌能播**，这是保底通道的底线。
-    const familiarSeeds = pickFamiliarArtists(profile.artists, ARTIST_SEEDS, rand)
-    const famSettled = await Promise.allSettled(familiarSeeds.map((a) => searchSongs(a.name)))
+    const famSettled = await familiarTask
     const famSongs: Song[] = []
     famSettled.forEach((r, i) => {
       if (r.status !== 'fulfilled') return
@@ -590,6 +621,9 @@ async function recall(
   pools.explore = exploreCands
   stat.explore = exploreCands.length
 
+  console.debug(
+    `[dbg] 日推阶段：召回分解（并行）榜单+酷狗${tLists}ms / 种子核验完成${tSeeds}ms / 相似完成${tSimi}ms / 全部${Date.now() - tRecall0}ms`,
+  )
   return { pools, genres: affinity, seeds, kgTags, fallback: neteaseGenre, recall: stat }
 }
 
@@ -630,6 +664,10 @@ export async function getDailyRecommend(
     }
   }
 
+  // 分段计时：生成耗时是用户能直接感知的「换一批要等多久」。召回（四条通道 + 种子核验）
+  // 与可播性探测（每首一条完整回退链，单条超时 1.8s）是两段完全不同的成本，
+  // 不分段就只能看到「一共 11 秒」，无法判断该缩哪一段。
+  const tGen = Date.now()
   const rand = mulberry32(hashString(`${day}#${salt}#guaq-daily`))
   // 召回抽样用独立种子：与重排互不干扰——调重排逻辑不会改变种子/歌手的选择，
   // 反之亦然。两把钥匙都从 day#salt 派生，同 salt 仍完全可复现。
@@ -679,6 +717,8 @@ export async function getDailyRecommend(
     recall: recallStat,
   } = await recall(profile, win.total, recallRand)
   recallStat.excluded = excluded.size
+  const tRecall = Date.now() - tGen
+  console.debug(`[dbg] 日推阶段：召回 ${tRecall}ms`)
 
   // 计划表拼两遍：前 20 格是本批，后 20 格是同配比的替补池（RESERVE_SIZE）。
   // 不能只把 total 调大——`buildSlotPlan` 多出来的格子会全塞成 similar，
@@ -748,6 +788,9 @@ export async function getDailyRecommend(
       head = out.head
       pool = out.pool
       probeReport = out.report
+      console.debug(
+        `[dbg] 日推阶段：可播性探测 ${Date.now() - tGen - tRecall}ms（探测 ${out.report.probed} 首）`,
+      )
     } catch (e) {
       console.debug(`[dbg] 可播性探测异常，保留原批：${String(e).slice(0, 60)}`)
     }
@@ -826,7 +869,8 @@ export async function getDailyRecommend(
     `[dbg] 日推已生成 ${snap.day}#${salt}：候选 相似${recallStat.similar}(原始${recallStat.simi})/曲风${recallStat.genre}/熟悉${recallStat.familiar}/探索${recallStat.explore}（酷狗风格 ${kgTags.join('/') || '无'}），排除 ${recallStat.excluded}；出 ${snap.songs.length} 首 → 相似${breakdown.similar}/曲风${breakdown.genre}/熟悉${breakdown.familiar}/探索${breakdown.explore}` +
       (probeReport
         ? `；可播性 探测${probeReport.probed}/跳过${probeReport.cachedSkip}/换掉${probeReport.replacedDead + probeReport.replacedPartial}/留空${probeReport.droppedDead}/待定${probeReport.unknown}`
-        : ''),
+        : '') +
+      `；总耗时 ${Date.now() - tGen}ms（召回 ${tRecall}ms）`,
   )
   return snap
 }

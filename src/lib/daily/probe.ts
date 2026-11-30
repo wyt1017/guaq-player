@@ -29,8 +29,15 @@ export interface ProbeResult {
 export const PROBE_LIMIT = 8
 /** 探测并发：6 路摊薄延迟，又不至于把上游打成突发 */
 export const PROBE_CONCURRENCY = 6
-/** 单条探测上限；超时记 unknown，不写缓存 */
-export const PROBE_TIMEOUT_MS = 2500
+/**
+ * 单条探测上限；超时记 unknown，不写缓存。
+ *
+ * 2.5s → 1.8s（2026-11-29）：探测是「换一批」的第二大耗时段（8 首并发 6 实测 2.9s），
+ * 而超时的那些几乎全是走到同名重搜的慢歌。超时只影响**本次结论**：unknown 不写缓存、
+ * 不换歌，播放时仍会重新取源，能播的照常能播。因此把等待预算收紧到 1.8s，
+ * 用「少等一秒」换「少一次无效探测」，比让整批都等 2.5s 更划算。
+ */
+export const PROBE_TIMEOUT_MS = 1800
 /** 替补最多再验几首：为可能用不上的候选付取源成本不划算 */
 export const REPLACE_PROBE_LIMIT = 3
 /** 单个失败位最多尝试几个替补（防止池子被一个坏位抽干） */

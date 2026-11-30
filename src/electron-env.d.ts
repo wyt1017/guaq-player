@@ -142,6 +142,22 @@ interface GuaqCloudPull {
   blob: { favorites?: unknown; playlists?: unknown; prefs?: unknown; updated_at?: string } | null
 }
 
+/** 版本清单（静态站点 version.json 的校验后形态） */
+interface GuaqUpdateManifest {
+  version: string
+  notes: string
+  url: string
+  mirror: string
+  publishedAt: string
+  force: boolean
+}
+
+interface GuaqUpdateCheck {
+  /** 当前运行版本，横幅显示「从 current 升到 latest.version」 */
+  current: string
+  latest: GuaqUpdateManifest
+}
+
 interface GuaqApi {
   /** 仅在 Electron 中为 true；Web 预览时 window.guaq 整个为 undefined。
       声明为 boolean 而非字面量 true：后者会让渲染层的 `guaq?.isDesktop` 判断
@@ -317,6 +333,15 @@ interface GuaqApi {
      * 注意：这是单向订阅，没有取消订阅的返回值（页面重载即自然解绑）。
      */
     onSignedOut: (cb: (reason: string) => void) => void
+  }
+
+  /**
+   * 版本更新：读静态站点上的 version.json，**不走云开发、不消耗资源点**。
+   * check() 在「没有新版」「查不到」「清单不合法」三种情况下都返回 null。
+   */
+  update: {
+    check: () => Promise<GuaqUpdateCheck | null>
+    open: (url: string) => Promise<{ ok: boolean; error?: string }>
   }
 }
 

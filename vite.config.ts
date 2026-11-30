@@ -62,7 +62,10 @@ function isPrivateHost(hostname: string): boolean {
   // 与 electron/mediaProtocol.ts 保持一致：先剥方括号（IPv6 字面量）再剥末尾点。
   // WHATWG URL 会保留 `localhost.` 这类 FQDN 绝对形式，不剥尾点会让 `ip === 'localhost'`
   // 与 `endsWith('.localhost')` 都被绕过，内网地址被当成公网放行（SSRF）。
-  const ip = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  const ip = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '')
   const mapped = mappedV4(ip)
   if (mapped) return isPrivateHost(mapped)
   if (ip === 'localhost' || ip.endsWith('.localhost') || ip === '::1' || ip === '0.0.0.0')
@@ -175,6 +178,21 @@ function isAllowedProxyTarget(raw: string): boolean {
   return !isPrivateHost(u.hostname)
 }
 
+/**
+ * 是否是 B 站的音频 CDN（bilivideo 系列）。
+ * Web 预览的 /api/audio 代理要对这类目标补 Referer 并改标 Content-Type，
+ * 与桌面端 audioCache.REFERER_RULES / mediaProtocol.sniffAudioMime 保持一致。
+ */
+const BILI_CDN_HOST = /(^|\.)(bilivideo\.com|bilivideo\.cn|bilibili\.com)$/i
+
+function isBiliCdn(raw: string): boolean {
+  try {
+    return BILI_CDN_HOST.test(new URL(raw).hostname)
+  } catch {
+    return false
+  }
+}
+
 function audioProxyPlugin(): Plugin {
   return {
     name: 'guaq-audio-proxy',
@@ -203,6 +221,10 @@ function audioProxyPlugin(): Plugin {
             return
           }
           const headers: Record<string, string> = { 'User-Agent': 'Mozilla/5.0' }
+          // B 站音频 CDN 要求 Referer，否则 403。桌面端由 audioCache 的 REFERER_RULES 兑现；
+          // Web 预览没有主进程（直链经本代理转发），必须在这里补一份，
+          // 否则 dev 下点到 B 站源会一律「播放失败」，看起来像新源坏了。
+          if (isBiliCdn(target)) headers.Referer = 'https://www.bilibili.com/'
           const range = req.headers.range
           if (typeof range === 'string') headers.Range = range
           // 客户端提前断开的信号源：拖进度条 seek、切歌、关页面都会让浏览器
@@ -234,6 +256,13 @@ function audioProxyPlugin(): Plugin {
             if (v) res.setHeader(h, v)
           }
           res.setHeader('Accept-Ranges', 'bytes')
+          // B 站音轨是 AAC/MP4（`.m4s`），CDN 返回的 Content-Type 是
+          // application/octet-stream。浏览器拿到 octet-stream 不会当媒体解码，
+          // 必须改标 audio/mp4（桌面端的等价处理见 mediaProtocol 的 sniffAudioMime）。
+          const ct = upstream.headers.get('Content-Type')
+          if (isBiliCdn(target) && (!ct || /octet-stream/i.test(ct))) {
+            res.setHeader('Content-Type', 'audio/mp4')
+          }
           if (upstream.body) {
             // 体积上限：逐块累计、超限即断。
             let total = 0
@@ -257,7 +286,9 @@ function audioProxyPlugin(): Plugin {
             // pipeline 会双向拆链（源错→销毁 res，res 提前关→销毁源）并把错误
             // 交给回调，是这里唯一不需要靠记忆维持不变量接错线的写法。
             pipeline(
-              Readable.fromWeb(upstream.body as unknown as import('node:stream/web').ReadableStream),
+              Readable.fromWeb(
+                upstream.body as unknown as import('node:stream/web').ReadableStream,
+              ),
               limiter,
               res,
               (err) => {

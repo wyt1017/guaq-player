@@ -13,7 +13,7 @@ import { keyOf, sameSong } from './types'
 import type { Song } from './types'
 import { markDirty, playerState } from './state'
 import { saveQueue } from './persistence'
-import { moveSong, remapShuffleOrder } from './queueOrder'
+import { moveSong, placeAfterCurrent, remapAfterInsert, remapShuffleOrder } from './queueOrder'
 
 /** 队列移除结果：供调用方判断是否需要停播并复位当前曲 */
 export interface RemoveOutcome {
@@ -61,6 +61,70 @@ export function addToQueue(song: Song): boolean {
 }
 
 /**
+ * 「下一首播放」：把 song 放到当前曲之后，下一次切歌就播它（网易云右键菜单的语义）。
+ *
+ * 三种情形合成一个动作：
+ *  - 不在队列里 → **插到当前曲之后**（不是队尾）；
+ *  - 已在队列里 → 从原位挪到当前曲之后（绝不出现两首同名歌）；
+ *  - 当前曲不在队列（还没开始播放 / 幽灵态）→ 退化为追加队尾：此时「下一首」本来就是它。
+ *
+ * 随机模式必须同步 shuffleOrder：用户明确要求「紧接着播这首」，不能被随机序列吞掉。
+ * 做法是在序列里把它提到当前曲之后（placeAfterCurrent），之后的顺序照旧 ——
+ * 序列过期（长度对不上）时置空，交给引擎的 shufflePickIndex 重建，
+ * 宁可退化成「随机落位」也不留一个指向错歌的序列。
+ */
+export function insertPlayNext(song: Song): void {
+  const { queue, currentSong, mode, shuffleOrder } = playerState
+  const key = keyOf(song)
+  const existing = queue.findIndex((s) => keyOf(s) === key)
+  const curIdx = currentSong ? queue.findIndex((s) => sameSong(s, currentSong)) : -1
+  const oldLen = queue.length
+
+  // 无当前曲且不在队列 → 追加；已在队列则不必动（开播本来就从队首开始）
+  if (curIdx === -1) {
+    if (existing !== -1) return
+    playerState.queue = [...queue, song]
+    playerState.shuffleOrder = []
+    saveQueue(playerState.queue)
+    markDirty()
+    return
+  }
+
+  // 已经在「下一首」位置上：重复点击不该打乱任何东西（包括洗牌序）
+  if (existing === curIdx + 1) return
+
+  if (existing !== -1) {
+    // 已在队列：移动到当前曲之后。beforeKey 用「当前曲的下一首」主键定位，
+    // 而不是用下标 —— 摘除源元素会让目标下标前移一位（moveSong 内部已处理）
+    const beforeKey = curIdx + 1 < oldLen ? keyOf(queue[curIdx + 1]) : null
+    const moved = moveSong(queue, key, beforeKey)
+    if (!moved) return
+    playerState.queue = moved.queue
+    if (mode === 'shuffle') {
+      const remapped =
+        shuffleOrder.length === oldLen ? remapShuffleOrder(shuffleOrder, moved.from, moved.to) : []
+      const newCurIdx = currentSong ? moved.queue.findIndex((s) => sameSong(s, currentSong)) : -1
+      playerState.shuffleOrder =
+        remapped.length > 0 && newCurIdx !== -1
+          ? (placeAfterCurrent(remapped, newCurIdx, moved.to) ?? [])
+          : []
+    }
+  } else {
+    // 新歌：插到当前曲之后（原地插入，不能绕回队尾）
+    const at = curIdx + 1
+    playerState.queue = [...queue.slice(0, at), song, ...queue.slice(at)]
+    if (mode === 'shuffle') {
+      const remapped = shuffleOrder.length === oldLen ? remapAfterInsert(shuffleOrder, at) : []
+      playerState.shuffleOrder =
+        remapped.length > 0 ? (placeAfterCurrent(remapped, curIdx, at) ?? []) : []
+    }
+  }
+
+  saveQueue(playerState.queue)
+  markDirty()
+}
+
+/**
  * 数据层移除单曲；若移除的是当前曲则按模式写续播目标（pendingNext / pendingRandom）。
  * 队列变空时清空续播目标，并把「是否需停播」交由壳层处理。
  */
@@ -70,8 +134,14 @@ export function removeFromQueue(key: string): RemoveOutcome {
   const idx = queue.findIndex((s) => keyOf(s) === key)
   if (idx === -1) return { removingCurrent: false, emptied: false }
   const removingCurrent = currentSong ? keyOf(currentSong) === key : false
-  // 记录删除前队列里该曲的下一首，供移除当前曲后续播
-  const wasNext = removingCurrent ? queue[(idx + 1) % queue.length] : undefined
+  // 记录删除前队列里该曲的下一首，供移除当前曲后续播。
+  // 顺序播放不能取模：当前曲是最后一首时「下一首」本就不存在，
+  // 绕回队首会变成「播完删掉的这首又从头开始」，与新的四档语义冲突。
+  const wasNext = removingCurrent
+    ? mode === 'order'
+      ? queue[idx + 1]
+      : queue[(idx + 1) % queue.length]
+    : undefined
   const prevQueue = queue
   playerState.queue = queue.filter((s) => keyOf(s) !== key)
   saveQueue(playerState.queue)
@@ -94,6 +164,10 @@ export function removeFromQueue(key: string): RemoveOutcome {
   } else if (wasNext && !sameSong(wasNext, currentSong)) {
     playerState.pendingNext = wasNext
     playerState.pendingRandom = false
+  } else if (mode === 'order') {
+    // 顺序播放且已无下一首：播完当前曲就停（清空目标即「不再自动续播」）
+    playerState.pendingNext = null
+    playerState.pendingRandom = false
   } else {
     playerState.pendingNext = playerState.queue[0]
     playerState.pendingRandom = false
@@ -108,10 +182,15 @@ export function removeManyFromQueue(keys: string[]): RemoveOutcome {
   const set = new Set(keys)
   const queue = playerState.queue
   const removingCurrent = currentSong ? set.has(keyOf(currentSong)) : false
-  // 记录删除前队列里当前曲的下一首，供移除当前曲后续播
+  // 记录删除前队列里当前曲的下一首，供移除当前曲后续播（顺序播放不取模，见 removeFromQueue）
   const curIdx =
     removingCurrent && currentSong ? queue.findIndex((s) => sameSong(s, currentSong)) : -1
-  const wasNext = curIdx >= 0 ? queue[(curIdx + 1) % queue.length] : undefined
+  const wasNext =
+    curIdx >= 0
+      ? mode === 'order'
+        ? queue[curIdx + 1]
+        : queue[(curIdx + 1) % queue.length]
+      : undefined
   const prevQueue = queue
   playerState.queue = queue.filter((s) => !set.has(keyOf(s)))
   saveQueue(playerState.queue)
@@ -131,6 +210,10 @@ export function removeManyFromQueue(keys: string[]): RemoveOutcome {
     playerState.pendingNext = null
   } else if (wasNext && !set.has(keyOf(wasNext))) {
     playerState.pendingNext = wasNext
+    playerState.pendingRandom = false
+  } else if (mode === 'order') {
+    // 顺序播放且已无下一首：播完当前曲就停
+    playerState.pendingNext = null
     playerState.pendingRandom = false
   } else {
     playerState.pendingNext = playerState.queue[0]

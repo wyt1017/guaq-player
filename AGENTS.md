@@ -3,7 +3,7 @@
 > 面向 AI 编程代理的项目说明书。人类开发者请先读 `README.md`，再按需查阅 `docs/` 下的设计/方案/记录文档。
 > 本文件是**权威入口**：架构、命令、规范、禁区、调试方式都在这里集中说明。
 
-项目代号 **GUAQ**（包名 `liquid-glass-player`），当前版本 **1.12.1**。一个基于 Electron + React + Vite 的液态玻璃风格桌面音乐播放器。音乐数据来自网易云（`@meting/core` eapi 加密）及腾讯/酷狗补充曲库，取源走多级回退与完整性体检。
+项目代号 **GUAQ**（包名 `liquid-glass-player`），当前版本 **1.13.0**。一个基于 Electron + React + Vite 的液态玻璃风格桌面音乐播放器。音乐数据来自网易云（`@meting/core` eapi 加密）及腾讯/酷狗补充曲库，取源走多级回退与完整性体检。
 
 ---
 
@@ -316,6 +316,46 @@
     由 `ui.css` 末尾的兼容层接到令牌，迁移完成后再删旧规则。
     改完至少用 1460 / 1180 / 1024 三档宽度走查页面头、按钮与空态，并检查自定义背景下的可读性。
 
+13. **队列是「正在播放列表」，四档模式各有唯一语义**（v1.12.2 起，对齐网易云/酷狗）。
+    `PlayMode` = `order`（顺序播放，**到队尾就停**）/ `repeat`（列表循环，回卷）/ `shuffle` / `loop`。
+    这四档不是同一段代码换参数，回卷边界写在四个地方，**改一处必须四处对齐**：
+    `pickNext`（自然播完/出错续播）、`next`/`prev`（手动切歌，顺序播放两端只提示不绕回）、
+    `peekNextSongs`（预取，顺序播放队尾返回空）、`queueStore` 的 `removeFromQueue`/`removeManyFromQueue`
+    （顺序播放删当前曲后不得把 `queue[0]` 当续播目标）。历史上 `order` 曾取名「顺序播放」却取模回卷，
+    名实不符，用户看到的就是「播完永远不停」。
+    入队有两条语义，不要合并：`addToQueue` 追加队尾；`playNext`（`queueStore.insertPlayNext`）
+    **插到当前曲之后**（已在队列则移过去）。随机模式下 `insertPlayNext` 必须用
+    `placeAfterCurrent` 改写 `shuffleOrder`，否则用户点的「下一首」会被随机序列吞掉；
+    序列长度对不上时置空、交给 `shufflePickIndex` 重建。
+    点单曲（搜索/排行/统计行）= `playSong`（队列**重置为这一首**）；队列内点歌、失败重试、
+    自动续播仍走 `loadAndPlay(song, undefined, true)`（不重置队列）；整张列表播放走
+    `loadAndPlay(song, list, true)`。模式文案/切换顺序只在 `src/lib/playMode.ts`，界面不要再手写。
+    模式已落盘（`guaq.mode`），改动 `PlayMode` 时同步 `persistence.loadMode` 的白名单。
+    改动这层后跑 `npm run queue:verify`（含 `insertPlayNext` 与洗牌优先级的真实数据层用例）。
+
+14. **跨源兜底源（`server/sources/`）是「并发竞速 + 各源自甄别」，加源只动这一层**。
+    契约见 `sources/types.ts`（`MetaSource.resolve` 返回 null 即失败，**不许抛**），
+    注册只需在 `registry.ts` 的 `META_SOURCES` 加一行，**不要**在 `music.ts` 里再加分支。
+    竞速语义（v1.12.2 起）：`resolveByMetaSources` 把所有源同时发起、**谁先给出通过自检的
+    结果就用谁**。旧实现串行 await，酷我 8s 超时 + B 站 6s 会串成 14s，把「本来 1s 能
+    出声」的歌拖成十几秒（日推的可播性探测就是逐首走这里）。
+    两个现役源：
+    - 酷我（`kuwo.ts`）：完整 mp3，「标题完全相等 + 歌手交集 + 时长接近」三重严格匹配；
+    - B 站（`bilibili.ts`）：AAC/MP4 音轨，网易/QQ 无版权时的主力补充。
+      **三条硬约束缺一不可**：① 先 GET 首页拿 `buvid3` cookie（否则搜索 -412）；
+      ② 搜索走 WBI 签名（`w_rid = md5(query + mixinKey)`，key 取自 nav 的 `wbi_img`，
+      未登录也返回）；③ 音频 CDN 必须带 `Referer: https://www.bilibili.com/`，否则 403
+      —— 桌面端由 `audioCache.downloadHeaders()` 按 host 补，Web 预览由 `/api/audio`
+      代理补，**不要**让源返回「下载头」（那要穿透 MetaHit → music.ts → cacheSet →
+      IPC → audioResolve 五层契约）。
+      甄别口径比酷我宽：标题**包含**曲名 + 歌手子串包含（标题与 UP 主名一起，
+      **不能用 `artistSet` 交集**：B 站标题不用「/」分隔歌手，实测会让候选全落选）
+      + 时长 ±max(15s,8%)；时长未知直接放弃。
+    B 站音轨落盘是 AAC/MP4（`ftyp` 头），但缓存槽位仍叫 `.mp3`（不动清理/统计/协议
+    白名单），`<audio>` 的 MIME 由 `mediaProtocol.sniffAudioMime()` 按文件头嗅探 ——
+    写死 `audio/mpeg` 会让文件完整却 `SRC_NOT_SUPPORTED`，且 local 200/206、下载日志
+    全绿，极难定位。改动这层后跑 `npm run resolve:verify` + `check` + `lint`。
+
 ## 2. 入口文件速查
 
 | 关注点 | 文件 |
@@ -331,6 +371,7 @@
 | 取源落地 | `electron/audioResolve.ts` + `electron/audioCache.ts` |
 | 高品质热切 | `electron/audioResolve.ts`（`audio:hq-ready`）+ `electron/preload.ts`（`onAudioHqReady`）+ `src/hooks/player/engine.ts`（`runHqSwap`） |
 | 队列排序 | `src/hooks/player/queueStore.ts` + `queueOrder.ts`（拖拽/键盘排序，随机模式重映射洗牌序） |
+| 队列模式与入队语义 | `src/lib/playMode.ts`（四档文案 + 切换顺序，唯一真源）+ `queueStore.insertPlayNext` / `engine.playNext`（下一首播放）+ `engine.playSong`（单曲重置队列） |
 | 账号/云同步 | `electron/cloudAuth.ts` / `cloudClient.ts` / `cloudHost.ts` / `cloudSync.ts` + `src/hooks/useAccount.ts` / `useCloudSync.ts` |
 | 迷你任务栏 | `electron/miniTaskbar.ts` + `src/components/MiniTaskbarBridge.tsx` |
 | 迷你任务栏 · 几何判定 | `electron/miniGeometry.ts`（档位/停靠矩形/稳定化/吸附，纯函数） |
@@ -349,7 +390,7 @@
 | UI 令牌与基础件 | `src/styles/index.css`（`:root` 结构令牌）+ `src/styles/ui.css` + `src/components/ui/` |
 | 音效链验证 | `scripts/fx-verify.mjs` → `npm run fx:verify` |
 | 取源版本甄别 | `server/textMatch.ts`（唯一口径）+ `src/hooks/player/types.ts`（`isNonVocalTitle`，渲染层同口径） |
-| 跨源兜底源 | `server/sources/registry.ts`（加源只改数组）+ `server/sources/kuwo.ts` |
+| 跨源兜底源 | `server/sources/registry.ts`（并发竞速，加源只改数组）+ `kuwo.ts`（酷我）+ `bilibili.ts`（B 站，WBI 签名 + Referer） |
 | 版本甄别自检 | `scripts/alt-pick-smoke.mjs` → `npm run alt:smoke`（喂真实上游快照，断言伴奏/翻唱不会当选） |
 | 取源回退链自检 | `scripts/resolve-fallback-verify.mjs` → `npm run resolve:verify`（假上游跑真实 `handleMusicRequest`：2a 官方 eapi 兜底 / 2b 5xx 重试 / 2c 延迟重试与重搜并行） |
 | 每日推荐 · 画像/重排（纯函数） | `src/lib/recommend.ts`（完播权重、曲风占比、同歌手打散、探索位、种子 PRNG） |

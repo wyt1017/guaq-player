@@ -30,8 +30,15 @@ import { getSeedVerdict, isSeedUnhealthy, putSeedVerdict } from './seedCache'
 /** 跨源候选：网易是主力，腾讯/酷狗历史经恢复后也能当种子 */
 const SEED_SOURCES: MusicSource[] = ['netease', 'tencent', 'kugou']
 
-/** 单批并发核验数：3 路足够摊薄延迟，又不会把搜索接口打成突发 */
-const GUARD_CONCURRENCY = 3
+/**
+ * 单批并发核验数。
+ *
+ * 3 → 5 → 6（2026-11-29）：实测 12 个候选、并发 3 时要 5 秒（腾讯搜索单次 0.9~2s，
+ * 4 轮串行），是「换一批等 8 秒」的最大一段。提到 6 后凑够 8 个种子最多 2 轮
+ * （12 = 6 + 6），预期 2 秒级；单次日推总请求量不变（仍是每个候选最多 1 次搜索），
+ * 只是把等待重叠起来。不再上调：候选池只有 12 首，且腾讯搜索对突发并发敏感。
+ */
+const GUARD_CONCURRENCY = 6
 
 /** 有效种子少于这个数时，扩池重抽一轮（4 个种子 × 5 首 ≈ 20 首相似候选，是下限） */
 const MIN_USABLE_SEEDS = 4

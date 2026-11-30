@@ -6,6 +6,7 @@ import {
   Pause,
   Play,
   Repeat,
+  Repeat1,
   Settings2,
   Shuffle,
   SkipBack,
@@ -15,6 +16,7 @@ import {
   VolumeX,
 } from 'lucide-react'
 import { formatTime, keyOf, usePlayer, usePosition } from '../hooks/usePlayer'
+import { PLAY_MODE_LABEL } from '../lib/playMode'
 import type { PlayMode } from '../hooks/usePlayer'
 import { useLyricPrefs } from '../hooks/useLyricPrefs'
 import { useParticlePrefs } from '../hooks/useParticlePrefs'
@@ -36,14 +38,12 @@ const GRID_BY_QUALITY = { auto: 220, high: 220, medium: 176, low: 132 } as const
 
 const MODE_ICON: Record<PlayMode, typeof ListOrdered> = {
   order: ListOrdered,
+  repeat: Repeat,
   shuffle: Shuffle,
-  loop: Repeat,
+  loop: Repeat1,
 }
-const MODE_TEXT: Record<PlayMode, string> = {
-  order: '顺序播放',
-  shuffle: '随机播放',
-  loop: '单曲循环',
-}
+// 与 NowPlaying 共用 lib/playMode 的文案真源（列表循环是新档，不能再各写一份）
+const MODE_TEXT = PLAY_MODE_LABEL
 
 interface Props {
   onExit: () => void
