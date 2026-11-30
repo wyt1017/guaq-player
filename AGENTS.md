@@ -3,7 +3,7 @@
 > 面向 AI 编程代理的项目说明书。人类开发者请先读 `README.md`，再按需查阅 `docs/` 下的设计/方案/记录文档。
 > 本文件是**权威入口**：架构、命令、规范、禁区、调试方式都在这里集中说明。
 
-项目代号 **GUAQ**（包名 `liquid-glass-player`），当前版本 **1.13.0**。一个基于 Electron + React + Vite 的液态玻璃风格桌面音乐播放器。音乐数据来自网易云（`@meting/core` eapi 加密）及腾讯/酷狗补充曲库，取源走多级回退与完整性体检。
+项目代号 **GUAQ**（包名 `liquid-glass-player`），当前版本 **1.13.0**。一个基于 Electron + React + Vite 的液态玻璃风格桌面音乐播放器。音乐数据来自网易云（`@meting/core` eapi 加密）及腾讯 / 酷狗补充曲库，并以酷我 / B 站跨源兜底；取源走多级回退与完整性体检。
 
 ---
 
@@ -30,12 +30,13 @@
 │  ├─ audioCache.ts         缓存目录/路径、完整性复检、下载落盘(.part→rename)、体积限额清理
 │  ├─ mediaProtocol.ts      guaq-media 自定义协议（本地音频 Range 流 + 远端封面代理 + SSRF 防护）
 │  ├─ log.ts                主进程日志 dlog（中文日志，[dbg]/[resolve]/[stream] 前缀）
+│  ├─ updater.ts / version.ts  版本清单检查（静态站点 version.json，失败静默）+ 纯函数校验（数字段比较 / https 白名单）
 │  └─ assets/               窗口/托盘图标（guaq.ico、icon.png）
 ├─ server/
 │  ├─ music.ts              音乐 API 实现（无框架，纯函数 handleMusicRequest），被主进程与 vite 中间件共用
 │  ├─ kugou.ts              酷狗网关（android 签名 + 风格日推），只读、由 music.ts 的 type=kgStyle 调用
 │  ├─ textMatch.ts          「同名异版」甄别共用口径（归一化/歌手集合/伴奏标记），酷我与同名重搜共用
-│  └─ sources/              跨源兜底注册表：types.ts（契约）/ registry.ts（顺序）/ kuwo.ts（实现）
+│  └─ sources/              跨源兜底注册表：types.ts（契约）/ registry.ts（并发竞速）/ kuwo.ts（酷我）/ bilibili.ts（B 站）
 ├─ src/                     渲染层（React + 纯 CSS）
 │  ├─ main.tsx              入口：createRoot 挂 <App/>
 │  ├─ App.tsx               骨架：视图路由 + 全局 hook（取色/光影/快捷键/MediaSession）+ 桌面歌词桥
@@ -316,7 +317,7 @@
     由 `ui.css` 末尾的兼容层接到令牌，迁移完成后再删旧规则。
     改完至少用 1460 / 1180 / 1024 三档宽度走查页面头、按钮与空态，并检查自定义背景下的可读性。
 
-13. **队列是「正在播放列表」，四档模式各有唯一语义**（v1.12.2 起，对齐网易云/酷狗）。
+13. **队列是「正在播放列表」，四档模式各有唯一语义**（v1.13.0 起，对齐网易云/酷狗）。
     `PlayMode` = `order`（顺序播放，**到队尾就停**）/ `repeat`（列表循环，回卷）/ `shuffle` / `loop`。
     这四档不是同一段代码换参数，回卷边界写在四个地方，**改一处必须四处对齐**：
     `pickNext`（自然播完/出错续播）、`next`/`prev`（手动切歌，顺序播放两端只提示不绕回）、
@@ -336,7 +337,7 @@
 14. **跨源兜底源（`server/sources/`）是「并发竞速 + 各源自甄别」，加源只动这一层**。
     契约见 `sources/types.ts`（`MetaSource.resolve` 返回 null 即失败，**不许抛**），
     注册只需在 `registry.ts` 的 `META_SOURCES` 加一行，**不要**在 `music.ts` 里再加分支。
-    竞速语义（v1.12.2 起）：`resolveByMetaSources` 把所有源同时发起、**谁先给出通过自检的
+    竞速语义（v1.13.0 起）：`resolveByMetaSources` 把所有源同时发起、**谁先给出通过自检的
     结果就用谁**。旧实现串行 await，酷我 8s 超时 + B 站 6s 会串成 14s，把「本来 1s 能
     出声」的歌拖成十几秒（日推的可播性探测就是逐首走这里）。
     两个现役源：
@@ -373,6 +374,8 @@
 | 队列排序 | `src/hooks/player/queueStore.ts` + `queueOrder.ts`（拖拽/键盘排序，随机模式重映射洗牌序） |
 | 队列模式与入队语义 | `src/lib/playMode.ts`（四档文案 + 切换顺序，唯一真源）+ `queueStore.insertPlayNext` / `engine.playNext`（下一首播放）+ `engine.playSong`（单曲重置队列） |
 | 账号/云同步 | `electron/cloudAuth.ts` / `cloudClient.ts` / `cloudHost.ts` / `cloudSync.ts` + `src/hooks/useAccount.ts` / `useCloudSync.ts` |
+| 版本更新提示 | `electron/updater.ts`（静态站点 `version.json`，8s 超时、失败静默）+ `electron/version.ts`（数字段比较 / https 白名单 / 整份校验）+ `src/hooks/useUpdate.ts` + `src/components/UpdateBanner.tsx` |
+| 发版清单生成 | `scripts/release-version.mjs` → `npm run release:version`（写 `deploy/site/public/version.json`）；自检 `scripts/update-verify.mjs` → `npm run update:verify` |
 | 迷你任务栏 | `electron/miniTaskbar.ts` + `src/components/MiniTaskbarBridge.tsx` |
 | 迷你任务栏 · 几何判定 | `electron/miniGeometry.ts`（档位/停靠矩形/稳定化/吸附，纯函数） |
 | 迷你任务栏 · 小窗 UI | `electron/miniWidgetHtml.ts`（`miniHtml()` / `previewHtml()`，data: URL 内联页） |
@@ -511,6 +514,14 @@ npm run alt:smoke
 # 改动 type=url 的 lanes 顺序、gdstudioUrl 的重试策略、lateGd 或分批并发后必跑——
 # 这类失效是静默的：不抛错，只是变慢、或把「有源」判成「没版权」。
 npm run resolve:verify
+
+# 版本更新提示自检（约 1 秒，零网络）：版本按数字段比较、下载地址只放行 https、清单字段
+# 不全时整份丢弃；加 --remote 会顺带校验线上 version.json（需能访问静态站点）。
+npm run update:verify
+
+# 发版清单：按 package.json 版本 + git remote 生成 deploy/site/public/version.json，
+# 并打印打 tag / 上传 Release / 重新部署站点的步骤（不会自动上传、不碰云开发）。
+npm run release:version -- --note "修复…"
 
 # 云后台体检（约 2 秒，纯只读、一个字节都不写）：走 PostgREST 查三张表是否齐全 /
 # 字段是否完整 / 有多少行 / 最后一次写库时间。**验证 schema 用这个，不要重跑建表 SQL**——

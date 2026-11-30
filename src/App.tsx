@@ -91,7 +91,7 @@ export default function App() {
     playlistsCount: playlists.length,
   })
 
-  // 版本检查：启动 5 秒后查一次静态站点上的 version.json（不碰云开发、不计资源点）。
+  // 版本检查：启动 3 秒后查一次静态站点上的 version.json（不碰云开发、不计资源点）。
   // 没有新版或查不到都返回空，横幅自己决定要不要露出来。
   const update = useUpdate()
 

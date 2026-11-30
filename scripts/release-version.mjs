@@ -136,12 +136,12 @@ if (baseFromEnv) {
   console.log(`  1) 把 release/${asset} 上传到 ${baseFromEnv}/（保持文件名不变）`)
   console.log('  2) 无痕窗口打开上面的 url，确认能下载（不是 403/404）')
   console.log('  3) 重新部署 deploy/site（链接不变，页面与清单一起更新）')
-  console.log('  4) 打开应用，5 秒后应出现更新横幅')
+  console.log('  4) 打开应用，3 秒后应出现更新横幅')
 } else {
   console.log(`  1) git tag ${tag} && git push origin ${tag}`)
   console.log(
     `  2) gh release create ${tag} "release/${asset}" --title "GUAQ ${version}" --notes "${lines[0]}"`,
   )
   console.log('  3) 重新部署 deploy/site（链接不变，页面与清单一起更新）')
-  console.log('  4) 打开应用，5 秒后应出现更新横幅')
+  console.log('  4) 打开应用，3 秒后应出现更新横幅')
 }

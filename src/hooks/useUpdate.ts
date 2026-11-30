@@ -10,8 +10,8 @@
 //     force 为 true 时连关闭按钮都不渲染。
 import { useCallback, useEffect, useState } from 'react'
 
-/** 启动后延迟多久再查：避开首帧渲染与音频初始化，5 秒后网络与播放链路都已空闲 */
-const CHECK_DELAY_MS = 5000
+/** 启动后延迟多久再查：避开首帧渲染与音频初始化，3 秒后网络与播放链路都已空闲 */
+const CHECK_DELAY_MS = 3000
 
 /** 已忽略的版本号（localStorage）。按版本存，不用布尔值 —— 否则新版也一起被吞掉 */
 const DISMISS_KEY = 'guaq.update.dismissed'
