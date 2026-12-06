@@ -116,6 +116,10 @@ const TYPES = [
   'simi',
   // 酷狗「今日风格日推」：日推的曲风填充池（见 ./kugou.ts 顶部说明）
   'kgStyle',
+  // 网易「个性化推荐」（匿名可用）：推荐歌单（带 tags）+ 推荐新音乐，扩充日推候选池
+  'personalized',
+  // 网易「歌手热门单曲」（匿名可用）：带 popularity/fee，画像 top 歌手的候选 + 热度打分
+  'artistSongs',
 ]
 
 // url/lrc 接口的访问令牌（前端同源请求携带，避免接口被外部无谓调用）。
@@ -915,6 +919,72 @@ async function fetchSimilarSongs(id: string): Promise<Array<Record<string, unkno
 }
 
 /**
+ * 网易云「推荐新音乐」条目（匿名可用）。
+ *
+ * `/eapi/personalized/newsong`：20 首推荐新音乐，字段含 `song.id/name/artists/album/duration`。
+ * 这是「当下在流行什么」的外部信号，比榜单更接近官方推荐口径（官方依据播放/收藏热度）。
+ */
+interface PersonalizedSong {
+  id?: number | string
+  name?: string
+  artists?: Array<{ name?: string }>
+  album?: { picUrl?: string }
+  duration?: number
+}
+
+/**
+ * 取网易云「推荐新音乐」——日推候选池的「热度/新鲜度」来源（匿名可用）。
+ *
+ * 与 `simiSong` 不同：它不需要种子，直接返回官方的推荐新歌，是冷启动与探索通道的
+ * 优质补充。字段对齐 search 分支（duration 换算秒、artist 为字符串数组、cover 转 https）。
+ */
+async function fetchPersonalizedNewsong(): Promise<Array<Record<string, unknown>>> {
+  const o = (await eapiPost('/api/personalized/newsong', {})) as {
+    result?: PersonalizedSong[]
+  } | null
+  const list = Array.isArray(o?.result) ? o.result : []
+  return list
+    .filter((s) => s && s.id !== undefined && s.name)
+    .map((s) => ({
+      id: s.id,
+      name: s.name || '',
+      artist: (s.artists || []).map((a) => a.name).filter(Boolean),
+      duration: s.duration && s.duration > 0 ? Math.round(s.duration / 1000) : 0,
+      cover: s.album?.picUrl ? s.album.picUrl.replace(/^http:\/\//, 'https://') : '',
+      source: 'netease',
+    }))
+}
+
+/**
+ * 取网易云「歌手热门单曲」——画像 top 歌手的候选 + 热度打分来源（匿名可用）。
+ *
+ * `/eapi/v1/artist/songs`：每页 100 首，带 `popularity`（热度，可直接进打分）与 `fee`。
+ * 用途：相似通道候选不足时，用画像 top 歌手的热门曲扩充候选池，且 popularity 让
+ * 「热门」与「冷门」在打分里拉开差距，避免纯随机洗牌把冷门翻唱顶上来。
+ */
+async function fetchArtistSongs(artistId: string): Promise<Array<Record<string, unknown>>> {
+  const o = (await eapiPost('/api/v1/artist/songs', {
+    id: artistId,
+    // 每页上限，取 50 已足够扩充候选（画像 top 歌手通常 1~2 位，不翻页）
+    limit: 50,
+    offset: 0,
+  })) as { songs?: Array<PersonalizedSong & { popularity?: number }> } | null
+  const list = Array.isArray(o?.songs) ? o.songs : []
+  return list
+    .filter((s) => s && s.id !== undefined && s.name)
+    .map((s) => ({
+      id: s.id,
+      name: s.name || '',
+      artist: (s.artists || []).map((a) => a.name).filter(Boolean),
+      duration: s.duration && s.duration > 0 ? Math.round(s.duration / 1000) : 0,
+      cover: s.album?.picUrl ? s.album.picUrl.replace(/^http:\/\//, 'https://') : '',
+      // popularity 是热度打分的关键输入：保留原始值，前端 score.ts 归一化
+      popularity: typeof s.popularity === 'number' ? s.popularity : 0,
+      source: 'netease',
+    }))
+}
+
+/**
  * 取网易云**行级**歌词（v1 端点）。
  *
  * 为什么单独走 `/api/song/lyric/v1`：它的行级 lrc / tlyric 比 meting 固定使用的旧接口
@@ -957,8 +1027,8 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
 
   if (!SERVERS.includes(server)) return json({ error: 'invalid server' }, 400)
   if (!TYPES.includes(type)) return json({ error: 'invalid type' }, 400)
-  // 只有 toplist 不需要 id；kgStyle 用 tags 参数定位，也不用 id
-  const needsId = type !== 'toplist' && type !== 'kgStyle'
+  // 只有 toplist 不需要 id；kgStyle 用 tags 参数定位，personalized 走固定推荐端点，也不用 id
+  const needsId = type !== 'toplist' && type !== 'kgStyle' && type !== 'personalized'
   if (!id && needsId) return json({ error: 'missing id' }, 400)
   // 自研/高成本端点一律校验 token：它们绕过 meting、直连上游，最容易被当成公开代理
   if (type === 'url' || type === 'lrc' || type === 'simi' || type === 'kgStyle') {
@@ -974,6 +1044,25 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
   if (type === 'simi') {
     try {
       return json(await fetchSimilarSongs(id))
+    } catch (e) {
+      return json({ error: 'upstream error', detail: String(e) }, 502)
+    }
+  }
+
+  // 网易「推荐新音乐」：日推候选池的「热度/新鲜度」来源，匿名可用、无需种子。
+  // 与 simi 同层：只取数、字段归一，不决定「用几首、怎么排」。
+  if (type === 'personalized') {
+    try {
+      return json(await fetchPersonalizedNewsong())
+    } catch (e) {
+      return json({ error: 'upstream error', detail: String(e) }, 502)
+    }
+  }
+
+  // 网易「歌手热门单曲」：画像 top 歌手的候选扩充 + popularity 热度打分来源。
+  if (type === 'artistSongs') {
+    try {
+      return json(await fetchArtistSongs(id))
     } catch (e) {
       return json({ error: 'upstream error', detail: String(e) }, 502)
     }

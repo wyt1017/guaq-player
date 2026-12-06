@@ -1430,6 +1430,19 @@
   padding: 0 6px 14px;
 }
 
+/* 多选态页头要塞「全选/入队/入歌单/删除/退出」五个图标按钮，收紧间距 */
+.likes-head.multi .ui-page-actions {
+  gap: 4px;
+}
+
+/* 批量操作反馈：复用统一 Notice 色阶，只补布局间距 */
+.likes-batch-notice {
+  flex: none;
+  margin: -6px 6px 10px;
+  padding: 5px 10px;
+  font-size: var(--fs-sm);
+}
+
 .sidebar-title {
   display: inline-flex;
   align-items: center;
@@ -3857,6 +3870,19 @@
 .account-btn:disabled {
   opacity: 0.55;
   cursor: default;
+}
+
+/* 忙碌按钮里的转圈：云端操作动辄一两秒，只把按钮变灰会让人以为没点上。
+   keyframes `spin` 定义在 index.css，与播放状态条的 loading 图标共用。 */
+.acc-spin {
+  flex: none;
+  animation: spin 1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .acc-spin {
+    animation-duration: 3s;
+  }
 }
 
 .account-btn.primary {

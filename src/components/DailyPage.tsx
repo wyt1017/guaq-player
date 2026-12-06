@@ -20,7 +20,7 @@ import EmptyState from './ui/EmptyState'
  * 曲风占比来自哪几个榜、命中了多少首、主力歌手是谁。
  */
 export default function DailyPage() {
-  const { favorites, toggleFavorite, addToQueue, loadAndPlay, playList } = usePlayer()
+  const { favorites, toggleFavorite, loadAndPlay, playList } = usePlayer()
   const { status, snapshot, refreshing, error, refresh, reload, swapNotice } =
     useDailyRecommend(favorites)
 
@@ -228,7 +228,6 @@ export default function DailyPage() {
                 tag={snapshot && isExploreSong(snapshot, s) ? '探索' : undefined}
                 liked={liked(s)}
                 onToggleLike={toggleFavorite}
-                onEnqueue={addToQueue}
                 onPlay={(song) => loadAndPlay(song, songs, true)}
                 onDislike={handleDislike}
               />

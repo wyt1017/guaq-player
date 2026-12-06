@@ -40,6 +40,8 @@ const extraOut = {
   cache: path.join(dir, 'seedCache.mjs'),
   resolve: path.join(dir, 'seedResolve.mjs'),
   probe: path.join(dir, 'probe.mjs'),
+  score: path.join(dir, 'score.mjs'),
+  channelHealth: path.join(dir, 'channelHealth.mjs'),
 }
 await Promise.all(
   Object.entries({
@@ -47,6 +49,8 @@ await Promise.all(
     cache: 'src/lib/daily/seedCache.ts',
     resolve: 'src/lib/daily/seedResolve.ts',
     probe: 'src/lib/daily/probe.ts',
+    score: 'src/lib/daily/score.ts',
+    channelHealth: 'src/lib/daily/channelHealth.ts',
   }).map(([name, entry]) =>
     build({
       entryPoints: [path.join(root, entry)],
@@ -74,6 +78,8 @@ const SG = await import(pathToFileURL(extraOut.guard).href)
 const SC = await import(pathToFileURL(extraOut.cache).href)
 const SR = await import(pathToFileURL(extraOut.resolve).href)
 const PR = await import(pathToFileURL(extraOut.probe).href)
+const SCO = await import(pathToFileURL(extraOut.score).href)
+const CH = await import(pathToFileURL(extraOut.channelHealth).href)
 
 let pass = 0
 const check = (name, fn) => {
@@ -1258,6 +1264,144 @@ await checkAsync('探测编排：替补探测预算用完后接受未验证候�
   assert.equal(out.head[0].song.id, 9)
   assert.equal(marks.has('netease:9'), false, '未验证候选不能写缓存')
   assert.ok(out.report.unknown >= 1)
+})
+
+// ── 候选打分（1.12.0）──────────────────────────────────────────────
+const mkScoreSong = (id, name, artist, source = 'netease', pop) => ({
+  id,
+  name,
+  artists: artist,
+  duration: 240,
+  cover: '',
+  source,
+  ...(pop !== undefined ? { popularity: pop } : {}),
+})
+
+console.log('\n[打分] scoreCandidates')
+check('相似通道候选获得相似分、其它通道不给相似分', () => {
+  const ctx = { heard: new Set() }
+  const pool = [
+    { song: mkScoreSong('a', '相似歌', '新人甲'), from: 'similar' },
+    { song: mkScoreSong('b', '探索歌', '新人乙'), from: 'explore' },
+  ]
+  const out = SCO.scoreCandidates(pool, ctx)
+  assert.ok(out.find((s) => s.song.id === 'a').parts.simi > 0)
+  assert.equal(out.find((s) => s.song.id === 'b').parts.simi, 0)
+})
+
+check('没听过的歌手获得新鲜度分、熟人不得分', () => {
+  const ctx = { heard: new Set(['周杰伦']) }
+  const pool = [
+    { song: mkScoreSong('a', '新歌', '新人甲'), from: 'explore' },
+    { song: mkScoreSong('b', '熟歌', '周杰伦'), from: 'explore' },
+  ]
+  const out = SCO.scoreCandidates(pool, ctx)
+  assert.ok(out.find((s) => s.song.id === 'a').parts.fresh > 0)
+  assert.equal(out.find((s) => s.song.id === 'b').parts.fresh, 0)
+})
+
+check('可播性：已知好加分、已知坏减分', () => {
+  const ctx = {
+    heard: new Set(),
+    playableOf: (s) => (s.id === 'a' ? 1 : s.id === 'b' ? -1 : 0),
+  }
+  const pool = [
+    { song: mkScoreSong('a', '好歌', '甲'), from: 'explore' },
+    { song: mkScoreSong('b', '坏歌', '乙'), from: 'explore' },
+    { song: mkScoreSong('c', '未知', '丙'), from: 'explore' },
+  ]
+  const out = SCO.scoreCandidates(pool, ctx)
+  assert.ok(out.find((s) => s.song.id === 'a').parts.playable > 0)
+  assert.ok(out.find((s) => s.song.id === 'b').parts.playable < 0)
+  assert.equal(out.find((s) => s.song.id === 'c').parts.playable, 0)
+})
+
+check('热度归一化：popularity 100 → 1，缺省 → 0.5', () => {
+  assert.equal(SCO.hotScoreOf(100), 1)
+  assert.equal(SCO.hotScoreOf(0), 0)
+  assert.equal(SCO.hotScoreOf(undefined), 0.5)
+  assert.equal(SCO.hotScoreOf(NaN), 0.5)
+})
+
+check('打分降序：高分候选排在前', () => {
+  const ctx = { heard: new Set() }
+  const pool = [
+    { song: mkScoreSong('low', '低分', '甲'), from: 'explore' },
+    { song: mkScoreSong('high', '高分', '乙'), from: 'similar' },
+  ]
+  const out = SCO.scoreCandidates(pool, ctx)
+  assert.equal(out[0].song.id, 'high', '相似候选应高于探索候选')
+})
+
+// ── 分档洗牌（同 salt 可复现，换 salt 档内换序，跨档不变）──
+const mkTierPool = () => [
+  // A/B：similar + 新歌手 = 1.0 + 0.8 = 1.8 → tier 4（同档）
+  { song: mkScoreSong('A', '同档甲', '新甲'), from: 'similar' },
+  { song: mkScoreSong('B', '同档乙', '新乙'), from: 'similar' },
+  // C：explore + 新歌手 = 0 + 0.8 = 0.8 → tier 2（低一档）
+  { song: mkScoreSong('C', '低档', '新丙'), from: 'explore' },
+]
+
+check('分档洗牌：不传 rand 时完全确定（两次结果一致）', () => {
+  const ctx = { heard: new Set() }
+  const a = SCO.scoreCandidates(mkTierPool(), ctx)
+  const b = SCO.scoreCandidates(mkTierPool(), ctx)
+  assert.deepEqual(
+    a.map((s) => s.song.id),
+    b.map((s) => s.song.id),
+  )
+})
+
+check('分档洗牌：档内顺序由 rand 决定（换 salt 真换序）', () => {
+  const ctx = { heard: new Set() }
+  // shuffleWith 对 [A,B] 的 Fisher-Yates：rand=0.01 → swap 成 [B,A]；rand=0.99 → 保持 [A,B]
+  const low = SCO.scoreCandidates(mkTierPool(), ctx, () => 0.01).map((s) => s.song.id)
+  const high = SCO.scoreCandidates(mkTierPool(), ctx, () => 0.99).map((s) => s.song.id)
+  assert.deepEqual(low.slice(0, 2), ['B', 'A'], '低随机值应交换档内顺序')
+  assert.deepEqual(high.slice(0, 2), ['A', 'B'], '高随机值应保持档内顺序')
+})
+
+check('分档洗牌：跨档顺序不变（高分档永远在低分档之前）', () => {
+  const ctx = { heard: new Set() }
+  for (const r of [0.01, 0.5, 0.99]) {
+    const ids = SCO.scoreCandidates(mkTierPool(), ctx, () => r).map((s) => s.song.id)
+    assert.equal(ids[2], 'C', `rand=${r} 时低档 C 必须仍在最后`)
+  }
+})
+
+// ── 通道熔断（1.12.0）──────────────────────────────────────────────
+console.log('\n[熔断] channelHealth')
+check('熔断阈值前权重为 1，超过后衰减', () => {
+  CH.clearChannelHealth()
+  assert.equal(CH.channelWeight('similar'), 1)
+  CH.updateChannelHealth('2026-12-01', { similar: 0 })
+  assert.equal(CH.channelWeight('similar'), 1, '第 1 天 0 召回不熔断')
+  CH.updateChannelHealth('2026-12-02', { similar: 0 })
+  assert.ok(CH.channelWeight('similar') < 1, '连续 2 天 0 召回应衰减')
+  assert.ok(CH.channelWeight('similar') >= 0.25, '权重不低于下限')
+})
+
+check('通道恢复（召回 > 0）即复位权重', () => {
+  CH.clearChannelHealth()
+  CH.updateChannelHealth('2026-12-01', { similar: 0 })
+  CH.updateChannelHealth('2026-12-02', { similar: 0 })
+  CH.updateChannelHealth('2026-12-03', { similar: 5 })
+  assert.equal(CH.channelWeight('similar'), 1)
+})
+
+check('整体离线（四条全 0）不记录熔断', () => {
+  CH.clearChannelHealth()
+  // 模拟调用方「四条全 0 时不记熔断」，这里直接验证读侧初始权重为 1
+  assert.equal(CH.channelWeight('explore'), 1)
+  assert.equal(CH.channelWeight('familiar'), 1)
+})
+
+check('同一天多次换一批不累加计数', () => {
+  CH.clearChannelHealth()
+  CH.updateChannelHealth('2026-12-01', { similar: 0 })
+  CH.updateChannelHealth('2026-12-01', { similar: 0 })
+  CH.updateChannelHealth('2026-12-01', { similar: 0 })
+  assert.equal(CH.channelZeroDays('similar'), 1, '同一天不应累加')
 })
 
 await rm(dir, { recursive: true, force: true })

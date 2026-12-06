@@ -1,4 +1,4 @@
-import { Heart, ListPlus, Play, SkipForward, ThumbsDown } from 'lucide-react'
+import { Heart, Play, SkipForward, ThumbsDown } from 'lucide-react'
 import { formatTime, SOURCE_LABEL, usePlayer } from '../hooks/usePlayer'
 import type { Song } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
@@ -25,7 +25,6 @@ interface SongRowProps {
    */
   tag?: string
   onToggleLike: (s: Song) => void
-  onEnqueue: (s: Song) => void
   onPlay: (s: Song) => void
   /**
    * 「不喜欢」按钮的回调。不传则不渲染该按钮——
@@ -34,14 +33,13 @@ interface SongRowProps {
   onDislike?: (s: Song) => void
 }
 
-/** 搜索页 / 排行榜共用的歌曲行：封面 + 信息 + 收藏/歌单/入队/播放 */
+/** 搜索页 / 排行榜共用的歌曲行：封面 + 信息 + 收藏/歌单/下一首/播放 */
 export default function SongRow({
   song,
   liked,
   rank,
   tag,
   onToggleLike,
-  onEnqueue,
   onPlay,
   onDislike,
 }: SongRowProps) {
@@ -95,15 +93,6 @@ export default function SongRow({
           onClick={() => playNext(song)}
         >
           <SkipForward size={16} strokeWidth={2} />
-        </button>
-        <button
-          type="button"
-          className="icon-btn ghost"
-          title="加入队列"
-          aria-label="加入队列"
-          onClick={() => onEnqueue(song)}
-        >
-          <ListPlus size={16} strokeWidth={2} />
         </button>
         <button
           type="button"

@@ -590,6 +590,13 @@ export interface RankOptions {
   maxPerArtist?: number
   minGap?: number
   rand?: () => number
+  /**
+   * 候选池已经按分预排序（`daily/score.ts`），跳过内部 `shuffleWith`。
+   *
+   * 若仍走随机洗牌，打分顺序会被打散、贪心取到的就不是高分候选。打分与洗牌
+   * 是互斥的两条路：打分保证「质量优先」，洗牌保证「多样性」，同一批只能选一种。
+   */
+  presorted?: boolean
 }
 
 /**
@@ -618,7 +625,10 @@ export function exploreSlots(total: number, exploreCount: number): number[] {
  *   - 熟悉曲放第 1/7/13 位而不是第 0 位，避免「一打开又是那些歌」的第一印象；
  *   - 余下相似/曲风按比例**交替**，不出现「10 首相似连着放完再放 4 首榜单」的成块感。
  */
-export function buildSlotPlan(total = DAILY_TOTAL, quota = DAILY_QUOTA): CandidateSource[] {
+export function buildSlotPlan(
+  total = DAILY_TOTAL,
+  quota: Record<CandidateSource, number> = DAILY_QUOTA,
+): CandidateSource[] {
   const plan = new Array<CandidateSource | null>(total).fill(null)
 
   // 探索位：均匀撒开
@@ -724,7 +734,9 @@ export function rankCandidates(
   }
   const seen = new Set<string>()
   for (const src of sources) {
-    for (const c of shuffleWith(pools[src] ?? [], rand)) {
+    // presorted 时跳过洗牌，保留 `daily/score.ts` 打好的分数顺序
+    const ordered = opts.presorted ? pools[src] ?? [] : shuffleWith(pools[src] ?? [], rand)
+    for (const c of ordered) {
       const id = keyOf(c.song)
       const ta = titleArtistKey(c.song.name, c.song.artists)
       if (seen.has(id) || seen.has(ta)) continue

@@ -79,6 +79,57 @@ export function removeFromPlaylist(pid: string, songKey: string): void {
   markDirty()
 }
 
+// ── 批量操作（收藏页多选）──────────────────────────────────────────────
+// 与单曲版语义一致：按复合主键去重，只持久化一次、标脏一次。
+
+/** 批量加入歌单；返回实际新增数量 */
+export function addManyToPlaylist(pid: string, songs: Song[]): number {
+  const pl = playerState.playlists.find((p) => p.id === pid)
+  if (!pl || songs.length === 0) return 0
+  const have = new Set(pl.songs.map((s) => keyOf(s)))
+  const add: Song[] = []
+  for (const s of songs) {
+    const k = keyOf(s)
+    if (have.has(k)) continue
+    have.add(k)
+    add.push(s)
+  }
+  if (add.length === 0) return 0
+  playerState.playlists = playerState.playlists.map((p) =>
+    p.id === pid ? { ...p, songs: [...p.songs, ...add] } : p,
+  )
+  savePlaylists(playerState.playlists)
+  markDirty()
+  return add.length
+}
+
+/** 批量从「我的收藏」移除；keys 为复合主键，返回实际移除数量 */
+export function removeManyFromFavorites(keys: string[]): number {
+  const set = new Set(keys)
+  if (set.size === 0) return 0
+  const before = playerState.favorites.length
+  playerState.favorites = playerState.favorites.filter((s) => !set.has(keyOf(s)))
+  const removed = before - playerState.favorites.length
+  if (removed > 0) {
+    saveFavorites(playerState.favorites)
+    markDirty()
+  }
+  return removed
+}
+
+/** 批量从自建歌单移除；返回实际移除数量 */
+export function removeManyFromPlaylist(pid: string, keys: string[]): number {
+  const pl = playerState.playlists.find((p) => p.id === pid)
+  if (!pl || keys.length === 0) return 0
+  const set = new Set(keys)
+  const songs = pl.songs.filter((s) => !set.has(keyOf(s)))
+  if (songs.length === pl.songs.length) return 0
+  playerState.playlists = playerState.playlists.map((p) => (p.id === pid ? { ...p, songs } : p))
+  savePlaylists(playerState.playlists)
+  markDirty()
+  return pl.songs.length - songs.length
+}
+
 // ── 云端恢复 ──────────────────────────────────────────────────────────
 // 从 guaq_blobs 拉回来的整包并入本地。三条硬约束：
 //

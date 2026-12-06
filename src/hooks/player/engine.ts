@@ -1268,7 +1268,15 @@ async function resolveAudioWithFallback(song: Song): Promise<{ result: UrlResult
 // 触发面刻意收得很窄（见调用处的 softFail），代价也明确：救援要搜 1~2 个平台 +
 // 最多三次取源。所以它必须有预算（见上面的取源预算段），否则「能播」会变成
 // 「等 20 秒才播」——那还不如直接失败。
-const RESCUE_SOURCES: MusicSource[] = ['kugou', 'tencent']
+//
+// 平台顺序必须把 netease 放最前：`rescueOrder = RESCUE_SOURCES.filter(!tried)`，
+// 而 netease 是默认主平台、天然在 `tried` 里，所以对「网易云为主平台」的常见曲目
+// 它会被过滤掉、顺序仍是「酷狗 → 腾讯」不变。只有当主平台是腾讯/酷狗（版权受限曲
+// 常只在它们搜索结果里露脸、网易云搜索不返回原唱）时，netease 才会进入救援——
+// 这时它必须排在酷狗/腾讯之前，因为后两者对同一首 VIP 曲同样是 VIP（搜到也取不到源），
+// 而网易云链里挂着 gdstudio 这条「唯一能给版权受限曲完整音频」的通道。若把 netease
+// 放最后，`rescueCrossPlatform` 会在「酷狗命中候选」后提前 break，netease 根本轮不到。
+const RESCUE_SOURCES: MusicSource[] = ['netease', 'kugou', 'tencent']
 /** 每个平台最多实际取几条直链（每取一条都是一次完整的取源往返） */
 const RESCUE_MAX_TRIES = 3
 
@@ -1720,6 +1728,17 @@ export function clearQueue() {
 export function addToQueue(song: Song) {
   if (!queueStore.addToQueue(song)) return
   if (!playerState.currentSong) loadAndPlay(song, undefined, true)
+}
+
+/**
+ * 批量加入队列（收藏页多选）：沿用单曲的「去重 + 无在播则开播」语义，
+ * 数据层只持久化一次。队列已含第一首时 loadAndPlay 不会再重复追加。
+ * @returns 实际新增数量
+ */
+export function addManyToQueue(songs: Song[]): number {
+  const added = queueStore.addManyToQueue(songs)
+  if (added > 0 && !playerState.currentSong && songs[0]) loadAndPlay(songs[0], undefined, true)
+  return added
 }
 
 /**

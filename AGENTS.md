@@ -3,7 +3,7 @@
 > 面向 AI 编程代理的项目说明书。人类开发者请先读 `README.md`，再按需查阅 `docs/` 下的设计/方案/记录文档。
 > 本文件是**权威入口**：架构、命令、规范、禁区、调试方式都在这里集中说明。
 
-项目代号 **GUAQ**（包名 `liquid-glass-player`），当前版本 **1.13.0**。一个基于 Electron + React + Vite 的液态玻璃风格桌面音乐播放器。音乐数据来自网易云（`@meting/core` eapi 加密）及腾讯 / 酷狗补充曲库，并以酷我 / B 站跨源兜底；取源走多级回退与完整性体检。
+项目代号 **GUAQ**（包名 `liquid-glass-player`），当前版本 **1.14.0**。一个基于 Electron + React + Vite 的液态玻璃风格桌面音乐播放器。音乐数据来自网易云（`@meting/core` eapi 加密）及腾讯 / 酷狗补充曲库，并以酷我跨源兜底（B 站源因翻唱 / 现场误命中已禁用，实现保留未启用）；取源走多级回退与完整性体检。
 
 ---
 
@@ -36,7 +36,7 @@
 │  ├─ music.ts              音乐 API 实现（无框架，纯函数 handleMusicRequest），被主进程与 vite 中间件共用
 │  ├─ kugou.ts              酷狗网关（android 签名 + 风格日推），只读、由 music.ts 的 type=kgStyle 调用
 │  ├─ textMatch.ts          「同名异版」甄别共用口径（归一化/歌手集合/伴奏标记），酷我与同名重搜共用
-│  └─ sources/              跨源兜底注册表：types.ts（契约）/ registry.ts（并发竞速）/ kuwo.ts（酷我）/ bilibili.ts（B 站）
+│  └─ sources/              跨源兜底注册表：types.ts（契约）/ registry.ts（并发竞速）/ kuwo.ts（酷我，现役）/ bilibili.ts（B 站，已禁用、文件保留）
 ├─ src/                     渲染层（React + 纯 CSS）
 │  ├─ main.tsx              入口：createRoot 挂 <App/>
 │  ├─ App.tsx               骨架：视图路由 + 全局 hook（取色/光影/快捷键/MediaSession）+ 桌面歌词桥
@@ -325,9 +325,11 @@
     （顺序播放删当前曲后不得把 `queue[0]` 当续播目标）。历史上 `order` 曾取名「顺序播放」却取模回卷，
     名实不符，用户看到的就是「播完永远不停」。
     入队有两条语义，不要合并：`addToQueue` 追加队尾；`playNext`（`queueStore.insertPlayNext`）
-    **插到当前曲之后**（已在队列则移过去）。随机模式下 `insertPlayNext` 必须用
-    `placeAfterCurrent` 改写 `shuffleOrder`，否则用户点的「下一首」会被随机序列吞掉；
-    序列长度对不上时置空、交给 `shufflePickIndex` 重建。
+    **插到当前曲之后**（已在队列则移过去）。UI 上搜索 / 排行 / 日推的歌曲行只保留
+    `playNext` 入口（v1.14.0 收起「加入队列」按钮），`addToQueue` 仍是数据层能力，
+    `queue:verify` 的相应用例保留，不要因为入口收起就删底层函数。
+    随机模式下 `insertPlayNext` 必须用 `placeAfterCurrent` 改写 `shuffleOrder`，
+    否则用户点的「下一首」会被随机序列吞掉；序列长度对不上时置空、交给 `shufflePickIndex` 重建。
     点单曲（搜索/排行/统计行）= `playSong`（队列**重置为这一首**）；队列内点歌、失败重试、
     自动续播仍走 `loadAndPlay(song, undefined, true)`（不重置队列）；整张列表播放走
     `loadAndPlay(song, list, true)`。模式文案/切换顺序只在 `src/lib/playMode.ts`，界面不要再手写。
@@ -338,24 +340,33 @@
     契约见 `sources/types.ts`（`MetaSource.resolve` 返回 null 即失败，**不许抛**），
     注册只需在 `registry.ts` 的 `META_SOURCES` 加一行，**不要**在 `music.ts` 里再加分支。
     竞速语义（v1.13.0 起）：`resolveByMetaSources` 把所有源同时发起、**谁先给出通过自检的
-    结果就用谁**。旧实现串行 await，酷我 8s 超时 + B 站 6s 会串成 14s，把「本来 1s 能
-    出声」的歌拖成十几秒（日推的可播性探测就是逐首走这里）。
-    两个现役源：
-    - 酷我（`kuwo.ts`）：完整 mp3，「标题完全相等 + 歌手交集 + 时长接近」三重严格匹配；
-    - B 站（`bilibili.ts`）：AAC/MP4 音轨，网易/QQ 无版权时的主力补充。
-      **三条硬约束缺一不可**：① 先 GET 首页拿 `buvid3` cookie（否则搜索 -412）；
-      ② 搜索走 WBI 签名（`w_rid = md5(query + mixinKey)`，key 取自 nav 的 `wbi_img`，
-      未登录也返回）；③ 音频 CDN 必须带 `Referer: https://www.bilibili.com/`，否则 403
-      —— 桌面端由 `audioCache.downloadHeaders()` 按 host 补，Web 预览由 `/api/audio`
-      代理补，**不要**让源返回「下载头」（那要穿透 MetaHit → music.ts → cacheSet →
-      IPC → audioResolve 五层契约）。
-      甄别口径比酷我宽：标题**包含**曲名 + 歌手子串包含（标题与 UP 主名一起，
-      **不能用 `artistSet` 交集**：B 站标题不用「/」分隔歌手，实测会让候选全落选）
-      + 时长 ±max(15s,8%)；时长未知直接放弃。
-    B 站音轨落盘是 AAC/MP4（`ftyp` 头），但缓存槽位仍叫 `.mp3`（不动清理/统计/协议
-    白名单），`<audio>` 的 MIME 由 `mediaProtocol.sniffAudioMime()` 按文件头嗅探 ——
-    写死 `audio/mpeg` 会让文件完整却 `SRC_NOT_SUPPORTED`，且 local 200/206、下载日志
-    全绿，极难定位。改动这层后跑 `npm run resolve:verify` + `check` + `lint`。
+    结果就用谁**；数组顺序只影响调试阅读。旧实现串行 await，酷我 8s 超时 + B 站 6s 会串成
+    14s，把「本来 1s 能出声」的歌拖成十几秒（日推的可播性探测就是逐首走这里）。
+    **现役只有一个源**：酷我（`kuwo.ts`），完整 mp3，「标题完全相等 + 歌手交集 + 时长接近」
+    三重严格匹配。
+    B 站（`bilibili.ts`）已按用户决策整体禁用（v1.14.0）：其「标题包含曲名 + 歌手子串包含」
+    对非热门歌手几乎必中翻唱 / 现场首唱 / 歌词搬运，标记词无法穷举；宁可报「无源 / 试听片段」
+    也不播错歌。文件与 `audioCache` 的 Referer 规则、`mediaProtocol.sniffAudioMime()` 的
+    AAC/MP4 嗅探均保留未删，**重新启用前必须先收严甄别**——不要因为代码还在就以为它仍在竞速。
+    B 站音轨落盘是 AAC/MP4（`ftyp` 头）而缓存槽位仍叫 `.mp3`，这是恢复该源时必须保留的
+    MIME 约束：类型要按文件头嗅探，写死 `audio/mpeg` 会让文件完整却 `SRC_NOT_SUPPORTED`。
+    改动这层后跑 `npm run resolve:verify` + `check` + `lint`。
+
+15. **收藏页的删除必须确认，批量操作走数据层批量函数**。
+    `LikesPage` 行尾删除（取消收藏 / 移出歌单）与批量删除都先经 `useConfirm`（Promise 风格）
+    说明影响范围，♥ 切换收藏保持一键；多选态复用队列页的 `.row-check/.row.multi/.row.sel`，
+    页头五个图标按钮与弹层 `.pl-menu/.pl-pop`，切歌单时清空勾选防止跨单误操作。
+    批量变更不要逐首调用单曲函数：用 `queueStore.addManyToQueue`（经 `engine.addManyToQueue`
+    补「无在播则开播」）、`library.addManyToPlaylist / removeManyFromFavorites /
+    removeManyFromPlaylist`，按复合主键去重、只持久化一次标脏一次。
+
+16. **云同步按 7 天窗口批量发，手动路径一律返回真实结果**。
+    `cloudSyncThrottle.ts` 是唯一阈值真源（7 天间隔 / 窗口 +1 天 / 首次补 180 天历史），
+    由 `npm run sync:verify` 把守；`useCloudSync` 的 `pushNow` / `syncNow` / `backfillNow`
+    统一返回 `SyncOutcome`，**所有 early return 都要带原因**——账号面板据此区分
+    「跳过 / 成功 / 失败」，绝不能再出现断网也显示「已同步」的假成功。
+    退出登录前先 `syncNow(true)`，失败只做二次确认、不硬拦人；备份写 blobs 后顺手刷一次
+    资料行计数（实例已唤醒，属热请求）。改动这层后跑 `npm run sync:verify` + `check` + `lint`。
 
 ## 2. 入口文件速查
 
@@ -374,6 +385,7 @@
 | 队列排序 | `src/hooks/player/queueStore.ts` + `queueOrder.ts`（拖拽/键盘排序，随机模式重映射洗牌序） |
 | 队列模式与入队语义 | `src/lib/playMode.ts`（四档文案 + 切换顺序，唯一真源）+ `queueStore.insertPlayNext` / `engine.playNext`（下一首播放）+ `engine.playSong`（单曲重置队列） |
 | 账号/云同步 | `electron/cloudAuth.ts` / `cloudClient.ts` / `cloudHost.ts` / `cloudSync.ts` + `src/hooks/useAccount.ts` / `useCloudSync.ts` |
+| 云同步节流 | `src/lib/cloudSyncThrottle.ts`（7 天间隔 / 8 天窗口 / 首次 180 天，纯函数）+ `scripts/sync-throttle-verify.mjs` → `npm run sync:verify` |
 | 版本更新提示 | `electron/updater.ts`（静态站点 `version.json`，8s 超时、失败静默）+ `electron/version.ts`（数字段比较 / https 白名单 / 整份校验）+ `src/hooks/useUpdate.ts` + `src/components/UpdateBanner.tsx` |
 | 发版清单生成 | `scripts/release-version.mjs` → `npm run release:version`（写 `deploy/site/public/version.json`）；自检 `scripts/update-verify.mjs` → `npm run update:verify` |
 | 迷你任务栏 | `electron/miniTaskbar.ts` + `src/components/MiniTaskbarBridge.tsx` |
@@ -393,7 +405,7 @@
 | UI 令牌与基础件 | `src/styles/index.css`（`:root` 结构令牌）+ `src/styles/ui.css` + `src/components/ui/` |
 | 音效链验证 | `scripts/fx-verify.mjs` → `npm run fx:verify` |
 | 取源版本甄别 | `server/textMatch.ts`（唯一口径）+ `src/hooks/player/types.ts`（`isNonVocalTitle`，渲染层同口径） |
-| 跨源兜底源 | `server/sources/registry.ts`（并发竞速，加源只改数组）+ `kuwo.ts`（酷我）+ `bilibili.ts`（B 站，WBI 签名 + Referer） |
+| 跨源兜底源 | `server/sources/registry.ts`（并发竞速，加源只改数组）+ `kuwo.ts`（酷我，现役）；`bilibili.ts` 已禁用、文件保留 |
 | 版本甄别自检 | `scripts/alt-pick-smoke.mjs` → `npm run alt:smoke`（喂真实上游快照，断言伴奏/翻唱不会当选） |
 | 取源回退链自检 | `scripts/resolve-fallback-verify.mjs` → `npm run resolve:verify`（假上游跑真实 `handleMusicRequest`：2a 官方 eapi 兜底 / 2b 5xx 重试 / 2c 延迟重试与重搜并行） |
 | 每日推荐 · 画像/重排（纯函数） | `src/lib/recommend.ts`（完播权重、曲风占比、同歌手打散、探索位、种子 PRNG） |
@@ -404,6 +416,8 @@
 | 每日推荐 · UI | `src/components/DailyPage.tsx` + `src/hooks/useDailyRecommend.ts` |
 | 每日推荐 · 可播性缓存 | `src/lib/daily/playability.ts`（7 天 TTL，只信真实取源结论） |
 | 每日推荐 · 换歌策略 | `src/lib/daily/swap.ts`（纯函数：优先不同歌手的替补） |
+| 每日推荐 · 打分与分档洗牌 | `src/lib/daily/score.ts`（四维加权 + 0.4 分档，档间有序、档内 salt 洗牌） |
+| 每日推荐 · 通道健康 | `src/lib/daily/channelHealth.ts`（连续 2 天零召回才衰减，恢复即复位） |
 | 播放失败事件 | `src/lib/playEvents.ts`（引擎单向广播，日推订阅，避免反向依赖） |
 | 每日推荐 · 自检 | `scripts/daily-verify.mjs` → `npm run daily:verify`（零网络纯函数） |
 | 每日推荐 · 端到端 | `scripts/daily-e2e.mjs` → `npm run daily:e2e`（走真实上游，打印各通道产出与来源分布） |
@@ -496,8 +510,8 @@ npm run spectrum:verify
 # 连续天数不归零 / 重复调用不重复写盘」。改动 playStats 的结构或 compactDays 后必跑。
 npm run stats:verify
 
-# 每日推荐纯函数自检（约 2 秒，零网络）：用合成数据量化「完播判定 / 曲风占比 /
-# 同歌手打散 / 探索位落点 / 同日可复现」。改动 recommend.ts 后必跑——
+# 每日推荐纯函数自检（约 2 秒，零网络、123 项）：完播判定 / 曲风占比 / 同歌手打散 /
+# 探索位落点 / 同日可复现 / 打分分档洗牌 / 通道熔断。改动 daily/ 或 recommend.ts 后必跑——
 # 这类问题不会抛异常，只会让推荐「看起来变差」。
 npm run daily:verify
 
@@ -518,6 +532,10 @@ npm run resolve:verify
 # 版本更新提示自检（约 1 秒，零网络）：版本按数字段比较、下载地址只放行 https、清单字段
 # 不全时整份丢弃；加 --remote 会顺带校验线上 version.json（需能访问静态站点）。
 npm run update:verify
+
+# 云端上报节流自检（约 1 秒，零网络）：7 天间隔 / 8 天窗口 / 首次 180 天历史、
+# 时钟回拨与月度成本推演。阈值错了不会报错，只会默默烧钱；改动 cloudSyncThrottle 必跑。
+npm run sync:verify
 
 # 发版清单：按 package.json 版本 + git remote 生成 deploy/site/public/version.json，
 # 并打印打 tag / 上传 Release / 重新部署站点的步骤（不会自动上传、不碰云开发）。

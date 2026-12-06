@@ -16,31 +16,39 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { cloudBridge } from '../lib/cloud'
 import { getAllDailyRows, getTodayRow } from '../lib/playStats'
+import { FIRST_SYNC_DAYS, shouldAutoSync, syncWindowDays } from '../lib/cloudSyncThrottle'
 import { scopedKey } from '../lib/accountScope'
 
 /**
- * 上报策略：**只在应用启动时报一次，完全没有定时器**（2026-11 二次调整）。
+ * 上报策略：**启动时按 7 天窗口批量上报，没有定时器**（2026-11 三次调整）。
  *
- * 为什么把定时器整个拿掉：
- *   云开发改成资源点计费后，实测成本几乎全是「实例冷启动」——
- *   每次唤醒约 340 核秒 ≈ **32 点**，跟这一次传了几行数据完全无关
- *   （库里只有 17 行照样这个价）。所以「多久报一次」等于「一天唤醒几次」。
- *   原来 5 分钟一次时，一个人一天听 2 小时就是 24 次唤醒 ≈ 768 点，
- *   一个月 3000 点的免费额度一个人就吃光。
+ * 成本模型（实测，见 docs/版本号.md 1.13.0 条目）：
+ *   云开发按 CU 计费后，成本几乎全是「实例冷启动」—— 每次唤醒约 340 核秒 ≈ **32 点**，
+ *   跟这一次传了几行数据完全无关（库里只有 17 行照样这个价）。
+ *   所以「多久碰一次」就是全部，请求里的数据量基本免费。
  *
- *   改成启动时报一次之后：
- *     · 每人每天只碰 1 次数据库（≈32 点），比定时方案再省 2/3
- *     · **数据一点都不丢**：上报的是「当日累计」而不是增量，云端按 (user_id, day)
- *       主键覆盖写。用户听三小时全程不报，下次打开应用时 `pushNow(true)`
- *       会把当天总数整份补上去。本地 localStorage 才是真身，云端只是镜像。
- *     · 代价：后台看板的「今日时长」会滞后到「用户下次打开应用」。
- *       对「当天累计」这种指标没有实际损失，只是看不到「此刻正在听」。
+ * 现行节奏：
+ *   · **首次**（本地没有上次上报记录，含新注册、换设备）→ 立即上报，带 180 天历史。
+ *     这一条不能省：否则新用户注册完要等一周才会出现在后台。
+ *   · **之后** → 距上次成功上报不足 7 天就**什么都不做**（0 点、0 请求）；
+ *     满 7 天才上报一次，并且把这几天的行**一次 POST 批量带上**（最多 8 天，
+ *     一次请求就够，不必逐天发）。
  *
- * 顺带一起删掉的还有 `visibilitychange` 补报（切后台就写一次库）——
- * 它同样是一次全新唤醒，而收益只是让数字早几分钟到云端，不值得。
+ *   按 5 个用户、每人每月 4~5 次上报算 ≈ 690 点/月，占免费额度 23%。
+ *
+ * 为什么不丢数据：上报的是「当日累计」而不是增量，云端按 (user_id, day) 主键覆盖写。
+ * 本地 localStorage 才是真身，云端只是镜像；哪怕用户半个月不开机，一开机就整段补上。
+ *
+ * 代价只有一个：后台看到的数字最多滞后 7 天。对「谁在用、用了多久」没有实质损失。
+ *
+ * 明确不做的事（都试过或算过账）：
+ *   · 定时器（5 分钟/1 小时）—— 每次触发都是一次全新唤醒，5 分钟方案听 2 小时就是 768 点；
+ *   · 切后台补报（原 visibilitychange）—— 最小化一次就 32 点，收益只是早几分钟；
+ *   · 每首歌结束 / 暂停补报 —— 事件数与听歌行为成正比，一天几十次，比定时还贵；
+ *   · 失败退避重试 —— 断网时重试必然再失败，白烧 32 点，而累计覆盖写下次启动自会补齐。
  *
  * 仍然保留的手动路径：账号面板的「立即同步时长」走 `pushNow(true)`，
- * 需要立刻把数据推上去时随时可用；「回填历史」同理。
+ * 需要立刻把数据推上去时随时可用；「回填历史」走 `backfillNow()`。
  */
 
 /**
@@ -77,14 +85,50 @@ const AUTO_PUSH = (() => {
   }
 })()
 
-/** 历史回填标记（按账号分仓存储）：只用来省掉重复请求，不是正确性依赖 */
-const BACKFILL_FLAG = 'guaq.cloud.backfilled'
+/**
+ * 上次成功上报的时间戳（按账号分仓）。一个键干两件事：
+ * ① 判断要不要跳过本次上报；② 决定批量要带几天。
+ * 分仓是必须的 —— 否则切账号会把上个账号的节流窗口带过来。
+ */
+const LAST_SYNC_KEY = 'guaq.cloud.lastSync'
+
+function readLastSync(): number {
+  try {
+    const n = Number(localStorage.getItem(scopedKey(LAST_SYNC_KEY)))
+    return Number.isFinite(n) && n > 0 ? n : 0
+  } catch {
+    // 隐私模式读不到就当首次：宁可多报一次，也不能永远不报
+    return 0
+  }
+}
+
+function writeLastSync(at: number): void {
+  try {
+    localStorage.setItem(scopedKey(LAST_SYNC_KEY), String(at))
+  } catch {
+    /* 写不进去只影响下次节流判断，不影响数据正确性 */
+  }
+}
 
 export interface CloudSyncState {
   /** 最近一次成功上报的时间戳 */
   lastPushAt: number | null
   /** 最近一次失败的中文原因（成功后清空） */
   lastError: string | null
+}
+
+/**
+ * 一次上报的结果。界面据此决定「提示成功」还是「把失败原因摆出来」——
+ * 不能只靠 state.lastError，那是异步状态，按钮回调里读不到本次的结果。
+ */
+export interface SyncOutcome {
+  ok: boolean
+  /** 失败原因（中文，可直接展示） */
+  error?: string
+  /** 本次被跳过（无变化 / 未到节流窗口）：算成功，不该报错 */
+  skipped?: boolean
+  /** 本次实际写入的日记录天数（批量上报才有意义） */
+  days?: number
 }
 
 export interface CloudSyncOptions {
@@ -104,35 +148,103 @@ export function useCloudSync({
   const lastSig = useRef('')
   const busy = useRef(false)
 
+  /**
+   * 手动上报「今天」。
+   *
+   * 返回值是给界面用的：按钮要能区分「真的写进去了」和「失败/被跳过」——
+   * 以前它返回 void，账号面板无论成败都显示「已立即同步今日时长」，
+   * 用户在断网时看到的是一条假成功。所有 early return 都必须带上明确原因。
+   */
   const pushNow = useCallback(
-    async (force = false) => {
-      if (!loggedIn) return
+    async (force = false): Promise<SyncOutcome> => {
+      if (!loggedIn) return { ok: false, error: '请先登录' }
       const bridge = cloudBridge()
-      if (!bridge) return
+      if (!bridge) return { ok: false, error: '当前环境不支持云端操作' }
       // 同一时刻只允许一个上报在飞（手动按钮与启动上报可能撞在一起）
-      if (busy.current) return
+      if (busy.current) return { ok: false, error: '正在同步中，请稍候' }
 
       const row = getTodayRow()
       const sig = `${row.day}|${row.seconds}|${row.plays}|${row.songs}`
-      if (!force && sig === lastSig.current) return
+      // 没变化就是已经在云端了：这算成功，不算失败
+      if (!force && sig === lastSig.current) return { ok: true, skipped: true }
 
       busy.current = true
       try {
         const res = await bridge.pushDaily(row)
         if (res.ok) {
           lastSig.current = sig
+          // 手动同步也算一次成功上报：把 7 天窗口从现在重新计时
+          writeLastSync(Date.now())
           setState({ lastPushAt: Date.now(), lastError: null })
-        } else {
-          // 失败不改签名：下次手动上报会重试同一个值
-          setState((s) => ({ ...s, lastError: res.error ?? '上报失败' }))
+          return { ok: true }
         }
+        // 失败不改签名：下次手动上报会重试同一个值
+        const error = res.error ?? '上报失败'
+        setState((s) => ({ ...s, lastError: error }))
+        return { ok: false, error }
       } catch (e) {
-        setState((s) => ({ ...s, lastError: e instanceof Error ? e.message : '上报失败' }))
+        const error = e instanceof Error ? e.message : '上报失败'
+        setState((s) => ({ ...s, lastError: error }))
+        return { ok: false, error }
       } finally {
         busy.current = false
       }
     },
     [loggedIn],
+  )
+
+  /**
+   * 自动上报（启动时的唯一入口）：按 7 天窗口决定发不发，发就**一次批量带上多天**。
+   *
+   * 为什么走 backfill 而不是 pushDaily：后者一次只带一天。7 天一次意味着每次要补
+   * 好几天的行，逐天发就是 8 个请求；而批量接口一个 POST 能带 50 行，一次就够。
+   */
+  const syncNow = useCallback(
+    async (force = false): Promise<SyncOutcome> => {
+      if (!loggedIn) return { ok: false, error: '请先登录' }
+      const bridge = cloudBridge()
+      const backfill = bridge?.backfill
+      if (!bridge || !backfill) return { ok: false, error: '当前环境不支持云端操作' }
+      if (busy.current) return { ok: false, error: '正在同步中，请稍候' }
+
+      const last = readLastSync()
+      // 首次不节流：新用户注册完那一刻就要能在后台看到，否则要等一周。
+      // 被节流跳过算「成功」——数据本来就在云端，界面不该弹错误。
+      if (!force && !shouldAutoSync(last, Date.now())) return { ok: true, skipped: true }
+
+      busy.current = true
+      try {
+        // ① 日数据：首次补 180 天历史，之后只补窗口内的 8 天，一次 POST 带上
+        const rows = getAllDailyRows(syncWindowDays(last))
+        if (rows.length) {
+          const res = await backfill(rows)
+          if (!res.ok) {
+            const error = res.error ?? '上报失败'
+            setState((s) => ({ ...s, lastError: error }))
+            return { ok: false, error }
+          }
+        }
+        // ② 资料行：另一张表。PostgREST 一个端点只能写一张表，只能独立请求 ——
+        //    但它落在同一个已唤醒的实例里，是热请求（约 1 点），可以忽略。
+        //    这一路失败不算整体失败：日数据已经写进去了，资料行下次会跟着补。
+        await bridge.pushProfile({ favoritesCount, playlistsCount })
+
+        // 窗口时间点无条件写入：即使这次一行日数据都没有（刚注册还没听歌）也要写，
+        // 否则下次启动又被当成「首次」，退化成每次开机都发一轮。
+        writeLastSync(Date.now())
+        lastSig.current = ''
+        setState({ lastPushAt: Date.now(), lastError: null })
+        console.debug('[dbg] 云端上报完成：', rows.length, '天')
+        return { ok: true, days: rows.length }
+      } catch (e) {
+        const error = e instanceof Error ? e.message : '上报失败'
+        setState((s) => ({ ...s, lastError: error }))
+        return { ok: false, error }
+      } finally {
+        busy.current = false
+      }
+    },
+    [loggedIn, favoritesCount, playlistsCount],
   )
 
   useEffect(() => {
@@ -143,71 +255,35 @@ export function useCloudSync({
     // 开发期默认不自动上报（见 AUTO_PUSH）：改 bug 反复重启会把额度烧在冷启动上。
     // 手动「立即同步时长」走 pushNow，不受这里影响。
     if (!AUTO_PUSH) return
-    // 全部自动上报就这一个点：启动时把「当天累计」整份写一次。
-    // 没有定时器、没有切后台补报 —— 见文件头「上报策略」注释，理由是不丢数据但能省掉唤醒。
-    void pushNow(true)
-  }, [loggedIn, pushNow])
-
-  /**
-   * 收藏数 / 歌单数单独走资料行，且只在变化时推一次。
-   *
-   * 为什么不塞进每日上报：它们是「当前状态」而不是「当天累计」，
-   * 每天一行的表放不下；而放进资料行后，后台的用户列表可以直接读，
-   * 不必去解析每个人那份可能根本没备份过的 guaq_blobs。
-   */
-  useEffect(() => {
-    if (!loggedIn) return
-    if (!AUTO_PUSH) return
-    const bridge = cloudBridge()
-    if (!bridge) return
-    // 防抖：连续收藏/取消收藏时不要每次都打一次接口
-    const timer = setTimeout(() => {
-      void bridge.pushProfile({ favoritesCount, playlistsCount })
-    }, 2000)
+    // 自动上报唯一入口：首次立即发，之后满 7 天才发（见文件头「上报策略」）。
+    // 用 setTimeout 延后一个宏任务：上报是网络副作用，没必要卡在首帧提交里；
+    // 也避开「在 effect 里同步 setState」（上报成功会更新 lastPushAt 触发级联渲染）。
+    const timer = setTimeout(() => void syncNow(), 0)
     return () => clearTimeout(timer)
-  }, [loggedIn, favoritesCount, playlistsCount])
+  }, [loggedIn, syncNow])
 
   /**
    * 历史回填：把本地已有的每一天批量推到云端。
    *
-   * 为什么需要用户手动触发一次、而且还要自动跑一次：日常上报只传「今天」，
-   * 登录之前的历史永远上不了云。用户用了三个月再登录，后台的「近 30 天」
-   * 其实只有登录之后那几天 —— 这个落差双方都看不见，只能主动补。
+   * 为什么还需要手动入口：日常上报只补窗口内的几天，而「登录之前」的历史
+   * （旧版本、未登录期间、换设备）永远轮不到它。用户用了三个月再登录，
+   * 后台的「近 30 天」其实只有登录之后那几天 —— 只能手动补一次。
    *
    * 幂等：按 (user_id, day) 覆盖写，重复执行只会写入同样的值。
    */
   const backfillNow = useCallback(async () => {
     const bridge = cloudBridge()
     if (!bridge?.backfill) return { ok: false as const, error: '当前环境不支持云端操作' }
-    const rows = getAllDailyRows(180)
+    const rows = getAllDailyRows(FIRST_SYNC_DAYS)
     if (!rows.length) return { ok: true as const, uploaded: 0 }
     const res = await bridge.backfill(rows)
     if (!res.ok) return { ok: false as const, error: res.error ?? '回填失败' }
-    try {
-      localStorage.setItem(scopedKey(BACKFILL_FLAG), String(rows.length))
-    } catch {
-      /* 标记写不进去只是下次会再跑一遍，无副作用 */
-    }
-    // 让下一次定时上报重新计算签名（回填改了云端数据，但本地签名不变）
+    // 回填也算一次成功上报：窗口从此刻重新计时，避免紧接着又自动发一轮
+    writeLastSync(Date.now())
     lastSig.current = ''
     setState((s) => ({ ...s, lastPushAt: Date.now(), lastError: null }))
     return { ok: true as const, uploaded: res.data?.uploaded ?? rows.length }
   }, [])
 
-  // 登录后自动回填一次（每个账号在每台设备上只跑一次）
-  useEffect(() => {
-    if (!loggedIn) return
-    if (!AUTO_PUSH) return
-    // 读取标记失败（隐私模式）时直接不跑，避免每次都尝试回填
-    let done: boolean
-    try {
-      done = localStorage.getItem(scopedKey(BACKFILL_FLAG)) !== null
-    } catch {
-      return
-    }
-    if (done) return
-    void backfillNow()
-  }, [loggedIn, backfillNow])
-
-  return { ...state, pushNow, backfillNow }
+  return { ...state, pushNow, backfillNow, syncNow }
 }

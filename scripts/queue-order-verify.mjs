@@ -265,7 +265,7 @@ const store = await import(pathToFileURL(storeOut).href)
 const { playerState, insertPlayNext } = store
 
 const S = (id, name) => ({ id, name, artists: 'a', source: 'netease' })
-const [A, B, C, D] = [S(1, 'A'), S(2, 'B'), S(3, 'C'), S(4, 'D')]
+const [A, B, C, D, E] = [S(1, 'A'), S(2, 'B'), S(3, 'C'), S(4, 'D'), S(5, 'E')]
 const reset = (queue, current, mode = 'repeat', order = []) => {
   playerState.queue = queue
   playerState.currentSong = current

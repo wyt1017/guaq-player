@@ -19,14 +19,13 @@ type ListStatus = 'idle' | 'loading' | 'done' | 'error' | 'empty'
 let lastToplistId: number | null = null
 
 /**
- * 排行榜页：左侧选榜 → 右侧展示该榜歌曲，可播放 / 收藏 / 加入队列。
+ * 排行榜页：左侧选榜 → 右侧展示该榜歌曲，可播放 / 收藏 / 下一首播放。
  * 榜单目录来自服务端内置清单，榜单歌曲复用 playlist 接口（榜即官方歌单）。
  */
 export default function RankingPage() {
   const {
     fetchToplists,
     fetchToplistSongs,
-    addToQueue,
     playSong,
     playList,
     favorites,
@@ -190,7 +189,6 @@ export default function RankingPage() {
                   rank={i + 1}
                   liked={favorites.some((f) => keyOf(f) === keyOf(s))}
                   onToggleLike={(song) => toggleFavorite(song)}
-                  onEnqueue={addToQueue}
                   onPlay={(song) => playSong(song)}
                 />
               ))}

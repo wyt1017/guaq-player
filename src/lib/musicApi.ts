@@ -126,6 +126,67 @@ export async function fetchToplistSongs(id: number): Promise<Song[]> {
 }
 
 /**
+ * 网易「推荐新音乐」（服务端 type=personalized）。
+ *
+ * 匿名可用的官方推荐信号：20 首推荐新音乐，是「当下在流行什么」的外部热度来源。
+ * 与 fetchSimilarSongs 分层一致：本函数只负责「把上游结构规整成 Song」。
+ */
+export async function fetchPersonalizedNewsong(): Promise<Song[]> {
+  const json = await musicJson<
+    Array<{
+      id: number | string
+      name?: string
+      artist?: string[]
+      duration?: number
+      cover?: string
+    }>
+  >({ server: 'netease', type: 'personalized' })
+  if (!Array.isArray(json)) throw new Error('personalized upstream error')
+  return json.map((s) => ({
+    id: s.id,
+    name: s.name || '',
+    artists: (s.artist ?? []).join(', '),
+    duration: s.duration && s.duration > 0 ? s.duration : undefined,
+    cover: s.cover || undefined,
+    source: 'netease',
+  }))
+}
+
+/**
+ * 网易「歌手热门单曲」（服务端 type=artistSongs）。
+ *
+ * 用画像 top 歌手的 id 拉热门曲，返回带 `popularity`（热度打分输入）。
+ * 需要在 Song 上临时挂 popularity：这里用 `(Song & { popularity?: number })` 返回，
+ * 由调用方（dailyRecommend）消费后剥离。
+ */
+export interface ArtistSong extends Song {
+  popularity?: number
+}
+
+export async function fetchArtistSongs(id: string): Promise<ArtistSong[]> {
+  const json = await musicJson<
+    Array<{
+      id: number | string
+      name?: string
+      artist?: string[]
+      duration?: number
+      cover?: string
+      popularity?: number
+    }>
+  >({ server: 'netease', type: 'artistSongs', id: String(id) })
+  if (!Array.isArray(json)) throw new Error('artistSongs upstream error')
+  return json.map((s) => ({
+    id: s.id,
+    name: s.name || '',
+    artists: (s.artist ?? []).join(', '),
+    duration: s.duration && s.duration > 0 ? s.duration : undefined,
+    cover: s.cover || undefined,
+    popularity: typeof s.popularity === 'number' ? s.popularity : 0,
+    source: 'netease',
+  }))
+}
+
+/**
  * 取源并拿到可直接播放的地址。
  *
  * 桌面端：取源 → 完整性体检 → 下载落地全部在主进程完成，渲染层只拿到本地缓存

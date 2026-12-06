@@ -61,6 +61,28 @@ export function addToQueue(song: Song): boolean {
 }
 
 /**
+ * 批量入队（收藏页多选）：按复合主键去重后一次性追加。
+ * 逐首调 addToQueue 会写 N 次 localStorage、标脏 N 次；一次选几十首时没必要。
+ * @returns 实际新增数量（已在队列中的不动）
+ */
+export function addManyToQueue(songs: Song[]): number {
+  if (songs.length === 0) return 0
+  const have = new Set(playerState.queue.map((s) => keyOf(s)))
+  const add: Song[] = []
+  for (const s of songs) {
+    const k = keyOf(s)
+    if (have.has(k)) continue
+    have.add(k)
+    add.push(s)
+  }
+  if (add.length === 0) return 0
+  playerState.queue = [...playerState.queue, ...add]
+  saveQueue(playerState.queue)
+  markDirty()
+  return add.length
+}
+
+/**
  * 「下一首播放」：把 song 放到当前曲之后，下一次切歌就播它（网易云右键菜单的语义）。
  *
  * 三种情形合成一个动作：

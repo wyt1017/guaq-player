@@ -1,5 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
-import { Heart, ListMusic, Pencil, Play, Plus, Trash2 } from 'lucide-react'
+import {
+  Check,
+  FolderPlus,
+  Heart,
+  ListChecks,
+  ListMusic,
+  ListPlus,
+  Pencil,
+  Play,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react'
 import { formatTime, keyOf, sameSong, usePlayer } from '../hooks/usePlayer'
 import type { Song } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
@@ -8,6 +20,7 @@ import { useConfirm } from '../hooks/useConfirm'
 import PageHeader from './ui/PageHeader'
 import Button from './ui/Button'
 import EmptyState from './ui/EmptyState'
+import Notice from './ui/Notice'
 
 /** 「我的收藏」的虚拟 id：收藏列表(favorites)即默认歌单 */
 const FAV_ID = '__fav'
@@ -30,6 +43,7 @@ interface CtxMenu {
  * 收藏页：我的收藏 + 自建歌单。
  * 点 ♥ 收藏的歌默认进「我的收藏」；再通过行内「添加到歌单」归类到自建歌单。
  * 同一首歌可同时属于多张歌单。自建歌单支持右键菜单（重命名 / 删除）。
+ * 删除歌曲（单曲/批量）一律先弹确认；多选模式支持批量入队、批量归类、批量删除。
  */
 export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }) {
   const {
@@ -44,6 +58,10 @@ export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }
     deletePlaylist,
     renamePlaylist,
     removeFromPlaylist,
+    addManyToQueue,
+    addManyToPlaylist,
+    removeManyFromFavorites,
+    removeManyFromPlaylist,
   } = usePlayer()
 
   // 当前查看的歌单；「我的收藏」不存在于 playlists，用虚拟 id 表示。
@@ -62,15 +80,38 @@ export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }
   const ctxRef = useRef<HTMLDivElement>(null)
   const { confirm, dialog } = useConfirm()
 
+  // 批量操作状态（对齐队列页 Sidebar 的多选交互：勾选框 + 行选中态）
+  const [multi, setMulti] = useState(false)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [batchPlOpen, setBatchPlOpen] = useState(false)
+  const batchPlRef = useRef<HTMLSpanElement>(null)
+  const [batchNotice, setBatchNotice] = useState('')
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
   // 歌单可能在页面打开期间被云端同步/别处删掉：此时 selectedId 会变成幽灵 id。
   // 用派生值兜底回「我的收藏」，而不是把用户留在一个不存在的歌单上
   // （标题回退成「我的收藏」、列表却为空，是最难解释的那种错位）。
   const activePl = playlists.find((p) => p.id === selectedId) ?? null
   const activeId = selectedId === FAV_ID || activePl ? selectedId : FAV_ID
 
+  const list: Song[] = activeId === FAV_ID ? favorites : (activePl?.songs ?? [])
+  const activeName = activeId === FAV_ID ? '我的收藏' : (activePl?.name ?? '我的收藏')
+
   // 记住当前歌单，供下次挂载时恢复
   useEffect(() => {
     lastActivePlaylistId = activeId
+  }, [activeId])
+
+  // 切换歌单时清空勾选：否则在 A 歌单勾中的 key 会悄悄带到 B 歌单，
+  // 批量删除/归类时作用到用户没看见的歌上。
+  const prevActiveRef = useRef(activeId)
+  useEffect(() => {
+    if (prevActiveRef.current === activeId) return
+    prevActiveRef.current = activeId
+    setMulti(false)
+    setSelected(new Set())
+    setBatchPlOpen(false)
+    setBatchNotice('')
   }, [activeId])
 
   // 右键菜单：点外部或按 Esc 关闭（菜单自身区域内的 mousedown 不关，保证点击可达）
@@ -90,8 +131,39 @@ export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }
     }
   }, [ctxMenu])
 
-  const list: Song[] = activeId === FAV_ID ? favorites : (activePl?.songs ?? [])
-  const activeName = activeId === FAV_ID ? '我的收藏' : (activePl?.name ?? '我的收藏')
+  // 「添加到其他歌单」弹层：点外部或 Esc 关闭，行为与行内 PlaylistMenu 一致
+  useEffect(() => {
+    if (!batchPlOpen) return
+    const onDown = (e: MouseEvent) => {
+      if (!batchPlRef.current?.contains(e.target as Node)) setBatchPlOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBatchPlOpen(false)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [batchPlOpen])
+
+  // 批量提示只在内存中显示几秒，不持久化、不进播放器全局 notice
+  useEffect(
+    () => () => {
+      if (noticeTimer.current) clearTimeout(noticeTimer.current)
+    },
+    [],
+  )
+
+  const showNotice = (text: string) => {
+    setBatchNotice(text)
+    if (noticeTimer.current) clearTimeout(noticeTimer.current)
+    noticeTimer.current = setTimeout(() => {
+      noticeTimer.current = null
+      setBatchNotice('')
+    }, 2800)
+  }
 
   const commitCreate = () => {
     if (!creating) return
@@ -121,10 +193,211 @@ export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }
     if (activeId === pid) setSelectedId(FAV_ID)
   }
 
+  // ── 单曲删除：先确认再执行 ──────────────────────────────────────────
+  // 「我的收藏」里的垃圾桶与 ♥ 是同一个结果（取消收藏），但前者是显式的
+  // 「删除」操作，必须有确认；♥ 保持一键切换，不被打断。
+  const deleteOne = async (s: Song) => {
+    const isFav = activeId === FAV_ID
+    const sure = await confirm({
+      title: isFav ? `取消收藏《${s.name}》？` : `从「${activeName}」移除《${s.name}》？`,
+      lines: isFav
+        ? ['这首歌会从「我的收藏」移除，其他歌单与播放队列不受影响。', '之后可以重新收藏。']
+        : ['这首歌只会从当前歌单移除，「我的收藏」与其他歌单不受影响。', '之后可以重新添加。'],
+      confirmText: '删除',
+      danger: true,
+    })
+    if (!sure) return
+    if (isFav) toggleFavorite(s)
+    else if (activePl) removeFromPlaylist(activePl.id, keyOf(s))
+  }
+
+  // ── 多选 ──────────────────────────────────────────────────────────
+  const enterMulti = () => {
+    setMulti(true)
+    setSelected(new Set())
+    setBatchNotice('')
+  }
+  const exitMulti = () => {
+    setMulti(false)
+    setSelected(new Set())
+    setBatchPlOpen(false)
+  }
+
+  const toggleSelect = (key: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  // 列表可能在多选期间被云端同步/别处改动：只认当前列表里仍存在的 key，
+  // 否则「已选 N 首」虚高，批量操作也会作用到已不存在的条目。
+  const liveKeys = [...selected].filter((k) => list.some((s) => keyOf(s) === k))
+  const liveSet = new Set(liveKeys)
+  const selectedSongs = () => list.filter((s) => liveSet.has(keyOf(s)))
+
+  const toggleSelectAll = () => {
+    setSelected(liveKeys.length === list.length ? new Set() : new Set(list.map((s) => keyOf(s))))
+  }
+
+  const batchAddToQueue = () => {
+    const songs = selectedSongs()
+    if (!songs.length) return
+    const added = addManyToQueue(songs)
+    showNotice(
+      added === songs.length
+        ? `已将 ${added} 首添加到播放队列`
+        : `已添加 ${added} 首到播放队列，${songs.length - added} 首已在队列中`,
+    )
+    // 保留勾选：方便接着归类或删掉刚入队的歌
+  }
+
+  const batchAddToPlaylist = (pid: string) => {
+    const p = playlists.find((pl) => pl.id === pid)
+    if (!p) return
+    const songs = selectedSongs()
+    if (!songs.length) return
+    const added = addManyToPlaylist(pid, songs)
+    showNotice(
+      added === songs.length
+        ? `已将 ${added} 首添加到「${p.name}」`
+        : `已添加 ${added} 首到「${p.name}」，${songs.length - added} 首已存在`,
+    )
+    // 弹层保持打开：一次勾选可以连续归类到多张歌单
+  }
+
+  const batchDelete = async () => {
+    const keys = liveKeys
+    if (keys.length === 0) {
+      exitMulti()
+      return
+    }
+    const isFav = activeId === FAV_ID
+    const sure = await confirm({
+      title: isFav
+        ? `从「我的收藏」删除 ${keys.length} 首？`
+        : `从「${activeName}」删除 ${keys.length} 首？`,
+      lines: isFav
+        ? ['选中的歌会从「我的收藏」移除，其他歌单与播放队列不受影响。', '之后可以重新收藏。']
+        : ['选中的歌只会从当前歌单移除，「我的收藏」与其他歌单不受影响。', '之后可以重新添加。'],
+      confirmText: '删除',
+      danger: true,
+    })
+    if (!sure) return
+    if (isFav) removeManyFromFavorites(keys)
+    else if (activePl) removeManyFromPlaylist(activePl.id, keys)
+    showNotice(`已删除 ${keys.length} 首`)
+    exitMulti()
+  }
+
+  const headerActions =
+    list.length === 0 ? undefined : multi ? (
+      <>
+        <button
+          type="button"
+          className="icon-btn ghost"
+          title="全选"
+          aria-label="全选"
+          onClick={toggleSelectAll}
+        >
+          <Check size={14} strokeWidth={2} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn ghost"
+          title="添加到播放队列"
+          aria-label="添加到播放队列"
+          disabled={liveKeys.length === 0}
+          onClick={batchAddToQueue}
+        >
+          <ListPlus size={14} strokeWidth={2} />
+        </button>
+        <span className="pl-menu" ref={batchPlRef} onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            className="icon-btn ghost"
+            title="添加到其他歌单"
+            aria-label="添加到其他歌单"
+            aria-expanded={batchPlOpen}
+            disabled={liveKeys.length === 0}
+            onClick={() => setBatchPlOpen((v) => !v)}
+          >
+            <FolderPlus size={14} strokeWidth={2} />
+          </button>
+          {batchPlOpen && (
+            <div className="pl-pop glass-float" role="menu">
+              {playlists.length === 0 ? (
+                <p className="pl-pop-empty">还没有歌单，先在下方「新建歌单」创建</p>
+              ) : (
+                playlists.map((p) => {
+                  const inCount = p.songs.filter((s) => liveSet.has(keyOf(s))).length
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      role="menuitem"
+                      className={`pl-pop-item${inCount ? ' in' : ''}`}
+                      onClick={() => batchAddToPlaylist(p.id)}
+                    >
+                      <ListMusic size={13} strokeWidth={2} />
+                      <span className="truncate">{p.name}</span>
+                      <i>{inCount ? `${inCount} 首已加入` : '加入'}</i>
+                    </button>
+                  )
+                })
+              )}
+            </div>
+          )}
+        </span>
+        <button
+          type="button"
+          className="icon-btn ghost"
+          title="删除选中"
+          aria-label="删除选中"
+          disabled={liveKeys.length === 0}
+          onClick={() => void batchDelete()}
+        >
+          <Trash2 size={14} strokeWidth={2} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn ghost"
+          title="退出多选"
+          aria-label="退出多选"
+          onClick={exitMulti}
+        >
+          <X size={14} strokeWidth={2} />
+        </button>
+      </>
+    ) : (
+      <>
+        <Button
+          variant="primary"
+          size="sm"
+          icon={<Play size={14} strokeWidth={2} fill="currentColor" />}
+          aria-label={`播放当前歌单全部 ${list.length} 首`}
+          onClick={() => playList(list)}
+        >
+          播放全部
+        </Button>
+        <button
+          type="button"
+          className="icon-btn ghost"
+          title="批量操作"
+          aria-label="批量操作，进入多选模式"
+          onClick={enterMulti}
+        >
+          <ListChecks size={14} strokeWidth={2} />
+        </button>
+      </>
+    )
+
   return (
     <aside className="sidebar">
       <PageHeader
-        className="likes-head"
+        className={`likes-head${multi ? ' multi' : ''}`}
         icon={
           activeId === FAV_ID ? (
             <Heart size={18} strokeWidth={2} />
@@ -133,21 +406,19 @@ export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }
           )
         }
         title={activeName}
-        meta={<span className="sidebar-count">{list.length} 首</span>}
-        actions={
-          list.length > 0 ? (
-            <Button
-              variant="primary"
-              size="sm"
-              icon={<Play size={14} strokeWidth={2} fill="currentColor" />}
-              aria-label={`播放当前歌单全部 ${list.length} 首`}
-              onClick={() => playList(list)}
-            >
-              播放全部
-            </Button>
-          ) : undefined
+        meta={
+          <span className="sidebar-count">
+            {multi ? `${liveKeys.length}/${list.length}` : `${list.length} 首`}
+          </span>
         }
+        actions={headerActions}
       />
+
+      {batchNotice && (
+        <Notice tone="success" className="likes-batch-notice">
+          {batchNotice}
+        </Notice>
+      )}
 
       <div className="pl-chips">
         <button
@@ -269,22 +540,36 @@ export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }
           />
         ) : (
           list.map((s, i) => {
+            const k = keyOf(s)
             const active = currentSong ? sameSong(currentSong, s) : false
-            const liked = favorites.some((f) => keyOf(f) === keyOf(s))
+            const liked = favorites.some((f) => keyOf(f) === k)
+            const checked = liveSet.has(k)
             return (
               <div
-                key={`${s.id}-${i}`}
-                className={`row${active ? ' on' : ''}`}
+                key={`${k}-${i}`}
+                className={`row${active ? ' on' : ''}${multi ? ' multi' : ''}${multi && checked ? ' sel' : ''}`}
                 role="button"
                 tabIndex={0}
-                onClick={() => loadAndPlay(s, list, true)}
+                onClick={() => {
+                  if (multi) {
+                    toggleSelect(k)
+                    return
+                  }
+                  loadAndPlay(s, list, true)
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault()
-                    loadAndPlay(s, list, true)
+                    if (multi) toggleSelect(k)
+                    else loadAndPlay(s, list, true)
                   }
                 }}
               >
+                {multi && (
+                  <span className={`row-check${checked ? ' on' : ''}`} aria-hidden="true">
+                    {checked && <Check size={12} strokeWidth={3} />}
+                  </span>
+                )}
                 <span className="row-thumb">
                   {s.cover ? <img src={coverUrl(s.cover)} alt="" /> : <i className="thumb-empty" />}
                   {active && playing && (
@@ -302,35 +587,36 @@ export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }
                     {s.duration ? ` · ${formatTime(s.duration)}` : ''}
                   </em>
                 </span>
-                <span className="search-actions">
-                  <button
-                    type="button"
-                    className={`icon-btn ghost${liked ? ' on' : ''}`}
-                    title={liked ? '取消收藏' : '收藏'}
-                    aria-label={liked ? '取消收藏' : '收藏'}
-                    aria-pressed={liked}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      toggleFavorite(s)
-                    }}
-                  >
-                    <Heart size={15} strokeWidth={2} fill={liked ? 'currentColor' : 'none'} />
-                  </button>
-                  <PlaylistMenu song={s} />
-                  <button
-                    type="button"
-                    className="icon-btn ghost"
-                    title={activeId === FAV_ID ? '取消收藏' : '从歌单移除'}
-                    aria-label={activeId === FAV_ID ? '取消收藏' : '从歌单移除'}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      if (activeId === FAV_ID) toggleFavorite(s)
-                      else if (activePl) removeFromPlaylist(activePl.id, keyOf(s))
-                    }}
-                  >
-                    <Trash2 size={14} strokeWidth={2} />
-                  </button>
-                </span>
+                {!multi && (
+                  <span className="search-actions">
+                    <button
+                      type="button"
+                      className={`icon-btn ghost${liked ? ' on' : ''}`}
+                      title={liked ? '取消收藏' : '收藏'}
+                      aria-label={liked ? '取消收藏' : '收藏'}
+                      aria-pressed={liked}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        toggleFavorite(s)
+                      }}
+                    >
+                      <Heart size={15} strokeWidth={2} fill={liked ? 'currentColor' : 'none'} />
+                    </button>
+                    <PlaylistMenu song={s} />
+                    <button
+                      type="button"
+                      className="icon-btn ghost"
+                      title={activeId === FAV_ID ? '取消收藏' : '从歌单移除'}
+                      aria-label={activeId === FAV_ID ? '取消收藏' : '从歌单移除'}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        void deleteOne(s)
+                      }}
+                    >
+                      <Trash2 size={14} strokeWidth={2} />
+                    </button>
+                  </span>
+                )}
               </div>
             )
           })

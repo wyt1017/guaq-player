@@ -6,7 +6,13 @@
 // 为什么一定要缓存：召回要打 6 个榜 + 最多 5 次搜索，而日推的语义是
 // 「今天的这一批」。若不缓存，每次进页面都重算，用户会看到列表随机跳动，
 // 而且上游请求量直接翻几倍。
-import { fetchKugouStyleSongs, fetchSimilarSongs, fetchToplists, searchSongs } from './musicApi'
+import {
+  fetchKugouStyleSongs,
+  fetchPersonalizedNewsong,
+  fetchSimilarSongs,
+  fetchToplists,
+  searchSongs,
+} from './musicApi'
 import { MUSIC_TOKEN, musicJson } from '../hooks/player/transport'
 import { isNonVocalTitle } from '../hooks/player/types'
 import type { Song } from '../hooks/player/types'
@@ -30,6 +36,7 @@ import {
   titleArtistKey,
   topNeighbourArtists,
   rankCandidates,
+  shuffleWith,
   topGenres,
 } from './recommend'
 import type {
@@ -51,6 +58,9 @@ import {
   markPlayability,
 } from './daily/playability'
 import { planSwap } from './daily/swap'
+import { scoreCandidates } from './daily/score'
+import type { ScoreContext } from './daily/score'
+import { channelWeight, updateChannelHealth } from './daily/channelHealth'
 import { resolveSeeds } from './daily/seedResolve'
 import type { GuardedSeed, SeedReport } from './daily/seedResolve'
 import { markSeedUnhealthy } from './daily/seedCache'
@@ -382,15 +392,18 @@ async function recall(
   let tSeeds = 0
   let tSimi = 0
 
-  // 曲风榜、探索榜、酷狗风格日推三者并行拉：互不依赖，串行会让慢上游的等待叠加。
+  // 曲风榜、探索榜、酷狗风格日推、网易推荐新音乐四者并行拉：互不依赖，串行会让慢上游的等待叠加。
   // 酷狗**按标签逐个请求**（3 个并行）而不是一次传 3 个标签：上游对多标签是
   // 「并集后再取 30 首」，等于每个风格只分到 10 首，标签失去意义；逐个拉能拿到
   // 3 × 30 首，且某个标签失败只丢它自己那一份。
   // 酷狗失败不能影响整批——它只是曲风位的主要来源，兜底还有网易曲风榜。
+  // `personalized`（网易推荐新音乐）是纯新增的匿名热度信号，失败只丢它自己。
   const listsTask = Promise.all([
     fetchGenreLists(),
     fetchExploreLists(),
     Promise.allSettled(kgTagDefs.map((t) => fetchKugouStyleSongs([t.id]))),
+    // 推荐新音乐：探索通道的热度补充，失败静默（不影响其它通道）
+    fetchPersonalizedNewsong().catch(() => [] as Song[]),
   ])
 
   // 种子核验与榜单**并行**启动，而不是串在榜单之后。
@@ -423,7 +436,7 @@ async function recall(
     ? Promise.allSettled(familiarSeeds.map((a) => searchSongs(a.name)))
     : Promise.resolve([])
 
-  const [genreLists, exploreLists, kgSettled] = await listsTask
+  const [genreLists, exploreLists, kgSettled, personalizedSongs] = await listsTask
   const kgSongs: Song[] = []
   let kgFailed = 0
   let kgErr = ''
@@ -613,11 +626,14 @@ async function recall(
       ` + 网易曲风榜 ${neteaseGenre.length} 首 → 池 ${pools.genre.length}`,
   )
 
-  // ── 探索通道：榜单曲目，刻意**不按画像过滤** ──
+  // ── 探索通道：榜单曲目 + 网易推荐新音乐，刻意**不按画像过滤** ──
   // 用画像筛探索曲会让「探索」退化成「再听一遍熟悉的歌手」，
   // 榜单的价值正是提供画像之外的外部信号（当下在流行什么）。
+  // `personalizedSongs`（推荐新音乐）与榜单同属「官方热度」信号，一并并入探索池，
+  // 让探索通道从「热歌+飙升」两个榜扩到「+官方推荐新歌」，候选更贴近官方推荐口径。
   const exploreCands: Candidate[] = []
   for (const l of exploreLists) exploreCands.push(...fromList(l, 'explore'))
+  for (const s of vocalOnly(personalizedSongs)) exploreCands.push({ song: s, from: 'explore' })
   pools.explore = exploreCands
   stat.explore = exploreCands.length
 
@@ -720,21 +736,85 @@ export async function getDailyRecommend(
   const tRecall = Date.now() - tGen
   console.debug(`[dbg] 日推阶段：召回 ${tRecall}ms`)
 
+  // ── 通道熔断：记录本次各通道召回数，据此缩放下一批的配额 ──
+  // 连续 N 天某通道 0 召回（如相似接口持续空转），其配额权重衰减，席位让给健康通道，
+  // 避免「相似位 10 个全被熟悉通道吃掉 → 整批熟人」。恢复即复位（见 channelHealth.ts）。
+  updateChannelHealth(
+    day,
+    recallStat.explore > 0 || recallStat.simi > 0 || recallStat.familiar > 0 || recallStat.genre > 0
+      ? {
+          similar: recallStat.similar,
+          genre: recallStat.genre,
+          familiar: recallStat.familiar,
+          explore: recallStat.explore,
+        }
+      : // 整体离线（四条全 0）不记录熔断：那不是「某通道坏」，是「没网」，不该罚任何通道
+        { similar: 1, genre: 1, familiar: 1, explore: 1 },
+  )
+
   // 计划表拼两遍：前 20 格是本批，后 20 格是同配比的替补池（RESERVE_SIZE）。
   // 不能只把 total 调大——`buildSlotPlan` 多出来的格子会全塞成 similar，
   // 替补就清一色是「相似」来源，曲风/探索位一旦失败没法同配比补位。
+  // 熔断缩放：坏通道的配额乘权重（≥0.25），空出的席位按 BORROW 顺序让给健康通道。
+  const scaledQuota = profile.coldStart
+    ? DAILY_QUOTA
+    : {
+        familiar: Math.round(DAILY_QUOTA.familiar * channelWeight('familiar')),
+        similar: Math.round(DAILY_QUOTA.similar * channelWeight('similar')),
+        genre: Math.round(DAILY_QUOTA.genre * channelWeight('genre')),
+        explore: Math.round(DAILY_QUOTA.explore * channelWeight('explore')),
+      }
   const basePlan = profile.coldStart
     ? new Array<CandidateSource>(DAILY_TOTAL).fill('explore')
-    : buildSlotPlan()
-  const rankOpts = { rand, plan: [...basePlan, ...basePlan] }
-  let ranked = rankCandidates(pools, excluded, rankOpts)
+    : buildSlotPlan(DAILY_TOTAL, scaledQuota)
+
+  // ── 候选统一打分（1.12.0）──
+  // 在进入 `rankCandidates` 前，把每个通道的候选按四维分（相似度/热度/新颖度/可播性）
+  // 预排序，并关闭 rankCandidates 内部的随机洗牌（presorted），让贪心选取优先吃高分。
+  // 这是「从随机洗牌升级为质量优先」的关键：同样能进的前提下，热门原曲、没听过的歌手、
+  // 已知能播的歌会先于冷门翻唱、熟人、已知坏歌被选中。
+  const heardSet = heardArtists(win.total)
+  const scoreCtx: ScoreContext = {
+    heard: heardSet,
+    playableOf: (s) => {
+      const k = `${s.source ?? 'netease'}:${s.id}`
+      if (isKnownGood(k)) return 1
+      if (isKnownBad(k)) return -1
+      return 0
+    },
+  }
+  // 每条通道派生**独立**的 salt 随机源：档内洗牌互不消耗同一串随机数。
+  // 若共用 `rand`，similar 池大小一变（网络波动）就会让 genre 的洗牌起点漂移——
+  // 独立派生保证「同 day#salt 下每条通道的档内顺序都稳定可复现」。
+  const scoreRand = (name: CandidateSource) =>
+    mulberry32(hashString(`${day}#${salt}#score-${name}`))
+  const scoredPools: CandidatePools = {
+    similar: scoreCandidates(pools.similar ?? [], scoreCtx, scoreRand('similar')).map((s) => ({
+      song: s.song,
+      from: s.from,
+    })),
+    genre: scoreCandidates(pools.genre ?? [], scoreCtx, scoreRand('genre')).map((s) => ({
+      song: s.song,
+      from: s.from,
+    })),
+    familiar: scoreCandidates(pools.familiar ?? [], scoreCtx, scoreRand('familiar')).map((s) => ({
+      song: s.song,
+      from: s.from,
+    })),
+    explore: scoreCandidates(pools.explore ?? [], scoreCtx, scoreRand('explore')).map((s) => ({
+      song: s.song,
+      from: s.from,
+    })),
+  }
+  const rankOpts = { rand, plan: [...basePlan, ...basePlan], presorted: true }
+  let ranked = rankCandidates(scoredPools, excluded, rankOpts)
   let head = ranked.slice(0, DAILY_TOTAL)
   // 排除 3 批之后池子可能被抽干（相似池只有二十几首）。与其给出一个 12 首的残缺批次，
   // 不如退回「只排最近一批」再算一次，取两者里更长的那个。
   if (head.length < DAILY_TOTAL * 0.8 && lastBatchKeys.length > 0) {
     const lite = new Set(baseExcluded)
     for (const k of lastBatchKeys) lite.add(k)
-    const again = rankCandidates(pools, lite, rankOpts)
+    const again = rankCandidates(scoredPools, lite, rankOpts)
     if (again.length > ranked.length) {
       console.debug(
         `[dbg] 日推排除集过紧（出 ${head.length} 首），退回只排上一批 → ${again.slice(0, DAILY_TOTAL).length} 首`,
@@ -753,6 +833,25 @@ export async function getDailyRecommend(
       recallStat.simi === 0 &&
       recallStat.familiar === 0 &&
       recallStat.genre === 0
+    // ── 每日降级链（1.12.0）：完整召回空 → 复用最近一次成功的批次（洗牌兜底）──
+    // 上游整体抖动时，与其让用户看到「生成失败」白屏，不如把上次成功那批换个顺序
+    // 端出来——至少今天还有歌听。只有「从来没成功过」（无缓存）才抛错。
+    const prevSnap = readCache()
+    if (prevSnap && prevSnap.songs.length > 0) {
+      console.debug(
+        `[dbg] 日推完整召回为空（${offline ? '网络' : '无候选'}），降级复用上次批次 ${prevSnap.songs.length} 首洗牌`,
+      )
+      const fallbackSnap: DailySnapshot = {
+        ...prevSnap,
+        day,
+        salt,
+        builtAt: Date.now(),
+        songs: shuffleWith(prevSnap.songs, rand),
+        reserve: prevSnap.reserve,
+      }
+      writeCache(fallbackSnap)
+      return fallbackSnap
+    }
     throw new Error(offline ? 'daily-network' : 'daily-empty')
   }
 
