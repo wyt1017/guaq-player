@@ -46,14 +46,9 @@ const MOCKS = {
     export function trackPlay() {}
     export function noteProgress() {}
   `,
-  'mock:queueStore': `
-    export function addToQueue() { return true }
-    export function insertPlayNext() {}
-    export function removeFromQueue() { return { removingCurrent: false, emptied: false } }
-    export function removeManyFromQueue() { return { removingCurrent: false, emptied: false } }
-    export function clearQueue() {}
-    export function revalidatePendingNext() {}
-  `,
+  // 队列数据层**不打桩**：它依赖的 persistence 已在上面桩掉，其余是纯数据变更。
+  // 删除在播曲的续播目标（pendingNext / pendingRandom）必须由真实 queueStore 写出 ——
+  // 打桩的话只能验「引擎有没有停播」，验不了「播完是否按约定接上下一首」。
   'mock:persistence': `
     export function saveQueue() {}
     export function saveVolume() {}
@@ -89,7 +84,7 @@ const ROUTES = {
   'src/lib/musicApi': 'mock:musicApi',
   'src/hooks/player/lyric': 'mock:lyric',
   'src/lib/playStats': 'mock:playStats',
-  'src/hooks/player/queueStore': 'mock:queueStore',
+  // queueStore 刻意不桩（见上方说明）：删除在播曲的续播约定必须由真实数据层写出
   'src/hooks/player/persistence': 'mock:persistence',
   'src/hooks/player/prefetch': 'mock:prefetch',
   'src/hooks/useCrossfade': 'mock:crossfade',
@@ -125,7 +120,14 @@ const outfile = join(dir, 'playback-race-engine.mjs')
 const devOutfile = join(dir, 'playback-race-engine-dev.mjs')
 
 const buildOpts = {
-  entryPoints: ['src/hooks/player/engine.ts'],
+  // 入口用 stdin 转发：除引擎本身外还要导出 playerState —— 引擎不导出状态，
+  // 而「取源中 / 状态复位」这类用例必须直接断言 loadingUrlId 等字段。
+  stdin: {
+    contents: `export * from './src/hooks/player/engine'
+export { playerState } from './src/hooks/player/state'`,
+    resolveDir: process.cwd(),
+    loader: 'ts',
+  },
   bundle: true,
   format: 'esm',
   platform: 'node',
@@ -657,6 +659,172 @@ console.log('\n专项用例：高品质热切')
   check('切歌后迟到的旧热切被拒绝', audios.length === count, `audios=${audios.length}`)
   check('新歌 deck 未被旧事件改源', audios[count - 1]._src === srcBefore)
 }
+// ── 专项用例：删除在播曲的续播约定（v1.14.0 的 P1-1 / U1-2）──────────────
+// 根因：数据层已按模式写好续播目标，引擎却在「删的是当前曲」时无条件停播复位，把约定掐断 ——
+// 与确认弹窗「删除后会继续播完，再切到下一首」相反。
+// 用真实 queueStore：删中间那首、队列未空 → 必须继续播；播完按续播目标接 S3，
+// 而不是跳回队首 S0（幽灵态下 pickNext 的回退正是队首，这条正是要挡的）。
+console.log('\n专项用例：删除在播曲的续播约定')
+{
+  const e = await bootEngine('remove-current-keep')
+  e.setMode('order')
+  await playFirst(e, SONGS[2], true)
+  const deck0 = audios[0]
+  deck0.currentTime = 42
+  check('删除前：中间那首在播', !!deck0 && !deck0.paused)
+
+  e.removeFromQueue(`netease:${SONGS[2].id}`)
+  await flush()
+  check(
+    '删在播曲（队列未空）不停播、不清音源',
+    !!deck0 && !deck0.paused && deck0._src !== '',
+    `paused=${deck0?.paused} src=${deck0?._src || '-'}`,
+  )
+  check('播放位置没有被复位', e.getLiveTime() === 42, `live=${e.getLiveTime()}`)
+
+  // 自然播完：必须按数据层写下的续播目标接上，而不是跳回队首
+  deck0.paused = true
+  deck0.dispatchEvent(new Event('ended'))
+  await flush()
+  advance(10)
+  await flush()
+  const wanted = String(SONGS[3].id)
+  const head = String(SONGS[0].id)
+  check(
+    '播完按续播目标取源（不是队首）',
+    fetchPending.some((r) => String(r.song.id) === wanted) &&
+      !fetchPending.some((r) => String(r.song.id) === head),
+    `取源中的歌：${fetchPending.map((r) => r.song.id).join(',')}`,
+  )
+}
+{
+  const e = await bootEngine('remove-current-emptied')
+  e.setMode('order')
+  e.loadAndPlay(SONGS[0], [SONGS[0]], true).catch(() => {})
+  await flush()
+  fetchPending.shift().resolve({ url: `guaq-media://local?path=${SONGS[0].id}.mp3` })
+  await flush()
+  graphPending.shift().res()
+  await flush()
+  const deck0 = audios[0]
+  deck0.currentTime = 42
+  check('单首队列：删除前在播', !!deck0 && !deck0.paused)
+
+  e.removeFromQueue(`netease:${SONGS[0].id}`)
+  await flush()
+  check(
+    '队列被清空时立即停播并清音源',
+    deck0.paused === true && deck0._src === '',
+    `paused=${deck0.paused} src=${deck0._src || '-'}`,
+  )
+  check('播放位置被复位', e.getLiveTime() === 0, `live=${e.getLiveTime()}`)
+}
+{
+  // 顺序模式删掉队尾那首在播曲：队列未空但「没有下一首」，播完必须停，不能跳回队首
+  const e = await bootEngine('remove-last-order')
+  e.setMode('order')
+  await playFirst(e, SONGS[5], true)
+  const deck0 = audios[0]
+  check('删除前：队尾那首在播', !!deck0 && !deck0.paused)
+
+  e.removeFromQueue(`netease:${SONGS[5].id}`)
+  await flush()
+  check(
+    '删队尾在播曲（队列未空）不停播',
+    !!deck0 && !deck0.paused && deck0._src !== '',
+    `paused=${deck0?.paused} src=${deck0?._src || '-'}`,
+  )
+
+  deck0.paused = true
+  deck0.dispatchEvent(new Event('ended'))
+  await flush()
+  advance(10)
+  await flush()
+  check(
+    '顺序模式删队尾：播完即停，不再取源',
+    fetchPending.length === 0,
+    `取源中的歌：${fetchPending.map((r) => r.song.id).join(',')}`,
+  )
+}
+
+// ── 专项用例：建图等待期间切歌（await 后漏校验竞态）──────────────────
+// 取源与歌词之后还有一次 `await ensureAudioGraph(a)`：它回来时用户可能已点了别的歌。
+// 不校验就会拿早已作废的 deck 起播，并经 silenceOtherDecks 把正在响的新歌掐掉 ——
+// 表现是「点了新歌，响起来的却是旧歌」。
+console.log('\n专项用例：建图等待期间切歌')
+{
+  const e = await bootEngine('stale-graph')
+  e.setMode('order')
+  // 第一首：取源完成，卡在「建图」上不结算
+  e.loadAndPlay(SONGS[0], SONGS, true).catch(() => {})
+  await flush()
+  fetchPending.shift().resolve({ url: `guaq-media://local?path=${SONGS[0].id}.mp3` })
+  await flush()
+  const ga = graphPending.shift()
+  check('第一首卡在建图等待', !!ga && graphPending.length === 0)
+
+  // 第二首：完整走完并起播
+  e.loadAndPlay(SONGS[1], SONGS, true).catch(() => {})
+  await flush()
+  fetchPending.shift().resolve({ url: `guaq-media://local?path=${SONGS[1].id}.mp3` })
+  await flush()
+  const gb = graphPending.shift()
+  gb.res()
+  await flush()
+  const recB = pendingPlays.find((r) => r.audio === gb.a)
+  if (recB) settlePlay(recB)
+  await flush()
+  advance(300)
+  await flush()
+  check('第二首已起播且只有一个 deck 出声', playingNow().length === 1, `${playingNow().length} 个`)
+
+  // 这时才放行第一首的建图：它必须发现自己已被取代，不得起播、更不得掐掉新歌
+  ga.res()
+  await flush()
+  advance(300)
+  await flush()
+  const live = playingNow()
+  check(
+    '迟到的第一首没有起播，也没有掐掉第二首',
+    live.length === 1 && live[0] === gb.a,
+    `live=${live.length} src=${live.map((a) => a._src).join(',')}`,
+  )
+  check('没有因此新建 deck', audios.length === 2, `audios=${audios.length}`)
+}
+
+// ── 专项用例：取源中清空队列，状态条不得永久停在「取源中」──────────────
+// 在途那一轮回来后会在 seq 校验处直接 return，于是没人复位 loadingUrlId：
+// 状态条永久「取源中」，点播放只会得到「音源仍在加载」。
+console.log('\n专项用例：取源中清空队列的状态复位')
+{
+  const e = await bootEngine('loading-cleared')
+  e.loadAndPlay(SONGS[0], SONGS, true).catch(() => {})
+  await flush()
+  check(
+    '取源中：loadingUrlId 指向该曲',
+    String(e.playerState.loadingUrlId) === String(SONGS[0].id),
+    String(e.playerState.loadingUrlId),
+  )
+  e.clearQueue()
+  await flush()
+  check(
+    '清空队列后 loadingUrlId 复位',
+    e.playerState.loadingUrlId === null,
+    String(e.playerState.loadingUrlId),
+  )
+  // 在途的旧取源回来后不得复活（幽灵复活）
+  const f = fetchPending.shift()
+  if (f) f.resolve({ url: `guaq-media://local?path=${SONGS[0].id}.mp3` })
+  await flush()
+  advance(50)
+  await flush()
+  check(
+    '在途取源回来后不复活',
+    e.playerState.currentSong === null && playingNow().length === 0 && audios.length === 0,
+    `currentSong=${e.playerState.currentSong?.name} live=${playingNow().length} audios=${audios.length}`,
+  )
+}
+
 if (caseFailed === 0) console.log('  全部通过')
 
 for (let seed = 1; seed <= ROUNDS; seed++) {

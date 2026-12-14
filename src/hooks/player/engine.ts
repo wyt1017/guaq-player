@@ -1553,6 +1553,11 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
   }
   if (window.guaq?.isDesktop || sameOriginUrl) await ensureAudioGraph(a)
 
+  // 建图是异步的：等它回来时用户可能已点了别的歌（loadSeq 已推进）。
+  // 不校验就会拿这一轮早已作废的 deck 去 startPlayback —— 它会先经 silenceOtherDecks
+  // 把正在响的新歌掐掉，再起播旧歌，表现为「点了新歌，响起来的却是旧歌」。
+  if (seq !== playerState.loadSeq) return
+
   startPlayback(a, song, true)
 }
 
@@ -1768,6 +1773,10 @@ function stopAudio() {
   cancelHqSwap(false)
   releaseGaplessPrefetch()
   resetCrossfadeOut()
+  // 三个调用方（clearQueue / stopPlaybackForEmptyQueue / cancelLoad）都会作废在途取源，
+  // 在途那一轮回来后会在 `seq !== loadSeq` 处直接 return —— 于是没人再复位 loadingUrlId，
+  // 全局状态条会永久停在「取源中」，点播放也只会得到「音源仍在加载」。停播即复位。
+  playerState.loadingUrlId = null
   // 停播是硬语义（清空队列 / 删掉当前曲），不该留 200ms 淡出尾巴：
   // 淡出中的旧 deck 若不在 audio 上，disposeAudio 命中不到它，会继续响到定时器到点。
   stopFadingDeck()
@@ -1838,17 +1847,16 @@ export function playNext(song: Song) {
 
 /** 从队列移除；队列被清空（无论是否删的当前曲）即停播并复位 */
 export function removeFromQueue(key: string) {
-  const { removingCurrent, emptied } = queueStore.removeFromQueue(key)
+  const { emptied } = queueStore.removeFromQueue(key)
   // 队列发生增删后，不再维护「已试无源」记录：被删歌曲的键若留在集合里，
   // 会让后续判定误以为「都试过了」。整体清空，交由队列现存歌曲重新判定。
   resetTriedNoSource()
-  // emptied 优先：即便删的是非当前曲，只要队列已被清空，也应停播复位（否则「队列空却仍在播」）。
-  if (emptied) {
-    stopPlaybackForEmptyQueue()
-    return
-  }
-  if (!removingCurrent) return
-  stopPlaybackForEmptyQueue()
+  // 只有「队列被清空」才停播复位（否则会出现「队列空却仍在播」）。
+  // 队列未空时**一律不停播** —— 包括删掉正在播放的那首：数据层已按模式写好续播目标
+  // （pendingNext / pendingRandom，见 queueStore.removeFromQueue），ended / error 会据此
+  // 在播完后接上下一首。此处停播会把这条续播约定掐断，与确认弹窗「删除后会继续播完，
+  // 再切到下一首」的承诺相反；当前曲留在 currentSong 上（幽灵态，队列页有专门提示行）。
+  if (emptied) stopPlaybackForEmptyQueue()
 }
 
 /** 队列已空时的停播复位：作废在途取源 → 结算聆听段 → 停音频 → 复位标量状态并标脏 */
@@ -1909,16 +1917,11 @@ export function dismissNotice(): void {
 
 /** 批量移除队列；keys 为复合主键数组。队列被清空（无论是否删的当前曲）即停播并复位 */
 export function removeManyFromQueue(keys: string[]) {
-  const { removingCurrent, emptied } = queueStore.removeManyFromQueue(keys)
+  const { emptied } = queueStore.removeManyFromQueue(keys)
   // 同 removeFromQueue：队列增删后清空「已试无源」记录，避免残留键污染判定。
   resetTriedNoSource()
-  // 同 removeFromQueue：emptied 优先，队列清空即停播复位
-  if (emptied) {
-    stopPlaybackForEmptyQueue()
-    return
-  }
-  if (!removingCurrent) return
-  stopPlaybackForEmptyQueue()
+  // 同 removeFromQueue：只有队列被清空才停播复位；删掉当前曲但队列未空时继续播完再续播
+  if (emptied) stopPlaybackForEmptyQueue()
 }
 
 // ── 开发期热更新收尾（否则每次改引擎都会留下一代「停不掉的孤儿音轨」）──
