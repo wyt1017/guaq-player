@@ -18,7 +18,7 @@ import { formatTime, keyOf, usePlayer, usePosition } from '../hooks/usePlayer'
 import type { PlayMode } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
 import { PLAY_MODE_LABEL } from '../lib/playMode'
-import { useLyricPrefs } from '../hooks/useLyricPrefs'
+import { useLyricPrefs, useLyricOffset } from '../hooks/useLyricPrefs'
 import { useLyricScroll } from '../hooks/useLyricScroll'
 import { activeLyricIndex } from '../lib/lyrics'
 import LyricLines from './LyricLines'
@@ -102,7 +102,9 @@ export default function NowPlaying({
   const times = useMemo(() => lyrics.map((l) => l.time), [lyrics])
   // 手动校准偏移：把播放进度平移后再比对此刻该高亮哪一句。
   // 嵌入 LRC 的 [offset] 已在解析时并入每行 time；此处仅覆盖「仍差一点」的情况。
-  const adjusted = position + lyricPrefs.offset
+  // 按歌曲取偏移：全局单值会让「校准一首带偏全部」，本曲没校准过才回退全局值。
+  const lyricOffset = useLyricOffset(currentSong ? keyOf(currentSong) : '')
+  const adjusted = position + lyricOffset
   const active = useMemo(() => activeLyricIndex(times, adjusted), [times, adjusted])
   // 歌词滚动（上下留白 + 滚到中线）见 useLyricScroll
   const lyricBox = useLyricScroll(lyrics, active)

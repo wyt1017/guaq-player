@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { usePlayer, usePosition } from '../hooks/usePlayer'
-import { useLyricPrefs } from '../hooks/useLyricPrefs'
+import { useLyricPrefs, useLyricOffset } from '../hooks/useLyricPrefs'
+import { keyOf } from '../hooks/player/types'
 
 /**
  * 桌面歌词桥（重构 P3 步骤 7 从 App 迁出，纯搬移）：
@@ -11,7 +12,12 @@ import { useLyricPrefs } from '../hooks/useLyricPrefs'
 export default function DesktopLyricBridge() {
   const position = usePosition()
   const { currentSong, playing, lyrics } = usePlayer()
-  const { lyricPrefs } = useLyricPrefs()
+  // 仅为触发「首次挂载把偏好同步给主进程浮窗」（useLyricPrefs 内幂等）。
+  // 本组件永远挂载在 App 外层，而 NowPlaying 只在 view==='now' 时渲染——
+  // 同步点放这里才不会因为用户停在设置页而漏掉。
+  useLyricPrefs()
+  // 校准偏移按歌曲取：本曲没单独校准过才回退全局值。
+  const offset = useLyricOffset(currentSong ? keyOf(currentSong) : '')
   const lyricSent = useRef('')
 
   useEffect(() => {
@@ -21,7 +27,7 @@ export default function DesktopLyricBridge() {
     // playing 翻转，进度动画（暂停定格 / 继续滚动）就永远不更新。
     let cur: string
     if (currentSong && lyrics.length > 0) {
-      const adjusted = position + lyricPrefs.offset
+      const adjusted = position + offset
       let idx = -1
       for (let i = 0; i < lyrics.length; i++) {
         if (lyrics[i].time <= adjusted) idx = i
@@ -53,7 +59,7 @@ export default function DesktopLyricBridge() {
         window.guaq!.lyricSet({ line: '', prev: '', next: '', playing: false })
       }
     }
-  }, [lyrics, position, currentSong, playing, lyricPrefs.offset])
+  }, [lyrics, position, currentSong, playing, offset])
 
   return null
 }

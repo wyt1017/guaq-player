@@ -26,6 +26,7 @@ import { noteProgress, pauseTrack, stopTrack, trackPlay } from '../../lib/playSt
 import { emitPlayFailure } from '../../lib/playEvents'
 import * as queueStore from './queueStore'
 import { schedulePrefetch } from './prefetch'
+import { getCrossfade } from '../useCrossfade'
 
 const FAILURE_TEXT: Record<UrlFailureReason, string> = {
   'preview-only': '这首只有试听片段，没有完整版',
@@ -173,6 +174,8 @@ function bindDeckEvents(a: HTMLAudioElement): void {
     if (playerState.currentSong) noteProgress(keyOf(playerState.currentSong), a.currentTime)
     // 无缝续播的解码预取窗口检查（幂等：未到点/目标未变时直接返回）
     maybeStartGaplessPrefetch(a)
+    // 歌曲间淡入淡出：进入结尾窗口后开始压音量（幂等；用户开启后才生效）
+    maybeStartCrossfadeOut(a)
     const now = performance.now()
     if (now - lastEmit >= 250) {
       lastEmit = now
@@ -182,6 +185,8 @@ function bindDeckEvents(a: HTMLAudioElement): void {
 
   a.addEventListener('ended', () => {
     if (audio !== a) return
+    // 本曲已播完：预淡出标记作废，下一首要从「未淡出」重新判定
+    resetCrossfadeOut()
     const postponed = playerState.pendingNext
     playerState.pendingNext = null
     const randomize = playerState.pendingRandom
@@ -276,7 +281,9 @@ function startPlayback(a: HTMLAudioElement, song: Song, fadeIn = false): void {
       // 先掐掉还在淡出的旧 deck：出口增益是共用的，fadeIn 会把旧歌一起抬回来。
       if (fadeIn) {
         stopFadingDeck()
-        fxChain.fadeIn(0.3)
+        const xf = getCrossfade()
+        // 用户开启歌曲间淡入淡出时用其时长，否则保持原来的 0.3s 短淡入
+        fxChain.fadeIn(xf > 0 ? xf : 0.3)
       }
       // 真正出声后再清跳歌提示，让用户有机会看清「刚才跳过了什么」。
       // 延迟清除：立刻清会让提示在同一帧内出现又消失。
@@ -309,6 +316,8 @@ function startPlayback(a: HTMLAudioElement, song: Song, fadeIn = false): void {
       // 先掐掉淡出中的旧 deck 再抬增益，否则这一抬会把旧歌一起抬回满音量。
       stopFadingDeck()
       fxChain.fadeIn(0.15)
+      // 同 play()：增益抬回后预淡出标记作废，交回 timeupdate 重新判定
+      resetCrossfadeOut()
       console.warn('[dbg] play() 被拒/失败:', err?.name, err?.message)
       markDirty()
     })
@@ -361,6 +370,52 @@ function releaseGaplessPrefetch(): void {
  */
 function peekNext(): Song | null {
   return peekNextSongs(1)[0] ?? null
+}
+
+// ── 歌曲间淡入淡出：结尾前预淡出 ────────────────────────────────────
+//
+// 为什么必须**提前**开始：自然播完那一刻旧 deck 已经 ended，此时才淡出没有声源
+// 可作用——与 fadeOutAndRelease 注释里「pause() 同步生效，斜坡没有声源」是同一个坑。
+// 所以要在结尾前 N 秒就开始压音量，让它真正随时间降到 0。
+//
+// 三条必须兑现的边界：
+//   1. 用户拖回前面 / 重播 → 必须撤销已开始的淡出并抬回增益，否则「有进度没声音」。
+//   2. 单曲循环（loop）不做预淡出：播完直接重播同一首，压低最后 N 秒再突然满音量
+//      重播，听感是故障而不是过渡（与 maybeStartGaplessPrefetch 的 loop 早退同口径）。
+//   3. 换歌 / 停播 / 自然播完都要复位标记，否则下一首会在「以为已淡出」的状态下
+//      跳过预淡出直接硬切。
+let crossfadeStarted = false
+
+function resetCrossfadeOut(): void {
+  crossfadeStarted = false
+}
+
+function maybeStartCrossfadeOut(active: HTMLAudioElement): void {
+  const xf = getCrossfade()
+  if (xf <= 0) return
+  if (audio !== active) return
+  if (playerState.mode === 'loop') return
+  const duration = active.duration
+  const current = active.currentTime
+  if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(current)) return
+  const remain = duration - current
+  if (remain > xf) {
+    // 尚未进入淡出窗口（或用户拖回前面）：撤销已开始的淡出，抬回增益
+    if (crossfadeStarted) {
+      crossfadeStarted = false
+      fxChain.fadeIn(0.15)
+    }
+    return
+  }
+  if (crossfadeStarted) return
+  crossfadeStarted = true
+  // 预淡出期间不能让高品质热切再动 outGate：它的 fadeOut/fadeIn 会把增益抬回 1，
+  // 预淡出就静默失效了（最后 N 秒变回满音量）。代价只是「这一次没切到高品质」，
+  // 不影响播放；而反向故障（该淡出时突然响）用户一定会归咎于播放器。
+  cancelHqSwap(true)
+  // 下限 0.05s：remain 趋近 0 时给一条极短斜坡，避免 linearRampToValueAtTime
+  // 的终点时间早于当前音频时钟（那样调度会被拒，淡出静默失效）
+  fxChain.fadeOut(Math.max(0.05, remain))
 }
 
 /**
@@ -475,7 +530,9 @@ function tryAdoptGaplessHandoff(target: Song): boolean {
     playerState.lyrics = l
     markDirty()
   })
-  startPlayback(deck, song)
+  // 无缝接管默认零间隙（fadeIn=false）；用户开启「歌曲间淡入淡出」时才淡入——
+  // 此时结尾前预淡出已经把 outGate 压到 0，不抬回来新歌就没声音。
+  startPlayback(deck, song, getCrossfade() > 0)
   return true
 }
 
@@ -1347,6 +1404,8 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
   cancelHqSwap(false)
   // 新装载开始：作废在途的解码预取（无缝接管走 tryAdoptGaplessHandoff，不进这里）
   releaseGaplessPrefetch()
+  // 同理：上一首若在结尾前已预淡出，标记作废，否则新歌会跳过预淡出直接硬切
+  resetCrossfadeOut()
   // 主动播放视为新一轮：清空「已试无源」记录；用户主动点的歌不该再显示
   // 上一轮的「已跳过」提示，故一并清掉（自动跳歌走 manual=false，不受影响）
   if (manual) {
@@ -1361,7 +1420,9 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
   // 切歌淡出：旧 deck 在 200ms 内平滑降到 0 后**才**停声。
   // 不能用 fadeOut() + disposeAudio() 连着写——pause() 是同步的，
   // 元素一停斜坡就没有声源可作用，等于硬切（见 fadeOutAndRelease 注释）。
-  fadeOutAndRelease(FADE_OUT_MS / 1000)
+  // 用户开启「歌曲间淡入淡出」时改用其时长；关闭时保持 200ms 原行为。
+  const xf = getCrossfade()
+  fadeOutAndRelease(xf > 0 ? xf : FADE_OUT_MS / 1000)
   if (list && list.length > 0) {
     playerState.queue = [...list]
     persistQueue()
@@ -1524,6 +1585,9 @@ export function play() {
       // 把上一首一起抬回满音量（恢复播放恰好落在切歌那 200ms 内时就会双播）。
       stopFadingDeck()
       fxChain.fadeIn(0.12)
+      // 增益已被抬回 1：预淡出标记必须一并作废，否则恢复播放后不再压音量，
+      // 最后 N 秒会退回满音量（预淡出静默失效）。timeupdate 会重新判定窗口。
+      resetCrossfadeOut()
       if (playerState.currentSong)
         trackPlay({
           key: keyOf(playerState.currentSong),
@@ -1627,6 +1691,27 @@ export function setVolume(v: number) {
   markDirty()
 }
 
+/** 读当前音量（睡眠定时渐降这类非 UI 路径用，避免直接读 playerState） */
+export function getVolume(): number {
+  return playerState.volume
+}
+
+/**
+ * 临时改音量：只改内存态与 deck，**不写 localStorage**。
+ *
+ * 为什么必须单独开一个：睡眠定时的结束前渐降要把音量一路压到 0，若走 `setVolume`
+ * 会经 `persistVolume()` 落盘，把用户的音量偏好写成 0 —— 第二天开机发现没声音，
+ * 且用户想不通为什么（界面上他从没把音量拉到 0）。渐降属于「这一次会话的临时行为」，
+ * 到点还要恢复原值，所以全程不该碰存档。
+ */
+export function setVolumeTransient(v: number): void {
+  if (!Number.isFinite(v)) return
+  const clamped = Math.min(1, Math.max(0, v))
+  playerState.volume = clamped
+  for (const d of decks) d.volume = clamped
+  markDirty()
+}
+
 export function seek(t: number) {
   // 非有限值必须挡在赋值之前：duration 为 Infinity 时按比例算出的位置可能是
   // Infinity/NaN，赋给 audio.currentTime 会按规范抛 TypeError。
@@ -1682,6 +1767,7 @@ export function cycleMode() {
 function stopAudio() {
   cancelHqSwap(false)
   releaseGaplessPrefetch()
+  resetCrossfadeOut()
   // 停播是硬语义（清空队列 / 删掉当前曲），不该留 200ms 淡出尾巴：
   // 淡出中的旧 deck 若不在 audio 上，disposeAudio 命中不到它，会继续响到定时器到点。
   stopFadingDeck()

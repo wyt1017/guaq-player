@@ -65,6 +65,19 @@ const MOCKS = {
     export function schedulePrefetch() {}
     export function isPrefetchReady() { return false }
   `,
+  // 歌曲间淡入淡出：这里**锁死为 0（关闭）**。
+  // 为什么必须显式打桩而不是让真实模块被打包：真实 useCrossfade 读 localStorage，
+  // 在 Node 里靠 catch 兜底才回落到 0——依赖异常兜底太脆，一旦实现变化就会静默
+  // 变成「开着 8s 淡出」，而本脚本的并发判定只等 300ms（见 checkStable 注释），
+  // 淡出窗口被拉长后会大面积误报。默认关闭 = 本脚本的原有判定口径完全不变。
+  // 开启态的时序由 scripts/crossfade-verify.mjs 单独覆盖。
+  'mock:crossfade': `
+    export function getCrossfade() { return 0 }
+    export function setCrossfade() {}
+    export function useCrossfade() { return { seconds: 0, setCrossfade } }
+    export const CROSSFADE_MIN = 0
+    export const CROSSFADE_MAX = 8
+  `,
 }
 
 // esbuild 的 onResolve 拿到的是 import 声明里的**原文**（'./analyser' / '../../lib/musicApi'）
@@ -79,6 +92,7 @@ const ROUTES = {
   'src/hooks/player/queueStore': 'mock:queueStore',
   'src/hooks/player/persistence': 'mock:persistence',
   'src/hooks/player/prefetch': 'mock:prefetch',
+  'src/hooks/useCrossfade': 'mock:crossfade',
 }
 
 const stubPlugin = {
@@ -584,7 +598,11 @@ console.log('\n专项用例：高品质热切')
     url: 'guaq-media://local?path=1000-hi320.mp3',
   })
   await flush()
-  check('剩余不足 5 秒不热切', audios.length === before && !nextDeck.paused, `audios=${audios.length}`)
+  check(
+    '剩余不足 5 秒不热切',
+    audios.length === before && !nextDeck.paused,
+    `audios=${audios.length}`,
+  )
 }
 {
   const e = await bootEngine('hq-paused')

@@ -64,6 +64,89 @@ function subscribe(listener: () => void): () => void {
   }
 }
 
+// ── 按歌曲的歌词校准（per-song offset）──────────────────────────────────
+//
+// 为什么需要它：原先只有一个全局 `prefs.offset`，用户为 A 歌（翻唱版整体慢 2s）
+// 校准 +2s 之后，**所有其他歌都被一起带偏 2s**，而它们原本是准的。校准一首等于
+// 毁掉全部，用户会认为这个功能是坏的。
+//
+// 取值口径：`getLyricOffset(key)` 先查本曲偏移，没有才回退全局 `prefs.offset`。
+// 回退而不是直接废掉全局值，是为了**不破坏旧存档**——老用户已经调过的偏移继续生效，
+// 新校准一律落到本曲。
+//
+// 为什么单独一张表而不塞进 prefs：prefs 会被 `lyricSetPrefs` 整包同步给主进程浮窗
+// （electron/lyricWindow.ts），而 per-song 表可能有上百条、且只在渲染层生效
+// （浮窗的歌词文本由 DesktopLyricBridge 算好再推），塞进去只会让 IPC 白搬数据。
+const LYRIC_OFFSETS_KEY = 'guaq.lyricOffsets'
+
+function loadOffsets(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(scopedKey(LYRIC_OFFSETS_KEY))
+    if (!raw) return {}
+    const parsed: unknown = JSON.parse(raw)
+    // 元素级校验：存档可能被手改/来自未来版本，非有限数一律丢弃
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: Record<string, number> = {}
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isFinite(v)) out[k] = v
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+let offsets: Record<string, number> = loadOffsets()
+
+function saveOffsets(): void {
+  try {
+    window.localStorage.setItem(scopedKey(LYRIC_OFFSETS_KEY), JSON.stringify(offsets))
+  } catch {
+    /* 隐私模式等仅保留内存态 */
+  }
+}
+
+/** 该歌生效的校准偏移（秒）：本曲有校准取本曲，否则回退全局值。key 为空返回全局值。 */
+export function getLyricOffset(key: string): number {
+  return key && key in offsets ? offsets[key] : prefs.offset
+}
+
+/** 该歌是否单独校准过（UI 用：区分「本曲校准」与「沿用全局默认」） */
+export function hasLyricOffset(key: string): boolean {
+  return !!key && key in offsets
+}
+
+/** 写入本曲校准偏移（秒）。key 为空或值非有限数时静默忽略，避免脏数据入库。 */
+export function setLyricOffset(key: string, v: number): void {
+  if (!key || !Number.isFinite(v)) return
+  if (offsets[key] === v) return
+  offsets = { ...offsets, [key]: v }
+  saveOffsets()
+  // 必须广播：页内歌词 / 桌面浮窗 / 粒子空间三个消费点都靠它重算高亮行
+  emit()
+}
+
+/** 清除本曲校准，回到全局默认 */
+export function clearLyricOffset(key: string): void {
+  if (!key || !(key in offsets)) return
+  const next = { ...offsets }
+  delete next[key]
+  offsets = next
+  saveOffsets()
+  emit()
+}
+
+/**
+ * 订阅某首歌的生效偏移。
+ *
+ * 为什么不能复用 `useLyricPrefs()`：它的 getSnapshot 返回 `prefs` 对象引用，
+ * per-song 表变化时该引用不变，React 会认为状态没变而跳过重渲染——三个消费点
+ * 就会停在旧偏移上。这里 getSnapshot 返回 number，值一变即触发重渲染。
+ */
+export function useLyricOffset(key: string): number {
+  return useSyncExternalStore(subscribe, () => getLyricOffset(key))
+}
+
 /** 首次挂载时把当前偏好同步给主进程浮窗，保证重启后拖进浮窗即生效 */
 let syncedToHost = false
 function syncToHostOnce(): void {

@@ -1,5 +1,12 @@
 import { Columns2, Lock, Rows2, Type, Unlock } from 'lucide-react'
 import type { CSSProperties } from 'react'
+import { keyOf, usePlayer } from '../../hooks/usePlayer'
+import {
+  clearLyricOffset,
+  hasLyricOffset,
+  setLyricOffset,
+  useLyricOffset,
+} from '../../hooks/useLyricPrefs'
 
 /** 桌面歌词样式控件。播放页浮层与设置页「桌面歌词」共用。 */
 export interface LyricStyleProps {
@@ -160,40 +167,62 @@ export default function LyricStyleControls({ prefs, onApply }: LyricStyleProps) 
         </div>
       </div>
 
-      {/* 歌词时间校准：嵌入 offset 仍不准时整体平移高亮时机 */}
-      <LyricOffsetControl offset={prefs.offset} onApply={(v) => onApply({ offset: v })} />
+      {/* 本曲歌词时间校准：嵌入 offset 仍不准时整体平移高亮时机（按歌曲存） */}
+      <LyricOffsetControl />
 
       <p className="lyric-menu-tip">解锁后可拖动歌词浮窗到任意位置</p>
     </div>
   )
 }
 
-/** 歌词时间校准滑块（偏移 -5s ~ +5s，步进 0.1s）。 */
-export function LyricOffsetControl({
-  offset,
-  onApply,
-}: {
-  offset: number
-  onApply: (v: number) => void
-}) {
+/**
+ * 本曲歌词时间校准滑块（偏移 -5s ~ +5s，步进 0.1s）。
+ *
+ * 为什么按歌曲而不是全局：全局单值会让「校准一首带偏全部」——为翻唱版调好的
+ * +2s 会把其他本来准确的歌一起推歪。这里滑块只写**当前曲**的偏移；本曲没单独
+ * 校准过时，读到的仍是全局默认值（兼容旧存档，不迁移、不丢用户数据）。
+ *
+ * 没有在播歌曲时禁用并说明原因：校准是「对这首歌」的，脱离歌曲调它没有意义。
+ */
+export function LyricOffsetControl() {
+  const { currentSong } = usePlayer()
+  const key = currentSong ? keyOf(currentSong) : ''
+  const offset = useLyricOffset(key)
+  const isPerSong = hasLyricOffset(key)
+  const label =
+    offset > 0
+      ? `提前 ${offset.toFixed(1)}s`
+      : offset < 0
+        ? `延后 ${(-offset).toFixed(1)}s`
+        : '关闭'
   return (
     <div className="lyric-field">
       <label>
-        歌词校准{' '}
-        {offset > 0
-          ? `提前 ${offset.toFixed(1)}s`
-          : offset < 0
-            ? `延后 ${(-offset).toFixed(1)}s`
-            : '关闭'}
+        本曲校准 {label}
+        {!isPerSong && key && offset !== 0 && (
+          <em className="lyric-offset-hint">（沿用全局默认）</em>
+        )}
       </label>
-      <input
-        type="range"
-        min={-5}
-        max={5}
-        step={0.1}
-        value={offset}
-        onChange={(e) => onApply(Number(e.target.value))}
-      />
+      {key ? (
+        <>
+          <input
+            type="range"
+            min={-5}
+            max={5}
+            step={0.1}
+            value={offset}
+            aria-label="本曲歌词校准"
+            onChange={(e) => setLyricOffset(key, Number(e.target.value))}
+          />
+          {isPerSong && (
+            <button type="button" className="seg" onClick={() => clearLyricOffset(key)}>
+              清除本曲校准
+            </button>
+          )}
+        </>
+      ) : (
+        <p className="lyric-offset-empty">播放歌曲后可校准本曲</p>
+      )}
     </div>
   )
 }

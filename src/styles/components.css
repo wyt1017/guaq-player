@@ -925,6 +925,20 @@
   margin-top: 2px;
 }
 
+/* 本曲校准：标签里的「沿用全局默认」弱化显示，不与主标签抢视觉层级 */
+.lyric-offset-hint {
+  font-style: normal;
+  font-size: var(--fs-2xs);
+  color: var(--text-dim);
+}
+
+/* 无在播歌曲时的说明：与 .lyric-menu-tip 同一套弱化文字，但左对齐跟表单走 */
+.lyric-offset-empty {
+  font-size: var(--fs-2xs);
+  color: var(--text-dim);
+  margin: 0;
+}
+
 /* ── 视图切换标签上的数量角标 ───────────────────────────────────────── */
 
 .tab-count {

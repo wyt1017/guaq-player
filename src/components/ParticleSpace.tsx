@@ -18,7 +18,7 @@ import {
 import { formatTime, keyOf, usePlayer, usePosition } from '../hooks/usePlayer'
 import { PLAY_MODE_LABEL } from '../lib/playMode'
 import type { PlayMode } from '../hooks/usePlayer'
-import { useLyricPrefs } from '../hooks/useLyricPrefs'
+import { useLyricOffset } from '../hooks/useLyricPrefs'
 import { useParticlePrefs } from '../hooks/useParticlePrefs'
 import { DEFAULT_PARAMS } from '../lib/particle/types'
 import Scrubber from './Scrubber'
@@ -79,7 +79,8 @@ export default function ParticleSpace({ onExit }: Props) {
     favorites,
   } = usePlayer()
   const position = usePosition()
-  const { lyricPrefs } = useLyricPrefs()
+  // 校准偏移按歌曲取（本曲没单独校准过才回退全局值），与页内歌词/桌面浮窗同源
+  const lyricOffset = useLyricOffset(currentSong ? keyOf(currentSong) : '')
   const { prefs, update } = useParticlePrefs()
 
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -223,7 +224,7 @@ export default function ParticleSpace({ onExit }: Props) {
           ref={lyricsRef}
           lines={lyrics}
           position={position}
-          offset={lyricPrefs.offset}
+          offset={lyricOffset}
           onSeek={seek}
           placeholder={placeholder}
         />

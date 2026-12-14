@@ -41,7 +41,10 @@
     "db:check": "node scripts/db-check.mjs",
     "update:verify": "node scripts/update-verify.mjs",
     "release:version": "node scripts/release-version.mjs",
-    "sync:verify": "node scripts/sync-throttle-verify.mjs"
+    "sync:verify": "node scripts/sync-throttle-verify.mjs",
+    "sleep:verify": "node scripts/sleep-timer-verify.mjs",
+    "crossfade:verify": "node scripts/crossfade-verify.mjs",
+    "lyric:verify": "node scripts/lyric-offset-verify.mjs"
   },
   "dependencies": {
     "@meting/core": "^1.6.1",
