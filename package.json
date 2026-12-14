@@ -44,7 +44,8 @@
     "sync:verify": "node scripts/sync-throttle-verify.mjs",
     "sleep:verify": "node scripts/sleep-timer-verify.mjs",
     "crossfade:verify": "node scripts/crossfade-verify.mjs",
-    "lyric:verify": "node scripts/lyric-offset-verify.mjs"
+    "lyric:verify": "node scripts/lyric-offset-verify.mjs",
+    "cache:verify": "node scripts/media-cache-verify.mjs"
   },
   "dependencies": {
     "@meting/core": "^1.6.1",

@@ -41,9 +41,13 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 // ── 本地音频文件服务 ───────────────────────────────────────────────
-// 只允许读 audio-cache 目录内的 .mp3，其余一律 403。
+// 只允许读 audio-cache 目录内的 .mp3 / .flac，其余一律 403。
+// 后缀必须与 audioCache.audioCachePath 的落盘口径一致：标准/320k 档写 .mp3、
+// 无损档写 .flac。只认 .mp3 时无损档会「落盘成功却恒 403」——第一次播放走标准档
+// 兜底看不出问题，第二次命中无损缓存就必失败。
+// 导出仅为 scripts/media-cache-verify.mjs 能断言这条白名单（主进程无其他调用方）。
 
-function localAudioAllowed(path: string): boolean {
+export function localAudioAllowed(path: string): boolean {
   // 每次调用现取缓存目录（getAudioCacheDir 惰性求值，见 audioCache.ts 的说明）：
   // 若缓存成模块常量，dev 期 setPath 改 userData 后会与真实写盘目录不一致，
   // 导致「文件明明落地了却一律 403」。
@@ -51,7 +55,8 @@ function localAudioAllowed(path: string): boolean {
   const target = resolvePath(path)
   // 防目录穿越：必须严格落在缓存目录内，且不能只靠前缀相似（xx-evil 目录）
   if (target !== base && !target.startsWith(base + sep)) return false
-  return extname(target).toLowerCase() === '.mp3'
+  const ext = extname(target).toLowerCase()
+  return ext === '.mp3' || ext === '.flac'
 }
 
 /**

@@ -339,6 +339,11 @@ async function acceptCandidate(
 ): Promise<{ url: string; via: string } | null> {
   if (!c.url) return null
   const url = normalizeCandidateUrl(c.url)
+  // SSRF 复检必须**无条件**先做，且只在这一处做（isPreviewClip 不再重复）：
+  // 直链来自上游 / 中继，可能被投毒或劫持成内网地址。旧实现把它放在 isPreviewClip 内部，
+  // 于是「上游自带 size（不发 HEAD）」与「时长未知（提前放行）」两条路都会整段跳过它 ——
+  // 候选会被原样交给主进程，对着内网 / 云元数据地址直接发请求。
+  if (!(await assertPublicTarget(url))) return null
   const preview =
     c.size && c.size > 0
       ? isPreviewSize(c.size, durationSec, c.br)
@@ -739,11 +744,9 @@ export function isPreviewSize(len: number, durationSec: number, brKbps = 0): boo
 // 返回 true = 片段，应弃用并尝试下一个候选源。
 async function isPreviewClip(url: string, durationSec: number, brKbps = 0): Promise<boolean> {
   // 时长未知时无从判定，直接放行（与 isPreviewSize 的保守策略一致）。
+  // ⚠️ 这里**不再**做 SSRF 复检：它已无条件前移到唯一调用方 acceptCandidate。
+  // 留在这里反而危险 —— 这条早退会让复检整段失效（时长未知的歌直接被放行）。
   if (!durationSec || durationSec <= 0) return false
-  // 直链由上游返回，但仍要防「上游被投毒 / 中继被劫持」把内网地址塞进来：
-  // 发起 HEAD 前对解析后的地址复检，内网目标一律视为不可用（返回 true = 弃用）。
-  // 放在时长判定之后，避免为「本就无需体检」的候选多付一次 DNS 解析。
-  if (!(await assertPublicTarget(url))) return true
   let len: number
   try {
     const ctrl = new AbortController()

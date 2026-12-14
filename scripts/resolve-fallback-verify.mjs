@@ -373,6 +373,51 @@ try {
     ok(r.body.via === 'gdstudio-retry', 'via=gdstudio-retry', JSON.stringify(r.body))
     ok(r.ms < 3900, '不被慢的同名重搜拖住（< 3.9s）', `${r.ms}ms`)
   }
+
+  // ─────────────────────────────────────────────────────────────
+  section('⑦ SSRF 复检：内网 / 云元数据直链必须被拒（size 路径与时长未知路径）')
+  {
+    // 7a：上游自带 size（gdstudio）→ 旧实现直接走 isPreviewSize、不发 HEAD，
+    //     也就整段跳过了 assertPublicTarget，内网地址会被原样交给主进程下载
+    useRoute((url, method) => {
+      if (url.includes('/eapi/song/enhance/player/url')) return jsonRes({ data: [{ url: '' }] })
+      if (url.includes('/eapi/cloudsearch/pc')) return jsonRes({ result: { songs: [] } })
+      if (url.includes('gdstudio'))
+        return jsonRes({
+          url: 'https://169.254.169.254/latest/meta-data',
+          br: 320,
+          size: 11_000_000,
+        })
+      if (method === 'HEAD') return headRes(11_000_000)
+      return statusRes(404)
+    })
+    const a = await requestUrl({ id: '6001', ...SONG })
+    ok(
+      countCalls((c) => c.url.includes('gdstudio')) > 0,
+      'gdstudio 通道确实被问到（否则下面两条是空断言）',
+    )
+    ok(!a.body.url, '带 size 的内网直链不被采用', JSON.stringify(a.body))
+    ok(countCalls((c) => c.url.includes('169.254.169.254')) === 0, '未对云元数据地址发起任何请求')
+
+    // 7b：时长未知（duration=0）→ 旧实现在 isPreviewClip 开头直接放行，同样跳过复检
+    useRoute((url, method) => {
+      if (url.includes('/eapi/song/enhance/player/url'))
+        return jsonRes({
+          data: [{ url: 'http://127.0.0.1:8080/full.mp3', size: 5_000_000, br: 128000 }],
+        })
+      if (url.includes('/eapi/cloudsearch/pc')) return jsonRes({ result: { songs: [] } })
+      if (url.includes('gdstudio')) return jsonRes({})
+      if (method === 'HEAD') return headRes(5_000_000)
+      return statusRes(404)
+    })
+    const b = await requestUrl({ id: '6002', name: SONG.name, artist: SONG.artist, duration: '0' })
+    ok(
+      countCalls((c) => c.url.includes('/eapi/song/enhance/player/url')) > 0,
+      'eapi 通道确实被问到（否则下面两条是空断言）',
+    )
+    ok(!b.body.url, '时长未知时的内网直链不被采用', JSON.stringify(b.body))
+    ok(countCalls((c) => c.url.includes('127.0.0.1')) === 0, '未对本机地址发起任何请求')
+  }
 } finally {
   rmSync(tmp, { recursive: true, force: true })
 }
