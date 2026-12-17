@@ -135,7 +135,219 @@ check('5 人月耗 < 1200 点（按 32 点/次）', () => {
   assert.ok(points < 1200, `5 人月耗 ${points} 点，超过 1200`)
 })
 
-// ── 5) 收尾 ──
+// ── 5) 资料行失败语义（useCloudSync.syncNow）──
+// 日数据成功即算同步成功并写 lastSync；pushProfile 抛错或返回 {ok:false} 只记录、不提示；
+// 日数据失败仍不写 lastSync、不调用资料行。用 esbuild 把真实 hook 打包，仅 mock 外部依赖。
+console.log('5) 资料行失败语义')
+
+const hookOutfile = path.join(dir, 'useCloudSync.mjs')
+await build({
+  entryPoints: [path.join(root, 'src/hooks/useCloudSync.ts')],
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  target: 'node20',
+  outfile: hookOutfile,
+  logLevel: 'silent',
+  define: { 'import.meta.env.DEV': 'false' },
+  plugins: [
+    {
+      name: 'mock-deps',
+      setup(b) {
+        const mocks = {
+          react: `
+            export function useState(init) {
+              let v = typeof init === 'function' ? init() : init
+              globalThis.__hookState = v
+              const set = (n) => {
+                v = typeof n === 'function' ? n(v) : n
+                globalThis.__hookState = v
+              }
+              return [v, set]
+            }
+            export function useRef(v) { return { current: v } }
+            export function useCallback(fn) { return fn }
+            export function useEffect() {}
+          `,
+          'lib/cloud': `export function cloudBridge() { return globalThis.__bridge }`,
+          'lib/playStats': `
+            export function getAllDailyRows(limit) {
+              globalThis.__lastWindow = limit
+              return (globalThis.__rows ?? []).slice(-limit)
+            }
+            export function getTodayRow() { return globalThis.__todayRow ?? { day: '2026-12-01', seconds: 0, plays: 0, songs: 0, hours: {} } }
+          `,
+          'lib/accountScope': `export function scopedKey(k) { return k }`,
+        }
+        b.onResolve({ filter: /^react$/ }, () => ({ path: 'react', namespace: 'mock' }))
+        b.onResolve({ filter: /^\.\.\/lib\/(cloud|playStats|accountScope)$/ }, (a) => ({
+          path: 'lib/' + a.path.split('/').pop(),
+          namespace: 'mock',
+        }))
+        b.onLoad({ filter: /.*/, namespace: 'mock' }, (a) => ({
+          contents: mocks[a.path],
+          loader: 'js',
+        }))
+      },
+    },
+  ],
+})
+
+const { useCloudSync } = await import(pathToFileURL(hookOutfile).href)
+const LAST_SYNC_KEY = 'guaq.cloud.lastSync'
+
+function installStorage() {
+  const m = new Map()
+  globalThis.localStorage = {
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k),
+  }
+  return m
+}
+
+/** 跑一次真实 syncNow，收集返回值 / lastSync / 提示 / 日志 */
+async function runSync({ lastSync = null, bridge, rows }) {
+  const storage = installStorage()
+  if (lastSync !== null) storage.set(LAST_SYNC_KEY, String(lastSync))
+  globalThis.__bridge = bridge
+  globalThis.__rows = rows
+  globalThis.__lastWindow = null
+  globalThis.__hookState = null
+  const warns = []
+  const origWarn = console.warn
+  const origDebug = console.debug
+  console.warn = (...a) => warns.push(a.map(String).join(' '))
+  console.debug = () => {}
+  try {
+    const hook = useCloudSync({ loggedIn: true })
+    const res = await hook.syncNow()
+    return {
+      res,
+      lastSync: storage.has(LAST_SYNC_KEY) ? Number(storage.get(LAST_SYNC_KEY)) : null,
+      warns,
+      state: globalThis.__hookState,
+      window: globalThis.__lastWindow,
+    }
+  } finally {
+    console.warn = origWarn
+    console.debug = origDebug
+  }
+}
+
+const ROWS = [{ day: '2026-12-01', seconds: 60, plays: 1, songs: 1, hours: {} }]
+const okBackfill = async () => ({ ok: true, status: 201, data: { uploaded: 1 } })
+
+async function checkAsync(name, fn) {
+  try {
+    await fn()
+    pass++
+  } catch (e) {
+    failures.push(`${name}: ${e.message}`)
+  }
+}
+
+await checkAsync('资料行抛错：日数据成功 → 写 lastSync、返回 ok、无错误提示', async () => {
+  let profileCalled = 0
+  const r = await runSync({
+    lastSync: NOW - 30 * DAY_MS,
+    rows: ROWS,
+    bridge: {
+      backfill: okBackfill,
+      pushProfile: async () => {
+        profileCalled++
+        throw new Error('profile down')
+      },
+    },
+  })
+  assert.equal(r.res.ok, true)
+  assert.equal(r.res.error, undefined)
+  assert.equal(r.state.lastError, null)
+  assert.equal(profileCalled, 1)
+  assert.ok(r.lastSync !== null && r.lastSync > 0, 'lastSync 应已写入')
+  assert.equal(r.warns.length, 1)
+  assert.match(r.warns[0], /资料行/)
+})
+
+await checkAsync('资料行返回 ok:false：日数据成功 → 写 lastSync、返回 ok、无错误提示', async () => {
+  const r = await runSync({
+    lastSync: NOW - 30 * DAY_MS,
+    rows: ROWS,
+    bridge: {
+      backfill: okBackfill,
+      pushProfile: async () => ({ ok: false, status: 500, error: 'rls denied' }),
+    },
+  })
+  assert.equal(r.res.ok, true)
+  assert.equal(r.res.error, undefined)
+  assert.equal(r.state.lastError, null)
+  assert.ok(r.lastSync !== null && r.lastSync > 0, 'lastSync 应已写入')
+  assert.equal(r.warns.length, 1)
+  assert.match(r.warns[0], /资料行/)
+})
+
+await checkAsync('资料行正常：不产生告警日志', async () => {
+  const r = await runSync({
+    lastSync: NOW - 30 * DAY_MS,
+    rows: ROWS,
+    bridge: {
+      backfill: okBackfill,
+      pushProfile: async () => ({ ok: true, status: 200 }),
+    },
+  })
+  assert.equal(r.res.ok, true)
+  assert.equal(r.warns.length, 0)
+  assert.ok(r.lastSync !== null && r.lastSync > 0)
+})
+
+await checkAsync('日数据失败：不写 lastSync、返回失败、不调用资料行', async () => {
+  let profileCalled = 0
+  const oldLastSync = NOW - 30 * DAY_MS
+  const r = await runSync({
+    lastSync: oldLastSync,
+    rows: ROWS,
+    bridge: {
+      backfill: async () => ({ ok: false, status: 500, error: 'backfill boom' }),
+      pushProfile: async () => {
+        profileCalled++
+        return { ok: true, status: 200 }
+      },
+    },
+  })
+  assert.equal(r.res.ok, false)
+  assert.equal(r.res.error, 'backfill boom')
+  assert.equal(r.state.lastError, 'backfill boom')
+  assert.equal(r.lastSync, oldLastSync, '日数据失败不应改写 lastSync')
+  assert.equal(profileCalled, 0)
+})
+
+await checkAsync('日数据失败（首次，原本无 lastSync）：仍不写 lastSync', async () => {
+  const r = await runSync({
+    lastSync: null,
+    rows: ROWS,
+    bridge: {
+      backfill: async () => ({ ok: false, status: 500, error: 'backfill boom' }),
+      pushProfile: async () => ({ ok: true, status: 200 }),
+    },
+  })
+  assert.equal(r.res.ok, false)
+  assert.equal(r.lastSync, null)
+})
+
+await checkAsync('实际间隔 30 天 → 传给 getAllDailyRows 的窗口为 31', async () => {
+  const r = await runSync({
+    lastSync: Date.now() - 30 * DAY_MS,
+    rows: ROWS,
+    bridge: {
+      backfill: okBackfill,
+      pushProfile: async () => ({ ok: true, status: 200 }),
+    },
+  })
+  assert.equal(r.res.ok, true)
+  assert.equal(r.window, 31)
+})
+
+// ── 6) 收尾 ──
 await rm(dir, { recursive: true, force: true })
 
 console.log('\n' + '-'.repeat(70))

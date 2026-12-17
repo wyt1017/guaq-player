@@ -229,8 +229,17 @@ export function useCloudSync({
         }
         // ② 资料行：另一张表。PostgREST 一个端点只能写一张表，只能独立请求 ——
         //    但它落在同一个已唤醒的实例里，是热请求（约 1 点），可以忽略。
-        //    这一路失败不算整体失败：日数据已经写进去了，资料行下次会跟着补。
-        await bridge.pushProfile({ favoritesCount, playlistsCount })
+        //    这一路失败**只记录、不提示**：日数据已经写进去了，资料行下次会跟着补；
+        //    返回 {ok:false} 与抛错同样按失败处理，都不能否定已成功的日数据同步，
+        //    更不能阻止写 lastSync（否则下次启动会重发整段日数据）。
+        try {
+          const profileRes = await bridge.pushProfile({ favoritesCount, playlistsCount })
+          if (!profileRes?.ok) {
+            console.warn('[dbg] 资料行上报失败：', profileRes?.error ?? '未知错误')
+          }
+        } catch (e) {
+          console.warn('[dbg] 资料行上报异常：', e instanceof Error ? e.message : String(e))
+        }
 
         // 窗口时间点无条件写入：即使这次一行日数据都没有（刚注册还没听歌）也要写，
         // 否则下次启动又被当成「首次」，退化成每次开机都发一轮。
