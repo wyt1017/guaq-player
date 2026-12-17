@@ -75,12 +75,18 @@
   border: 1px solid var(--glass-stroke);
   background: var(--glass-fill);
   backdrop-filter: blur(var(--glass-blur));
--webkit-backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
 }
 
-.ui-card-sm { padding: var(--sp-3); }
-.ui-card-md { padding: var(--sp-4); }
-.ui-card-lg { padding: var(--sp-5); }
+.ui-card-sm {
+  padding: var(--sp-3);
+}
+.ui-card-md {
+  padding: var(--sp-4);
+}
+.ui-card-lg {
+  padding: var(--sp-5);
+}
 
 .ui-card-head {
   display: flex;
@@ -138,9 +144,21 @@
     transform 0.12s var(--ease);
 }
 
-.ui-btn-sm { height: var(--ctl-sm); padding: 0 10px; font-size: var(--fs-sm); }
-.ui-btn-md { height: var(--ctl-md); padding: 0 14px; font-size: var(--fs-sm); }
-.ui-btn-lg { height: var(--ctl-lg); padding: 0 18px; font-size: var(--fs-md); }
+.ui-btn-sm {
+  height: var(--ctl-sm);
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-sm);
+}
+.ui-btn-md {
+  height: var(--ctl-md);
+  padding: 0 var(--sp-3);
+  font-size: var(--fs-sm);
+}
+.ui-btn-lg {
+  height: var(--ctl-lg);
+  padding: 0 var(--sp-4);
+  font-size: var(--fs-md);
+}
 
 .ui-btn:active:not(:disabled) {
   transform: scale(0.98);
@@ -271,7 +289,7 @@
   height: 26px;
   padding: 0 10px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   background: transparent;
   font-size: var(--fs-xs);
   color: var(--text-low);
@@ -298,6 +316,36 @@
 
 .ui-segmented button.on .ui-seg-count {
   color: var(--text-mid);
+}
+
+/* 胶囊变体（搜索页平台筛选）：保留迁移前的胶囊底与计数角标观感，取值全部走令牌 */
+.ui-segmented--pill {
+  gap: var(--sp-1);
+  padding: var(--sp-1);
+  border-radius: var(--r-pill);
+}
+
+.ui-segmented--pill button {
+  height: auto;
+  padding: var(--sp-1) var(--sp-3);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-sm);
+  font-weight: 450;
+}
+
+.ui-segmented--pill button.on {
+  background: var(--glass-fill-hi);
+}
+
+.ui-segmented--pill .ui-seg-count {
+  padding: 0 var(--sp-1);
+  border-radius: var(--r-pill);
+  background: var(--glass-fill);
+}
+
+.ui-segmented--pill button.on .ui-seg-count {
+  color: var(--text-hi);
+  background: color-mix(in srgb, var(--guaq-primary) 30%, transparent);
 }
 
 /* ── 空态 ─────────────────────────────────────────────────────────── */

@@ -111,35 +111,22 @@
   gap: 14px;
 }
 
-.settings-card {
-  padding: 16px 18px;
-  border-radius: 16px;
-}
-
-.settings-card-head {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin-bottom: 12px;
-}
-
-.settings-card-title {
+/* 设置分组卡片已迁到 ui/Card（.ui-card）：这里只保留设置页的排版差异，
+   玻璃底、圆角、内边距全部来自 Card 的令牌样式，不再重复声明。 */
+.settings-card .ui-card-title {
   display: flex;
   align-items: center;
-  gap: 7px;
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-hi);
+  gap: var(--sp-2);
+  font-size: var(--fs-md);
 }
 
-.settings-card-title svg {
-  color: color-mix(in srgb, var(--guaq-primary) 80%, #fff);
+.settings-card .ui-card-title svg {
+  color: color-mix(in srgb, var(--guaq-primary) 80%, var(--text-hi));
 }
 
-.settings-card-desc {
+.settings-card .ui-card-desc {
   margin: 0;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   line-height: 1.55;
   color: var(--text-dim);
 }
@@ -147,16 +134,16 @@
 .settings-card-body {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--sp-3);
   min-width: 0;
 }
 
 .settings-card-foot {
   display: flex;
   justify-content: flex-end;
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-3);
+  border-top: 1px solid color-mix(in srgb, var(--text-hi) 6%, transparent);
 }
 
 .settings-note {
@@ -397,8 +384,8 @@
 }
 
 /* 窄窗：分类导航改为横向滚动条。
-   860 是「左侧导航 + 右侧内容」还能舒服并排的下限；再窄就把导航横过来。 */
-@media (max-width: 860px) {
+   900 是「左侧导航 + 右侧内容」还能舒服并排的下限；再窄就把导航横过来。 */
+@media (max-width: 900px) {
   .settings-body {
     flex-direction: column;
   }
@@ -442,7 +429,7 @@
   }
 }
 
-@media (max-width: 560px) {
+@media (max-width: 720px) {
   .set-row {
     flex-direction: column;
     align-items: stretch;

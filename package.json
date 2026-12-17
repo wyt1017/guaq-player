@@ -12,7 +12,7 @@
     "build:renderer": "tsc -b && vite build",
     "build": "npm run build:renderer && npm run build:electron",
     "preview": "vite preview",
-    "check": "tsc -b --noEmit && node node_modules/typescript/bin/tsc -p tsconfig.electron.json --noEmit",
+    "check": "tsc -b --noEmit && node node_modules/typescript/bin/tsc -p tsconfig.electron.json --noEmit && node scripts/token-verify.mjs",
     "lint": "eslint .",
     "format:check": "prettier . --check",
     "format": "prettier . --write",
@@ -41,7 +41,8 @@
     "db:check": "node scripts/db-check.mjs",
     "update:verify": "node scripts/update-verify.mjs",
     "release:version": "node scripts/release-version.mjs",
-    "sync:verify": "node scripts/sync-throttle-verify.mjs"
+    "sync:verify": "node scripts/sync-throttle-verify.mjs",
+    "tokens:verify": "node scripts/token-verify.mjs"
   },
   "dependencies": {
     "@meting/core": "^1.6.1",

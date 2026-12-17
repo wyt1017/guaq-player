@@ -8,7 +8,7 @@
 
 .app {
   position: relative;
-  z-index: 1;
+  z-index: var(--z-raised-1);
   height: 100dvh;
   display: flex;
   flex-direction: column;
@@ -17,7 +17,7 @@
 
 .app-main {
   position: relative;
-  z-index: 1;
+  z-index: var(--z-raised-1);
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -118,7 +118,7 @@
 .titlebar-now,
 .win-ctrls {
   position: relative;
-  z-index: 1;
+  z-index: var(--z-raised-1);
 }
 
 .titlebar-brand {
@@ -411,7 +411,7 @@
   gap: 20px;
 }
 
-@media (max-width: 1240px) {
+@media (max-width: 1200px) {
   .np {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
@@ -496,7 +496,7 @@
 
 .np-meta {
   position: relative;
-  z-index: 2;
+  z-index: var(--z-raised-2);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -601,7 +601,7 @@
      内部的弹出层（桌面歌词设置菜单、音量条）会被一并关进来，若不抬到 .np-meta 之上，
      透明的唱片信息区会覆盖菜单左半边 —— 表现为色块看得见却点不动。
      z-index 作用于 flex 子项，无需额外定位。 */
-  z-index: 3;
+  z-index: var(--z-raised-3);
   display: flex;
   flex-direction: column;
   gap: 15px;
@@ -704,7 +704,7 @@
     opacity 0.2s ease,
     transform 0.2s ease,
     visibility 0.2s;
-  z-index: 30;
+  z-index: var(--z-dropdown);
 }
 
 .np-volume:hover .vol-pop,
@@ -798,7 +798,7 @@
   flex-direction: column;
   gap: 10px;
   border-radius: 14px;
-  z-index: 40;
+  z-index: var(--z-sticky);
   background: rgba(20, 20, 34, 0.9);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
 }
@@ -1149,7 +1149,7 @@
 
 .search-results {
   position: relative;
-  z-index: 1;
+  z-index: var(--z-raised-1);
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -1554,7 +1554,7 @@
 
 .sidebar-list {
   position: relative;
-  z-index: 1;
+  z-index: var(--z-raised-1);
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -1590,7 +1590,7 @@
   background: var(--guaq-primary);
   box-shadow: 0 0 10px color-mix(in srgb, var(--guaq-primary) 55%, transparent);
   pointer-events: none;
-  z-index: 2;
+  z-index: var(--z-raised-2);
 }
 
 .row.drop-before::after {
@@ -1881,52 +1881,6 @@
   padding: 2px 2px 0;
 }
 
-.sf-tabs {
-  display: flex;
-  gap: 6px;
-  padding: 4px;
-  border-radius: 99px;
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid rgba(255, 255, 255, 0.06);
-}
-
-.sf-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 13px;
-  border-radius: 99px;
-  font-size: 12.5px;
-  font-weight: 450;
-  color: var(--text-low);
-  transition:
-    color 0.2s var(--ease),
-    background-color 0.2s var(--ease);
-}
-
-.sf-tab:hover {
-  color: var(--text-mid);
-}
-
-.sf-tab.on {
-  color: var(--text-hi);
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.sf-count {
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-  padding: 0 5px;
-  border-radius: 99px;
-  color: var(--text-dim);
-  background: rgba(255, 255, 255, 0.07);
-}
-
-.sf-tab.on .sf-count {
-  color: var(--text-hi);
-  background: color-mix(in srgb, var(--guaq-primary) 30%, transparent);
-}
-
 /* 多来源徽章：中性灰，悬停显示各平台，避免每行挤多个色块 */
 .src-badge.src-multi {
   color: var(--text-mid);
@@ -1947,7 +1901,7 @@
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
-  z-index: 40;
+  z-index: var(--z-sticky);
   min-width: 190px;
   max-height: 246px;
   overflow-y: auto;
@@ -2021,7 +1975,7 @@
 }
 
 .row:focus-within {
-  z-index: 5;
+  z-index: var(--z-raised-5);
 }
 
 /* ── 收藏页歌单 chips ──────────────────────────────────────────────── */
@@ -2844,7 +2798,7 @@
 
 /* 窄窗降级：并排卡片改为纵向堆叠，榜单三栏 → 两栏 → 一栏。
    1180px 是「趋势 + 时段」并排还能各自留出 380px 的临界点。 */
-@media (max-width: 1180px) {
+@media (max-width: 1200px) {
   .stats-row-charts,
   .stats-row-focus {
     grid-template-columns: minmax(0, 1fr);
@@ -2856,7 +2810,7 @@
 
 /* 数字卡单独一档：1120px 时 4 栏每栏仍有 247px，「35 小时 40 分钟」排得下，
    提前降到 2 栏会让每张卡右边空出一大片（反而更「空」）。960px 才降。 */
-@media (max-width: 960px) {
+@media (max-width: 900px) {
   .stats-kpi {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2903,7 +2857,7 @@
   flex-direction: column;
   gap: 8px;
   border-radius: 14px;
-  z-index: 40;
+  z-index: var(--z-sticky);
   background: rgba(20, 20, 34, 0.92);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
 }
@@ -3224,7 +3178,7 @@
 /* 7 个 tab 后的宽度兜底：900px 以下走既有的「只留图标」降级，
    但在 900~1180 这一段文字标签仍显示，需要在溢出前先收紧一档。
    实测 7 个 tab（4 字标签）+ 品牌 + 播放信息 ≈ 1120px，故阈值取 1180。 */
-@media (max-width: 1180px) {
+@media (max-width: 1200px) {
   .titlebar-tabs {
     gap: 6px;
   }
@@ -3671,7 +3625,7 @@
 .gate-modal {
   position: fixed;
   inset: 0;
-  z-index: 80;
+  z-index: var(--z-modal);
   display: flex;
   padding: 16px;
 }
@@ -3714,7 +3668,7 @@
   position: absolute;
   top: 10px;
   right: 10px;
-  z-index: 2;
+  z-index: var(--z-raised-2);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3743,7 +3697,7 @@
 .confirm-mask {
   position: fixed;
   inset: 0;
-  z-index: 400;
+  z-index: var(--z-toast);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -4024,7 +3978,7 @@
   bottom: 26px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 60;
+  z-index: var(--z-overlay);
   display: flex;
   align-items: center;
   gap: 9px;
@@ -4136,7 +4090,7 @@
   position: absolute;
   /* 略微外扩，避免在 22px 内边距处出现一条硬边 */
   inset: -6px -10px 0;
-  z-index: -1;
+  z-index: var(--z-below);
   border-radius: 22px;
   background: linear-gradient(
     180deg,
@@ -4227,36 +4181,36 @@ html[data-bg-mode='cover'] .app-main::before {
   bottom: 74px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 61;
+  z-index: var(--z-overlay-top);
   width: min(520px, calc(100vw - 96px));
-  padding: 12px 14px;
-  border-radius: 14px;
-  font-size: 12.5px;
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
   line-height: 1.45;
-  color: var(--text-hi, #eef2f8);
-  background: rgba(12, 12, 20, 0.86);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42);
+  color: var(--text-hi);
+  background: color-mix(in srgb, var(--ink-2) 86%, transparent);
+  border: 1px solid var(--glass-stroke-hi);
+  box-shadow: 0 12px 34px color-mix(in srgb, var(--ink-0) 42%, transparent);
   animation: ps-in 0.22s ease-out;
 }
 
 .ub-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 
 .ub-badge {
   flex: none;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  color: #b9c6ff;
-  background: rgba(120, 140, 255, 0.22);
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-xs);
+  color: color-mix(in srgb, var(--guaq-primary) 35%, var(--text-hi));
+  background: color-mix(in srgb, var(--guaq-primary) 22%, transparent);
 }
 
 .ub-ver {
-  font-size: 13.5px;
+  font-size: var(--fs-md);
   font-weight: 600;
   /* 版本号用等宽数字，避免 1.9.0 / 1.10.0 宽度跳动 */
   font-variant-numeric: tabular-nums;
@@ -4264,8 +4218,8 @@ html[data-bg-mode='cover'] .app-main::before {
 
 .ub-from {
   margin-left: auto;
-  font-size: 12px;
-  color: var(--text-mid, #9fa8ba);
+  font-size: var(--fs-sm);
+  color: var(--text-mid);
   font-variant-numeric: tabular-nums;
 }
 
@@ -4277,25 +4231,25 @@ html[data-bg-mode='cover'] .app-main::before {
   height: 20px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
-  color: var(--text-mid, #9fa8ba);
+  border-radius: var(--r-sm);
+  color: var(--text-mid);
   background: transparent;
   cursor: pointer;
 }
 
 .ub-close:hover {
-  color: var(--text-hi, #eef2f8);
-  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-hi);
+  background: var(--glass-fill-hi);
 }
 
 .ub-notes {
-  margin: 8px 0 0;
-  padding-left: 15px;
-  color: var(--text-mid, #9fa8ba);
+  margin: var(--sp-2) 0 0;
+  padding-left: var(--sp-4);
+  color: var(--text-mid);
 }
 
 .ub-notes li {
-  margin: 2px 0;
+  margin: var(--sp-1) 0;
   /* 单行截断：说明可能很长，浮层不该被撑高 */
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4303,39 +4257,39 @@ html[data-bg-mode='cover'] .app-main::before {
 }
 
 .ub-force {
-  margin: 8px 0 0;
-  font-size: 12px;
-  color: #ffd7a8;
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-sm);
+  color: var(--warn-text);
 }
 
 .ub-error {
-  margin: 8px 0 0;
-  font-size: 12px;
-  color: #ffd7d7;
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-sm);
+  color: var(--danger-text);
 }
 
 .ub-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 10px;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
 }
 
 .ub-dl {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 12px;
-  border-radius: 9px;
-  border: 1px solid rgba(140, 160, 255, 0.42);
-  background: rgba(120, 140, 255, 0.22);
-  color: #e8ecff;
-  font-size: 12.5px;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-3);
+  border-radius: var(--r-sm);
+  border: 1px solid color-mix(in srgb, var(--guaq-primary) 42%, transparent);
+  background: color-mix(in srgb, var(--guaq-primary) 22%, transparent);
+  color: var(--text-hi);
+  font-size: var(--fs-sm);
   cursor: pointer;
 }
 
 .ub-dl:hover:not(:disabled) {
-  background: rgba(120, 140, 255, 0.34);
+  background: color-mix(in srgb, var(--guaq-primary) 34%, transparent);
 }
 
 .ub-dl:disabled {
@@ -4344,15 +4298,15 @@ html[data-bg-mode='cover'] .app-main::before {
 }
 
 .ub-later {
-  padding: 5px 10px;
-  border-radius: 9px;
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-sm);
   border: 0;
   background: transparent;
-  color: var(--text-mid, #9fa8ba);
-  font-size: 12.5px;
+  color: var(--text-mid);
+  font-size: var(--fs-sm);
   cursor: pointer;
 }
 
 .ub-later:hover {
-  color: var(--text-hi, #eef2f8);
+  color: var(--text-hi);
 }

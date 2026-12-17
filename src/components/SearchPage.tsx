@@ -8,9 +8,10 @@ import PageHeader from './ui/PageHeader'
 import Notice from './ui/Notice'
 import EmptyState from './ui/EmptyState'
 import Button from './ui/Button'
+import Segmented from './ui/Segmented'
 
 type Status = 'idle' | 'loading' | 'done' | 'error'
-type SourceFilter = 'all' | Song['source']
+type SourceFilter = 'all' | NonNullable<Song['source']>
 
 const HISTORY_KEY = 'guaq:search-history'
 const HISTORY_MAX = 12
@@ -401,31 +402,20 @@ export default function SearchPage() {
 
       {status === 'done' && (
         <div className="search-filterbar">
-          <div className="sf-tabs" role="tablist" aria-label="按平台筛选">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={filter === 'all'}
-              className={`sf-tab${filter === 'all' ? ' on' : ''}`}
-              onClick={() => setFilter('all')}
-            >
-              全部
-              <span className="sf-count">{merged.length}</span>
-            </button>
-            {SOURCE_LIST.map((src) => (
-              <button
-                key={src}
-                type="button"
-                role="tab"
-                aria-selected={filter === src}
-                className={`sf-tab${filter === src ? ' on' : ''}`}
-                onClick={() => setFilter(src)}
-              >
-                {filterLabel(src)}
-                <span className="sf-count">{counts[src] ?? 0}</span>
-              </button>
-            ))}
-          </div>
+          <Segmented<SourceFilter>
+            className="ui-segmented--pill"
+            ariaLabel="按平台筛选"
+            value={filter}
+            onChange={setFilter}
+            options={[
+              { value: 'all', label: '全部', count: merged.length },
+              ...SOURCE_LIST.map((src) => ({
+                value: src,
+                label: filterLabel(src),
+                count: counts[src] ?? 0,
+              })),
+            ]}
+          />
           {/* 播放全部：队列 = 当前展示的这批结果（切了平台筛选就只播该平台那些），
               口径与列表、角标保持一致——用 merged 播会让人以为「筛选没生效」。
               零结果时不渲染（此时给个灰按钮只是噪音）。 */}

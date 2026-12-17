@@ -134,10 +134,22 @@
   --ctl-lg: 40px;
   --ctl-xl: 56px;
 
-  /* 层级 */
+  /* 层级：语义层（base/sticky/overlay/modal/toast）+ 局部层叠档（raised/below）。
+     局部档保留迁移前的数值，避免一次性合并改变既有叠放顺序；
+     新增浮层请优先使用语义层。 */
+  --z-below: -1;
   --z-base: 0;
+  --z-raised-1: 1;
+  --z-raised-2: 2;
+  --z-raised-3: 3;
+  --z-raised-4: 4;
+  --z-raised-5: 5;
+  --z-raised-6: 6;
+  --z-raised-7: 7;
+  --z-dropdown: 30;
   --z-sticky: 40;
   --z-overlay: 60;
+  --z-overlay-top: 61;
   --z-modal: 80;
   --z-toast: 400;
 
@@ -296,7 +308,7 @@ input {
 .guaq-bg {
   position: fixed;
   inset: 0;
-  z-index: 0;
+  z-index: var(--z-base);
   pointer-events: none;
   background: var(--ink-0);
   overflow: hidden;
@@ -751,7 +763,7 @@ html[data-bg-mode='custom'] .tab.on {
   translate: -50% -50%;
   border-radius: 50%;
   object-fit: cover;
-  z-index: 2;
+  z-index: var(--z-raised-2);
   box-shadow:
     0 0 0 1px rgba(255, 255, 255, 0.14),
     0 6px 22px rgba(0, 0, 0, 0.5);
@@ -765,7 +777,7 @@ html[data-bg-mode='custom'] .tab.on {
   height: 38%;
   translate: -50% -50%;
   border-radius: 50%;
-  z-index: 2;
+  z-index: var(--z-raised-2);
   background: linear-gradient(140deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.02));
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
@@ -821,7 +833,7 @@ html[data-bg-mode='custom'] .tab.on {
 /* 唱针：贴在唱片右上，播放时轻微摆动 */
 .tonearm {
   position: absolute;
-  z-index: 3;
+  z-index: var(--z-raised-3);
   pointer-events: none;
   transform-origin: 92% 12%;
   transition: transform 0.8s var(--ease);
@@ -1302,7 +1314,7 @@ html[data-bg-mode='custom'] .tab.on {
    ========================================================================= */
 .row {
   position: relative;
-  z-index: 1;
+  z-index: var(--z-raised-1);
   display: flex;
   align-items: center;
   gap: 13px;
@@ -1449,7 +1461,7 @@ html[data-bg-mode='custom'] .tab.on {
    ========================================================================= */
 .page {
   position: relative;
-  z-index: 1;
+  z-index: var(--z-raised-1);
   /* flex:1 + min-width:0 缺一不可：.app-main 是 flex 行容器，`.page` 作为
      它的子项默认 flex:0 1 auto —— 宽度会退化成「内容的最大内容宽」，
      实测 1414px 的窗口里只占 1009px，右侧一大片空白（统计页「只占一半」的根因）。
