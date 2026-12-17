@@ -198,6 +198,22 @@ export default function SearchPage() {
   // 去重合并后的结果（filter=all 用）；按平台过滤时从该集合里挑
   const merged = useMemo(() => dedupeSongs(rawResults), [rawResults])
 
+  /**
+   * 相关性过滤：上游搜索**永不返回空**（酷我/网易对不存在的歌名照样返回几十上百首
+   * 无关曲目），所以必须按关键词过滤掉不相关结果，而不是全部展示。
+   * 匹配范围：歌曲标题或歌手名包含搜索词（忽略大小写与首尾空格），
+   * 这样搜索歌手名时不会把整页清空。
+   */
+  const matched = useMemo(() => {
+    const kw = keyword.trim().toLowerCase()
+    if (!kw) return merged
+    return merged.filter((s) => {
+      const title = (s.name ?? '').toLowerCase()
+      const artists = (s.artists ?? '').toLowerCase()
+      return title.includes(kw) || artists.includes(kw)
+    })
+  }, [merged, keyword])
+
   const commitHistory = (kw: string) => {
     setHistory((prev) => {
       const next = [kw, ...prev.filter((h) => h !== kw)].slice(0, HISTORY_MAX)
@@ -266,45 +282,24 @@ export default function SearchPage() {
       })
   }
 
-  // 当前展示列表：按 filter 决定
+  // 当前展示列表：先按相关性过滤，再按平台 filter 决定
   const results = useMemo(() => {
-    if (filter === 'all') return merged
-    return merged.filter((s) =>
+    if (filter === 'all') return matched
+    return matched.filter((s) =>
       (s.sources ?? [{ source: s.source }]).some((x) => x.source === filter),
     )
-  }, [merged, filter])
+  }, [matched, filter])
 
-  // 各平台命中数（用于筛选 tab 角标）
+  // 各平台命中数（用于筛选 tab 角标；与展示列表一致，只统计匹配项）
   const counts = useMemo(() => {
     const c: Record<string, number> = { netease: 0, tencent: 0, kugou: 0 }
-    for (const s of merged) {
+    for (const s of matched) {
       for (const x of s.sources ?? [{ source: s.source ?? 'netease' }]) {
         if (x.source) c[x.source] = (c[x.source] ?? 0) + 1
       }
     }
     return c
-  }, [merged])
-
-  /**
-   * 「其实没搜到」判定。
-   *
-   * 上游搜索**永不返回空**（酷我/网易对不存在的歌名照样返回几十上百首无关曲目），
-   * 所以空态永远不触发，界面只写「共 N 首」——用户搜一个不存在的歌名，看到的是
-   * 一屏不相干的结果，还以为是自己没找对。
-   *
-   * 只做**提示**、不过滤结果：过滤会误杀「搜歌手名」这类合法场景（曲名里当然不含
-   * 歌手名）。判定标准是「关键词按空格切词后，所有词都能在 曲名+歌手 里找到」，
-   * 一条都不满足才认为没有匹配。
-   */
-  const noMatch = useMemo(() => {
-    if (merged.length === 0) return false
-    const tokens = keyword.trim().toLowerCase().split(/\s+/).filter(Boolean)
-    if (tokens.length === 0) return false
-    return !merged.some((s) => {
-      const hay = `${s.name}${s.artists ?? ''}`.toLowerCase()
-      return tokens.every((t) => hay.includes(t))
-    })
-  }, [merged, keyword])
+  }, [matched])
 
   // 搜索结果虚拟滚动：results 可能上百行，只挂载可视区，滚动更顺、首屏更快
   const resultsRef = useRef<HTMLDivElement>(null)
@@ -408,7 +403,7 @@ export default function SearchPage() {
             value={filter}
             onChange={setFilter}
             options={[
-              { value: 'all', label: '全部', count: merged.length },
+              { value: 'all', label: '全部', count: matched.length },
               ...SOURCE_LIST.map((src) => ({
                 value: src,
                 label: filterLabel(src),
@@ -437,21 +432,13 @@ export default function SearchPage() {
       {status === 'done' && results.length > 0 && (
         <p className="search-count">
           {filter === 'all'
-            ? `共 ${merged.length} 首`
-            : `${filterLabel(filter)} ${results.length} 首 / 全部 ${merged.length} 首`}
+            ? `共 ${matched.length} 首`
+            : `${filterLabel(filter)} ${results.length} 首 / 全部 ${matched.length} 首`}
           {/* 各平台覆盖数：一首歌可能同时在多个平台，故三项之和会大于总数，
               文案写成「覆盖」而非分项拆解，避免读成 20+50+30≠72 的算术错误 */}
           <span className="search-count-sub">
             各平台覆盖：{counts.netease} 网易云 · {counts.tencent} QQ · {counts.kugou} 酷狗
           </span>
-        </p>
-      )}
-
-      {/* 「共 N 首」可能全是无关结果（上游搜索永不返回空，见 noMatch 注释）：
-          这里明说「没找到该关键词」，避免把一屏不相干的歌读成「搜索成功了」。 */}
-      {status === 'done' && results.length > 0 && noMatch && (
-        <p className="search-nomatch" role="status">
-          没有匹配「{keyword.trim()}」的歌曲，下面是各平台的相关结果
         </p>
       )}
 

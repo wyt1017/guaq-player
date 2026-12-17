@@ -526,7 +526,7 @@
   font-size: var(--fs-sm);
   color: var(--text-dim);
   max-width: 100%;
-  margin-top: -var(--sp-1);
+  margin-top: calc(var(--sp-1) * -1);
 }
 
 .np-tags {
@@ -1795,7 +1795,7 @@
 
 .search-count {
   flex: none;
-  margin-top: -var(--sp-2);
+  margin-top: calc(var(--sp-2) * -1);
   padding: 0 calc(var(--sp-1) * 2.5);
   font-size: var(--fs-sm);
   letter-spacing: 0.02em;
@@ -1807,15 +1807,6 @@
   display: block;
   margin-top: calc(var(--sp-1) * 0.5);
   color: color-mix(in srgb, var(--text-dim) 78%, transparent);
-}
-
-/* 有结果但没有一条匹配关键词：上游搜索永不返回空，不点明会让人以为「搜到了」 */
-.search-nomatch {
-  flex: none;
-  margin-top: -var(--sp-1);
-  padding: 0 calc(var(--sp-1) * 2.5);
-  font-size: var(--fs-sm);
-  color: var(--text-mid);
 }
 
 /* ── 搜索结果平台筛选条 ─────────────────────────────────────────── */
