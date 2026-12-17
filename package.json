@@ -27,6 +27,7 @@
     "daily:verify": "node scripts/daily-verify.mjs",
     "daily:e2e": "node scripts/daily-e2e.mjs",
     "stats:verify": "node scripts/stats-verify.mjs",
+    "search:verify": "node scripts/search-filter-verify.mjs",
     "migrate:verify": "node scripts/verify-migration.mjs",
     "spectrum:verify": "node scripts/spectrum-verify.mjs",
     "play:verify": "node scripts/playback-race-verify.mjs",

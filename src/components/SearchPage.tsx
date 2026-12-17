@@ -2,6 +2,7 @@ import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2, Play, Search, SearchX, X } from 'lucide-react'
 import { isNonVocalTitle, keyOf, normalizeTitle, SOURCE_LIST, usePlayer } from '../hooks/usePlayer'
 import type { Song } from '../hooks/usePlayer'
+import { filterSongsByKeyword } from '../lib/searchFilter'
 import SongRow from './SongRow'
 import ListSkeleton from './ListSkeleton'
 import PageHeader from './ui/PageHeader'
@@ -28,6 +29,8 @@ const HISTORY_MAX = 12
  */
 interface SearchCache {
   keyword: string
+  /** 已提交的搜索词：相关性过滤只认它，输入框实时变化不影响旧结果 */
+  submittedKeyword: string
   rawResults: Song[]
   filter: SourceFilter
   status: Status
@@ -182,6 +185,11 @@ export default function SearchPage() {
   const { searchSongs, playSong, playList, favorites, toggleFavorite } = usePlayer()
   // 初始值来自上次离开时的缓存：切 tab 回来不用重新输入关键词、不用重搜。
   const [keyword, setKeyword] = useState(() => readSearchCache()?.keyword ?? '')
+  // 已提交搜索词：runSearch 成功发起时写入；过滤结果只认它，不跟输入框实时同步。
+  // 旧缓存没有该字段时回退到 keyword（与迁移前行为一致）。
+  const [submittedKeyword, setSubmittedKeyword] = useState(
+    () => readSearchCache()?.submittedKeyword ?? readSearchCache()?.keyword ?? '',
+  )
   const [rawResults, setRawResults] = useState<Song[]>(() => readSearchCache()?.rawResults ?? [])
   const [status, setStatus] = useState<Status>(() => readSearchCache()?.status ?? 'idle')
   // 平台筛选：默认「全部」展示去重合并结果；切到单平台时回退该平台原始结果
@@ -201,18 +209,13 @@ export default function SearchPage() {
   /**
    * 相关性过滤：上游搜索**永不返回空**（酷我/网易对不存在的歌名照样返回几十上百首
    * 无关曲目），所以必须按关键词过滤掉不相关结果，而不是全部展示。
-   * 匹配范围：歌曲标题或歌手名包含搜索词（忽略大小写与首尾空格），
-   * 这样搜索歌手名时不会把整页清空。
+   * 口径：关键词按空白拆 token，所有 token 都要在「标题 + 歌手名」组合中命中
+   * （忽略大小写与首尾空格）；基准是**已提交的搜索词**，输入框实时变化不会重滤旧结果。
    */
-  const matched = useMemo(() => {
-    const kw = keyword.trim().toLowerCase()
-    if (!kw) return merged
-    return merged.filter((s) => {
-      const title = (s.name ?? '').toLowerCase()
-      const artists = (s.artists ?? '').toLowerCase()
-      return title.includes(kw) || artists.includes(kw)
-    })
-  }, [merged, keyword])
+  const matched = useMemo(
+    () => filterSongsByKeyword(merged, submittedKeyword),
+    [merged, submittedKeyword],
+  )
 
   const commitHistory = (kw: string) => {
     setHistory((prev) => {
@@ -252,6 +255,8 @@ export default function SearchPage() {
     const kw = raw.trim()
     if (!kw) return
     setKeyword(kw)
+    // 提交时才更新过滤基准：输入框后续再改字，不会重滤这批旧结果
+    setSubmittedKeyword(kw)
     setFilter('all')
     setStatus('loading')
     const my = ++seq.current
@@ -309,12 +314,13 @@ export default function SearchPage() {
   useEffect(() => {
     searchCache = {
       keyword,
+      submittedKeyword,
       rawResults,
       filter,
       status,
       scrollTop: scrollPos.current,
     }
-  }, [keyword, rawResults, filter, status])
+  }, [keyword, submittedKeyword, rawResults, filter, status])
 
   // 卸载时补记最后一次滚动位置：滚动本身不触发重渲染，不能只靠上面的 effect。
   useEffect(() => {
@@ -338,6 +344,7 @@ export default function SearchPage() {
             // 清空输入时回到空闲态并丢弃在途请求，展示搜索历史
             if (!v.trim()) {
               seq.current++
+              setSubmittedKeyword('')
               setRawResults([])
               setFilter('all')
               setStatus('idle')
@@ -479,8 +486,8 @@ export default function SearchPage() {
             icon={<SearchX size={22} strokeWidth={2} />}
             title={
               filter === 'all'
-                ? `没找到「${keyword.trim()}」相关的歌曲`
-                : `${filterLabel(filter)}没有收录「${keyword.trim()}」`
+                ? `没找到「${submittedKeyword.trim() || keyword.trim()}」相关的歌曲`
+                : `${filterLabel(filter)}没有收录「${submittedKeyword.trim() || keyword.trim()}」`
             }
             desc={filter === 'all' ? '换个关键词，或去其他平台看看' : '其他平台可能有这首歌'}
             action={
@@ -492,6 +499,7 @@ export default function SearchPage() {
                     // 清空输入并聚焦，用户不用再找输入框
                     seq.current++
                     setKeyword('')
+                    setSubmittedKeyword('')
                     setRawResults([])
                     setFilter('all')
                     setStatus('idle')
