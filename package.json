@@ -12,7 +12,7 @@
     "build:renderer": "tsc -b && vite build",
     "build": "npm run build:renderer && npm run build:electron",
     "preview": "vite preview",
-    "check": "tsc -b --noEmit && node node_modules/typescript/bin/tsc -p tsconfig.electron.json --noEmit && node scripts/token-verify.mjs",
+    "check": "tsc -b --noEmit && node node_modules/typescript/bin/tsc -p tsconfig.electron.json --noEmit && node scripts/token-verify.mjs --base auto",
     "lint": "eslint .",
     "format:check": "prettier . --check",
     "format": "prettier . --write",

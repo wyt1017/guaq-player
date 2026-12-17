@@ -145,10 +145,14 @@ async function resolveKuwo(q: MetaQuery, deps: SourceDeps): Promise<MetaHit | nu
   const { name, artist } = q
   const durationSec = q.duration
   if (!name) return null
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), KUWO_TIMEOUT_MS)
+  let timer: ReturnType<typeof setTimeout> | null = null
   try {
     const text = await searchKuwo(name, artist)
+    // searchKuwo 自带独立的 8s 超时与 AbortController；直链/HEAD 阶段在搜索完成后
+    // 重新开始计时。否则搜索耗时接近上限时，后续 anti.s/HEAD 会直接拿到已中止的
+    // signal —— 明明搜到了候选，却静默判成「酷我没结果」。
+    const ctrl = new AbortController()
+    timer = setTimeout(() => ctrl.abort(), KUWO_TIMEOUT_MS)
 
     // 伪 JSON：切成「每条记录一段」。
     //
@@ -230,7 +234,7 @@ async function resolveKuwo(q: MetaQuery, deps: SourceDeps): Promise<MetaHit | nu
     // 超时/网络异常/解析异常：静默降级
     return null
   } finally {
-    clearTimeout(timer)
+    if (timer) clearTimeout(timer)
   }
 }
 

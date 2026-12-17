@@ -331,7 +331,7 @@
   align-items: center;
   gap: calc(var(--sp-1) * 0.5);
   flex: none;
-  margin-right: -calc(var(--sp-1) * 2.5);
+  margin-right: calc(var(--sp-1) * -2.5);
 }
 
 .win-ctrls button {
@@ -1567,7 +1567,7 @@
   display: grid;
   place-items: center;
   width: 12px;
-  margin-left: -calc(var(--sp-1) * 1.25);
+  margin-left: calc(var(--sp-1) * -1.25);
   color: var(--text-dim);
   opacity: 0.35;
   cursor: grab;
