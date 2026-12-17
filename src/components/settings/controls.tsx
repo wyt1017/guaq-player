@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import Card from '../ui/Card'
 
 /**
  * 设置页基础控件。
@@ -20,17 +21,19 @@ interface SettingsCardProps {
 /** 设置分组卡片：标题 + 说明 + 内容 + 可选底部操作 */
 export function SettingsCard({ title, desc, icon, children, foot }: SettingsCardProps) {
   return (
-    <section className="settings-card glass-soft">
-      <header className="settings-card-head">
-        <h2 className="settings-card-title">
+    <Card
+      className="settings-card"
+      title={
+        <>
           {icon}
           {title}
-        </h2>
-        {desc && <p className="settings-card-desc">{desc}</p>}
-      </header>
+        </>
+      }
+      desc={desc}
+    >
       <div className="settings-card-body">{children}</div>
       {foot && <footer className="settings-card-foot">{foot}</footer>}
-    </section>
+    </Card>
   )
 }
 

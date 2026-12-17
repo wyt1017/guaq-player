@@ -91,7 +91,8 @@ export function audioCachePath(
  * `.part`（下载中的临时文件）刻意不算：它不是可播放的缓存。
  */
 export function isCacheAudioFile(name: string): boolean {
-  return name.endsWith('.mp3') || name.endsWith('.flac')
+  const lower = name.toLowerCase()
+  return lower.endsWith('.mp3') || lower.endsWith('.flac')
 }
 
 /** 缓存文件是否可用：存在且非空才算命中，避免上次写一半的残留被当成有效缓存 */
@@ -322,7 +323,8 @@ export async function clearStalePart(file: string): Promise<void> {
 
 /**
  * 统计缓存占用（字节）与文件数，供「释放缓存」界面展示。
- * 只算 .mp3 / .flac，与 enforceCacheLimit 的统计口径保持一致（.part 是临时文件，不算数）。
+ * 只算 .mp3 / .flac（isCacheAudioFile），与 enforceCacheLimit 的统计口径保持一致
+ * （.part 是临时文件，不算数）。
  */
 export async function getCacheUsage(): Promise<{ bytes: number; count: number }> {
   try {
@@ -365,7 +367,8 @@ export async function releaseAudioCache(): Promise<{ bytes: number; count: numbe
   try {
     const entries = await readdir(dir)
     for (const f of entries) {
-      // 音频（.mp3 / .flac）与 .part 一并回收；其余非缓存文件不碰，避免误删用户/系统放进来的东西
+      // 音频缓存（.mp3 / .flac）与 .part 一并回收；其余非缓存文件不碰，
+      // 避免误删用户/系统放进来的东西
       if (!isCacheAudioFile(f) && !f.endsWith('.part')) continue
       const file = join(dir, f)
       // 在播曲与其 .part 跳过：中断当前播放的代价远大于回收这点空间

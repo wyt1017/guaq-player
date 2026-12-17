@@ -6,6 +6,9 @@ import { coverUrl } from '../lib/mediaUrl'
 import { PLAY_MODE_LABEL } from '../lib/playMode'
 import { matchShortcut } from '../lib/shortcuts'
 import { useConfirm } from '../hooks/useConfirm'
+import EmptyState from './ui/EmptyState'
+import Button from './ui/Button'
+import IconButton from './ui/IconButton'
 
 /** 侧栏面板：播放队列。列表项可点击切歌；支持多选批量删除与一键清空。 */
 export default function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }) {
@@ -190,49 +193,29 @@ export default function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }) 
         {list.length > 0 &&
           (multi ? (
             <>
-              <button
-                type="button"
-                className="icon-btn ghost"
-                title="全选"
-                aria-label="全选"
-                onClick={toggleSelectAll}
-              >
+              <IconButton label="全选" title="全选" onClick={toggleSelectAll}>
                 <Check size={14} strokeWidth={2} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn ghost"
+              </IconButton>
+              <IconButton
+                label="删除选中"
                 title="删除选中"
-                aria-label="删除选中"
                 disabled={selectedCount === 0}
                 onClick={() => void deleteSelected()}
               >
                 <Trash2 size={14} strokeWidth={2} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn ghost"
-                title="退出多选"
-                aria-label="退出多选"
-                onClick={exitMulti}
-              >
+              </IconButton>
+              <IconButton label="退出多选" title="退出多选" onClick={exitMulti}>
                 <X size={14} strokeWidth={2} />
-              </button>
+              </IconButton>
             </>
           ) : (
             <>
               <button type="button" className="sidebar-clear" onClick={() => void clearAll()}>
                 清空
               </button>
-              <button
-                type="button"
-                className="icon-btn ghost"
-                title="多选删除"
-                aria-label="多选删除"
-                onClick={enterMulti}
-              >
+              <IconButton label="多选删除" title="多选删除" onClick={enterMulti}>
                 <ListChecks size={14} strokeWidth={2} />
-              </button>
+              </IconButton>
             </>
           ))}
       </div>
@@ -289,12 +272,14 @@ export default function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }) 
         {list.length === 0 ? (
           // 空态必须给一个能点的下一步：原文案「去搜索页添加歌曲」是纯文本，
           // 用户得自己回到顶部那排图标里找（体验审查 U2-5）。
-          <div className="empty-block">
-            <p className="sidebar-empty">列表还是空的</p>
-            <button type="button" className="empty-act" onClick={onOpenSearch}>
-              去搜索页找歌
-            </button>
-          </div>
+          <EmptyState
+            title="列表还是空的"
+            action={
+              <Button size="sm" variant="secondary" onClick={onOpenSearch}>
+                去搜索页找歌
+              </Button>
+            }
+          />
         ) : (
           list.map((s, i) => {
             const k = keyOf(s)

@@ -55,10 +55,7 @@ try {
 
   // ── 1. 几何层（纯函数）──────────────────────────────────────────
   const entry = join(tmp, 'geometry.ts')
-  writeFileSync(
-    entry,
-    `export * from '${root.replace(/\\/g, '/')}/electron/miniGeometry.ts'`,
-  )
+  writeFileSync(entry, `export * from '${root.replace(/\\/g, '/')}/electron/miniGeometry.ts'`)
   const outfile = join(tmp, 'geometry.mjs')
   await build({
     entryPoints: [entry],
@@ -133,23 +130,11 @@ try {
 
   // ⑥ 停靠侧偏好：有左用左、没左用右；偏好侧当前没有空白时**退到第一个候选**
   //    （不是隐藏——汽水 getPreferredCandidate 就是 ?? cachedCandidates[0]）
-  eq(
-    '默认偏好：有左用左',
-    G.defaultPreferredSide([rightCand, wide]),
-    'left',
-  )
+  eq('默认偏好：有左用左', G.defaultPreferredSide([rightCand, wide]), 'left')
   eq('默认偏好：无左用右', G.defaultPreferredSide([rightCand]), 'right')
   eq('默认偏好：都没有 → undefined', G.defaultPreferredSide([]), undefined)
-  eq(
-    '偏好右侧但只有左候选 → 退到左候选',
-    G.preferredCandidate([wide], 'right')?.side,
-    'left',
-  )
-  eq(
-    '偏好侧存在时优先用它',
-    G.preferredCandidate([wide, rightCand], 'right')?.side,
-    'right',
-  )
+  eq('偏好右侧但只有左候选 → 退到左候选', G.preferredCandidate([wide], 'right')?.side, 'left')
+  eq('偏好侧存在时优先用它', G.preferredCandidate([wide, rightCand], 'right')?.side, 'right')
 
   // ⑦ 12 DIP 重定位阈值：y/宽/高变了必动；同侧边缘差在阈值内不动
   const cur = { x: 15, y: 816, width: 485, height: 48 }
@@ -165,11 +150,7 @@ try {
     G.shouldRepositionDocked(cur, { ...cur, x: cur.x + 25 }, 'left', SF),
     true,
   )
-  eq(
-    '宽度变了必动',
-    G.shouldRepositionDocked(cur, { ...cur, width: 486 }, 'left', SF),
-    true,
-  )
+  eq('宽度变了必动', G.shouldRepositionDocked(cur, { ...cur, width: 486 }, 'left', SF), true)
   eq('y 变了必动', G.shouldRepositionDocked(cur, { ...cur, y: 817 }, 'left', SF), true)
   eq(
     '右侧看右缘：差 10DIP 不动',
@@ -256,7 +237,11 @@ try {
 
   // ⑩ 拖拽把手：22 DIP × sf；窗口比把手还窄时整窗可拖
   const winRect = { x: 0, y: 816, width: 485, height: 48 }
-  eq('把手内（左 27.5px 以内）判为拖动区', G.pointInDragRegion({ x: 20, y: 840 }, winRect, SF), true)
+  eq(
+    '把手内（左 27.5px 以内）判为拖动区',
+    G.pointInDragRegion({ x: 20, y: 840 }, winRect, SF),
+    true,
+  )
   eq('把手外不是拖动区', G.pointInDragRegion({ x: 60, y: 840 }, winRect, SF), false)
   eq('窗口外不是拖动区', G.pointInDragRegion({ x: 20, y: 900 }, winRect, SF), false)
   // 只有窗口物理宽度小于「22DIP×sf」时，min() 才会让把手覆盖整窗。
@@ -348,16 +333,18 @@ try {
   /**
    * 从 `  xxx: {` 这一层对象里抽方法名。
    * 只认 4 空格缩进的 `name: (`，避免把深层嵌套的字段也算进来。
+   *
+   * 先把 CRLF 归一成 LF：本仓库没有 .gitattributes，Windows 检出（core.autocrlf=true）
+   * 会让 d.ts 变成 CRLF，而下面的锚点串写的是 `\n  mini: {\n` —— 一换行就匹配不到，
+   * 整个 preload↔d.ts 契约断言直接失效（曾经就这样静默跳过）。
    */
   function extractObjectMethods(source, key) {
-    // 先把 CRLF 归一成 LF：src/electron-env.d.ts 是 CRLF，而下面的锚点写死 `\n  key: {\n`，
-    // 不归一化就一个都匹配不到 —— 契约断言会被整段跳过（实测 dts=null，mini:verify 报 1 项未通过）。
-    const text = source.replace(/\r\n/g, '\n')
-    const start = text.indexOf(`\n  ${key}: {\n`)
+    const src = source.replace(/\r\n/g, '\n')
+    const start = src.indexOf(`\n  ${key}: {\n`)
     if (start < 0) return null
-    const end = text.indexOf('\n  }', start)
+    const end = src.indexOf('\n  }', start)
     if (end < 0) return null
-    const body = text.slice(start, end)
+    const body = src.slice(start, end)
     return [...body.matchAll(/^\s{4}(\w+)\s*:/gm)].map((m) => m[1])
   }
 
@@ -392,7 +379,15 @@ try {
 
     // 反查：preload 里只发给小窗的方法（如 onVariant/onHover）必须被小窗订阅，
     // 否则「主进程推了但没人收」会静默丢失（比如悬停态永远不出现）
-    const pushOnly = ['onUpdate', 'onLyrics', 'onClock', 'onMode', 'onTheme', 'onHover', 'onVariant']
+    const pushOnly = [
+      'onUpdate',
+      'onLyrics',
+      'onClock',
+      'onMode',
+      'onTheme',
+      'onHover',
+      'onVariant',
+    ]
     const notSubscribed = pushOnly.filter((m) => !used.includes(m))
     if (notSubscribed.length === 0) ok('主进程推送的通道小窗都有订阅')
     else fail('主进程推送的通道小窗都有订阅', `未订阅：${notSubscribed.join(',')}`)
@@ -436,7 +431,9 @@ try {
   const containerStart = mainHtml.indexOf('.container {')
   // 规则块里有中文注释，按固定字符窗口截会被注释吃掉，所以取到下一个 `}` 为界
   const containerRule =
-    containerStart < 0 ? '' : mainHtml.slice(containerStart, mainHtml.indexOf('}', containerStart) + 1)
+    containerStart < 0
+      ? ''
+      : mainHtml.slice(containerStart, mainHtml.indexOf('}', containerStart) + 1)
   if (!/background-color:\s*var\(--card-bg\)/.test(containerRule)) {
     fail('小窗容器有常驻底色', '非悬停态又会变成全透明（用户看不到播控）')
   } else if ((mainHtml.match(/--card-bg:/g) || []).length < 2) {
@@ -476,9 +473,7 @@ try {
           ok('插件层：空白格枚举不可用，跳过实机断言')
         } else {
           const cands = result.candidates
-          const bad = cands.filter(
-            (c) => c.side !== 'left' && c.side !== 'right',
-          )
+          const bad = cands.filter((c) => c.side !== 'left' && c.side !== 'right')
           if (bad.length === 0) ok('插件层：候选 side 只会是 left/right')
           else fail('插件层：候选 side 只会是 left/right', JSON.stringify(bad))
 

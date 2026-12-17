@@ -271,7 +271,11 @@ async function gdJson(path: string): Promise<Json | null> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await gdJsonOnce(path)
-    } catch {
+    } catch (e) {
+      // 只有 5xx 值得重试。此前这里 catch 了所有异常，于是**超时**（AbortError）
+      // 也被当成 5xx 退了 3 次 —— 8s×3 白等 24 秒，而注释写着「不对超时重试」。
+      // 5xx 由 gdJsonOnce 抛 `gdstudio HTTP 5xx`，按这条唯一特征区分。
+      if (!/gdstudio HTTP 5\d\d/.test(String(e))) return null
       if (attempt >= GDSTUDIO_RETRY) return null
       await new Promise((r) => setTimeout(r, GDSTUDIO_RETRY_DELAY_MS * (attempt + 1)))
     }
@@ -333,16 +337,31 @@ function normalizeCandidateUrl(url: string): string {
     .replace('://m8c.', '://m8.')
 }
 
+/**
+ * 取上游返回的 br 字段作为候选码率（kbps），缺失/异常时回落到 fallback。
+ *
+ * meting 的 netease urlDecode 已把 `data[0].br`（bps）折算成 kbps，故此处不再除 1000。
+ * 为什么不写死 fallback：候选码率直接决定体检的期望字节数（见 isPreviewSize），
+ * 写死一个与实际不符的值，会把完整音频误判成试听片段。
+ */
+function brKbpsOf(raw: unknown, fallback: number): number {
+  const n = Number(raw)
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : fallback
+}
+
 async function acceptCandidate(
   c: Candidate,
   durationSec: number,
 ): Promise<{ url: string; via: string } | null> {
   if (!c.url) return null
   const url = normalizeCandidateUrl(c.url)
-  // SSRF 复检必须**无条件**先做，且只在这一处做（isPreviewClip 不再重复）：
-  // 直链来自上游 / 中继，可能被投毒或劫持成内网地址。旧实现把它放在 isPreviewClip 内部，
-  // 于是「上游自带 size（不发 HEAD）」与「时长未知（提前放行）」两条路都会整段跳过它 ——
-  // 候选会被原样交给主进程，对着内网 / 云元数据地址直接发请求。
+  // SSRF 复检必须在这里无条件先做，且只在这一处做（isPreviewClip 不再重复）：
+  // 直链来自上游 / 中继，可能被投毒或劫持成内网地址。它必须**先于**下面的两道体检分支：
+  //   · 上游自带 size 时走「不发 HEAD」的快速通道；
+  //   · 时长为 0 时 isPreviewSize 直接放行（无法标定比例）。
+  // 这两条路都不会经过 isPreviewClip —— 旧实现把复检放在那里，等于形同虚设，
+  // 候选会被原样交给主进程 net.fetch 任意地址（含内网 / 云元数据）。
+  // 放在唯一入口上，后续再新增候选来源也不会漏。
   if (!(await assertPublicTarget(url))) return null
   const preview =
     c.size && c.size > 0
@@ -405,17 +424,22 @@ async function injahowUrl(id: string): Promise<string> {
  * id 经官方 eapi 225ms 就能给出完整音频；旧实现只问 gdstudio，gdstudio 空源时
  * 整首被误判为「取不到源」。官方 eapi 的受限曲仍可能只给试听，所以这里只负责
  * 取直链，是否可用仍交给统一的 isPreviewSize 体检。
+ *
+ * 同时带出上游实际码率：体检按它算期望字节数，写死 128 会误判（见 brKbpsOf）。
  */
-async function neteaseEapiUrl(id: string): Promise<string> {
+async function neteaseEapiUrl(id: string): Promise<{ url: string; br: number }> {
+  const miss = { url: '', br: 0 }
   try {
     const m = new Meting('netease')
     patchNetease(m)
     m.format(true)
     const raw = await withTimeout(m.url(id, 128))
-    const url = String((JSON.parse(raw) as Json)?.url || '')
-    return /^https?:\/\//.test(url) ? url : ''
+    const o = JSON.parse(raw) as Json
+    const url = String(o?.url || '')
+    if (!/^https?:\/\//.test(url)) return miss
+    return { url, br: brKbpsOf(o?.br, 128) }
   } catch {
-    return ''
+    return miss
   }
 }
 
@@ -742,6 +766,10 @@ export function isPreviewSize(len: number, durationSec: number, brKbps = 0): boo
 
 // ratio 低于阈值即判定为试听片段。
 // 返回 true = 片段，应弃用并尝试下一个候选源。
+//
+// 前置条件：**url 已通过 assertPublicTarget 复检**（唯一调用方 acceptCandidate 已完成）。
+// 不在此处再查一次，是因为该函数会对同一个候选多付一次 DNS 解析；而「候选地址必须
+// 是公网」这条约束已经收在 acceptCandidate 这个唯一入口上，新加候选来源也绕不过去。
 async function isPreviewClip(url: string, durationSec: number, brKbps = 0): Promise<boolean> {
   // 时长未知时无从判定，直接放行（与 isPreviewSize 的保守策略一致）。
   // ⚠️ 这里**不再**做 SSRF 复检：它已无条件前移到唯一调用方 acceptCandidate。
@@ -1308,9 +1336,10 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
     // 体检顺序与优先级完全不变（谁先通过谁被采用），只是不再为空等的渠道付时间；
     // 被跳过的渠道其请求本就已发出，不会造成额外上游负担。
     //
-    // 每条候选都携带自身**实际码率**：eapi/自研直链按 128，gdstudio 系取上游响应的
-    // 实际返回音质 —— 码率必须如实反映，否则体检会按错误期望字节数误判
-    // （见 isPreviewSize 注释）。gdstudio 还额外带上精确字节数，免去体检的 HEAD 往返。
+    // 每条候选都携带自身**实际码率**：eapi 取上游返回的 br（缺失回落请求值 128），
+    // 自研直链按 128，gdstudio 系取上游响应的实际返回音质 —— 码率必须如实反映，
+    // 否则体检会按错误期望字节数误判（见 isPreviewSize 注释）。
+    // gdstudio 还额外带上精确字节数，免去体检的 HEAD 往返。
     // gdstudio / injahow 都是网易云系中继，只对 netease 的歌曲 id 有效；
     // 对 tencent/kugou 的 mid/hash 只会白白多两次无效上游请求，故仅网易云开启
     // （非 netease 时对应 promise 已解析为空候选，下面的空值判断会跳过）。
@@ -1336,7 +1365,15 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
         // （实测踩过：误判成网易云风控，实际是腾讯侧取不到 vkey）。
         promise: eapiPromise.then((raw) => {
           try {
-            return { url: String((JSON.parse(raw) as Record<string, unknown>)?.url || ''), br: 128 }
+            const o = JSON.parse(raw) as Record<string, unknown>
+            return {
+              url: String(o?.url || ''),
+              // 码率取上游实际返回的 br（meting 的 netease urlDecode 已把 bps 换成 kbps）。
+              // 写死 128 会按错误期望字节数体检：上游实际给 64k 时 ratio 恰在阈值边界，
+              // 完整音频会被判成试听片段（已知高频模式「码率写死」）。缺失时回落到
+              // 本次请求的 128（eapi 请求参数就是 128）。
+              br: brKbpsOf(o?.br, 128),
+            }
           } catch {
             return { url: '', br: 128 }
           }
@@ -1451,9 +1488,12 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
           // 三条并发取直链后统一体检；命中即返回，不再发起 gdstudio 请求。
           const officialList = await Promise.all(
             batch.map(async (c) => {
-              const url = await neteaseEapiUrl(c.id)
-              return url
-                ? { candidate: c, source: { url, br: 128, via: 'netease-eapi-alt' } as Candidate }
+              const e = await neteaseEapiUrl(c.id)
+              return e.url
+                ? {
+                    candidate: c,
+                    source: { url: e.url, br: e.br, via: 'netease-eapi-alt' } as Candidate,
+                  }
                 : null
             }),
           )

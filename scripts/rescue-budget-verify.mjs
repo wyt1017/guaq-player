@@ -55,6 +55,7 @@ const MOCKS = {
   'mock:persistence': `
     export function saveQueue() {}
     export function saveVolume() {}
+    export function saveMode() {}
     export function loadQueue() { return [] }
     export function loadVolume() { return 1 }
   `,

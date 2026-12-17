@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react'
+import type { HTMLAttributes, ReactNode } from 'react'
 
-interface CardProps {
+interface CardProps extends Omit<HTMLAttributes<HTMLElement>, 'title'> {
   /** 卡片标题（可选）；有标题时自动加头部与分隔线 */
   title?: ReactNode
   /** 标题右侧的说明或动作 */
@@ -21,11 +21,10 @@ export default function Card({
   padding = 'md',
   className,
   children,
+  ...rest
 }: CardProps) {
   return (
-    <section
-      className={`ui-card ui-card-${padding}${className ? ` ${className}` : ''}`}
-    >
+    <section className={`ui-card ui-card-${padding}${className ? ` ${className}` : ''}`} {...rest}>
       {(title || actions) && (
         <header className="ui-card-head">
           <div className="ui-card-head-text">

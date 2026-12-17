@@ -15,7 +15,7 @@
 // 注意：真正的开销不是「请求次数」而是「唤醒数据库的次数」，所以自动上报只剩启动那一次。
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { cloudBridge } from '../lib/cloud'
-import { getAllDailyRows, getTodayRow } from '../lib/playStats'
+import { getAllDailyRows, getTodayRow, mergeCloudDaily } from '../lib/playStats'
 import { FIRST_SYNC_DAYS, shouldAutoSync, syncWindowDays } from '../lib/cloudSyncThrottle'
 import { scopedKey } from '../lib/accountScope'
 
@@ -31,8 +31,10 @@ import { scopedKey } from '../lib/accountScope'
  *   · **首次**（本地没有上次上报记录，含新注册、换设备）→ 立即上报，带 180 天历史。
  *     这一条不能省：否则新用户注册完要等一周才会出现在后台。
  *   · **之后** → 距上次成功上报不足 7 天就**什么都不做**（0 点、0 请求）；
- *     满 7 天才上报一次，并且把这几天的行**一次 POST 批量带上**（最多 8 天，
- *     一次请求就够，不必逐天发）。
+ *     满 7 天才上报一次，并且把这几天的行**一次 POST 批量带上**。窗口按实际间隔
+ *     动态计算（`ceil(间隔天数) + 1`，上限 180 天，见 syncWindowDays）：正常 7 天
+ *     间隔就是 8 个活跃天；连续离线/同步失败更久时自动扩窗，不会漏掉较早的活跃天。
+ *     窗口按「最后 N 个有播放记录的日子」截取，没打开应用的空档日本来就没有行，不占名额。
  *
  *   按 5 个用户、每人每月 4~5 次上报算 ≈ 690 点/月，占免费额度 23%。
  *
@@ -110,6 +112,61 @@ function writeLastSync(at: number): void {
   }
 }
 
+/**
+ * 已上报水位线（按账号分仓）。**只用于日志与诊断，不参与任何节流/窗口判断**。
+ * 记录最近一次成功上报实际覆盖到的活跃天范围，便于排查「某天有没有报上去」。
+ */
+const WATERMARK_KEY = 'guaq.cloud.watermark'
+
+export interface SyncWatermark {
+  /** 记录时间（毫秒） */
+  at: number
+  /** 触发路径：自动/手动批量同步、手动今日上报、手动历史回填 */
+  via: 'sync' | 'push' | 'backfill'
+  /** 本次请求的窗口大小（天数） */
+  windowDays: number
+  /** 本次实际覆盖的活跃天数 */
+  days: number
+  /** 覆盖到的最早日期（YYYY-MM-DD）；无日数据时为 null */
+  fromDay: string | null
+  /** 覆盖到的最新日期（YYYY-MM-DD）；无日数据时为 null */
+  toDay: string | null
+}
+
+/** 读取本地已上报水位线（诊断用；不存在/脏值返回 null） */
+export function readSyncWatermark(): SyncWatermark | null {
+  try {
+    const raw = localStorage.getItem(scopedKey(WATERMARK_KEY))
+    if (!raw) return null
+    const wm = JSON.parse(raw) as Partial<SyncWatermark>
+    if (!wm || typeof wm !== 'object') return null
+    if (wm.via !== 'sync' && wm.via !== 'push' && wm.via !== 'backfill') return null
+    return {
+      at: Number.isFinite(wm.at) ? Number(wm.at) : 0,
+      via: wm.via,
+      windowDays: Number.isFinite(wm.windowDays) ? Number(wm.windowDays) : 0,
+      days: Number.isFinite(wm.days) ? Number(wm.days) : 0,
+      fromDay: typeof wm.fromDay === 'string' ? wm.fromDay : null,
+      toDay: typeof wm.toDay === 'string' ? wm.toDay : null,
+    }
+  } catch {
+    return null
+  }
+}
+
+function writeWatermark(wm: SyncWatermark): void {
+  try {
+    localStorage.setItem(scopedKey(WATERMARK_KEY), JSON.stringify(wm))
+  } catch {
+    /* 仅诊断用，写不进去不影响上报结果 */
+  }
+}
+
+function fmtWatermark(wm: SyncWatermark): string {
+  const range = wm.days > 0 ? `${wm.fromDay}..${wm.toDay}` : '无日数据'
+  return `${wm.via} window=${wm.windowDays} days=${wm.days} range=${range}`
+}
+
 export interface CloudSyncState {
   /** 最近一次成功上报的时间戳 */
   lastPushAt: number | null
@@ -147,6 +204,9 @@ export function useCloudSync({
   const [state, setState] = useState<CloudSyncState>({ lastPushAt: null, lastError: null })
   const lastSig = useRef('')
   const busy = useRef(false)
+  // 登录后恢复听歌统计：本次运行只跑一次（收藏数变化会重跑自动同步 effect，不能连带重复拉取）
+  const restored = useRef(false)
+  const restorePromise = useRef<Promise<void>>(Promise.resolve())
 
   /**
    * 手动上报「今天」。
@@ -173,9 +233,20 @@ export function useCloudSync({
         const res = await bridge.pushDaily(row)
         if (res.ok) {
           lastSig.current = sig
+          const at = Date.now()
           // 手动同步也算一次成功上报：把 7 天窗口从现在重新计时
-          writeLastSync(Date.now())
-          setState({ lastPushAt: Date.now(), lastError: null })
+          writeLastSync(at)
+          const wm: SyncWatermark = {
+            at,
+            via: 'push',
+            windowDays: 1,
+            days: 1,
+            fromDay: row.day,
+            toDay: row.day,
+          }
+          writeWatermark(wm)
+          console.debug('[dbg] 已上报水位线：', fmtWatermark(wm))
+          setState({ lastPushAt: at, lastError: null })
           return { ok: true }
         }
         // 失败不改签名：下次手动上报会重试同一个值
@@ -208,14 +279,16 @@ export function useCloudSync({
       if (busy.current) return { ok: false, error: '正在同步中，请稍候' }
 
       const last = readLastSync()
+      const now = Date.now()
       // 首次不节流：新用户注册完那一刻就要能在后台看到，否则要等一周。
       // 被节流跳过算「成功」——数据本来就在云端，界面不该弹错误。
-      if (!force && !shouldAutoSync(last, Date.now())) return { ok: true, skipped: true }
+      if (!force && !shouldAutoSync(last, now)) return { ok: true, skipped: true }
 
       busy.current = true
       try {
-        // ① 日数据：首次补 180 天历史，之后只补窗口内的 8 天，一次 POST 带上
-        const rows = getAllDailyRows(syncWindowDays(last))
+        // ① 日数据：首次补 180 天历史，之后按实际间隔扩窗（上限 180 天），一次 POST 带上
+        const windowDays = syncWindowDays(last, now)
+        const rows = getAllDailyRows(windowDays)
         if (rows.length) {
           const res = await backfill(rows)
           if (!res.ok) {
@@ -226,15 +299,34 @@ export function useCloudSync({
         }
         // ② 资料行：另一张表。PostgREST 一个端点只能写一张表，只能独立请求 ——
         //    但它落在同一个已唤醒的实例里，是热请求（约 1 点），可以忽略。
-        //    这一路失败不算整体失败：日数据已经写进去了，资料行下次会跟着补。
-        await bridge.pushProfile({ favoritesCount, playlistsCount })
+        //    这一路失败**只记录、不提示**：日数据已经写进去了，资料行下次会跟着补；
+        //    返回 {ok:false} 与抛错同样按失败处理，都不能否定已成功的日数据同步，
+        //    更不能阻止写 lastSync（否则下次启动会重发整段日数据）。
+        try {
+          const profileRes = await bridge.pushProfile({ favoritesCount, playlistsCount })
+          if (!profileRes?.ok) {
+            console.warn('[dbg] 资料行上报失败：', profileRes?.error ?? '未知错误')
+          }
+        } catch (e) {
+          console.warn('[dbg] 资料行上报异常：', e instanceof Error ? e.message : String(e))
+        }
 
         // 窗口时间点无条件写入：即使这次一行日数据都没有（刚注册还没听歌）也要写，
         // 否则下次启动又被当成「首次」，退化成每次开机都发一轮。
-        writeLastSync(Date.now())
+        const at = Date.now()
+        writeLastSync(at)
+        const wm: SyncWatermark = {
+          at,
+          via: 'sync',
+          windowDays,
+          days: rows.length,
+          fromDay: rows[0]?.day ?? null,
+          toDay: rows[rows.length - 1]?.day ?? null,
+        }
+        writeWatermark(wm)
         lastSig.current = ''
-        setState({ lastPushAt: Date.now(), lastError: null })
-        console.debug('[dbg] 云端上报完成：', rows.length, '天')
+        setState({ lastPushAt: at, lastError: null })
+        console.debug('[dbg] 云端上报完成：', rows.length, '天；水位线', fmtWatermark(wm))
         return { ok: true, days: rows.length }
       } catch (e) {
         const error = e instanceof Error ? e.message : '上报失败'
@@ -247,6 +339,54 @@ export function useCloudSync({
     [loggedIn, favoritesCount, playlistsCount],
   )
 
+  /**
+   * 登录后从云端恢复听歌统计（日级合并，规则见 mergeCloudDaily）。
+   *
+   * 幂等：按天取并集、重叠天各指标取最大，重复执行结果一致；只增不减，
+   * 不会把本地未上报的数据清零，也不会让云端旧值覆盖本地更大的值。
+   * 失败只记日志，不弹错误（离线登录不该被恢复失败打扰）。
+   */
+  const restoreStats = useCallback(async (): Promise<void> => {
+    const bridge = cloudBridge()
+    const pull = bridge?.pull
+    if (!bridge || !pull) return
+    try {
+      const res = await pull()
+      if (!res.ok) {
+        console.warn('[dbg] 云端听歌统计恢复失败：', res.error ?? '未知错误')
+        return
+      }
+      const daily = res.data?.daily
+      if (!Array.isArray(daily) || daily.length === 0) return
+      const merged = mergeCloudDaily(daily)
+      if (merged.changed) {
+        console.debug(
+          '[dbg] 云端听歌统计已合并：新增',
+          merged.addedDays,
+          '天，更新',
+          merged.updatedDays,
+          '天',
+        )
+      }
+    } catch (e) {
+      console.warn('[dbg] 云端听歌统计恢复异常：', e instanceof Error ? e.message : String(e))
+    }
+  }, [])
+
+  // ① 恢复先于自动同步：先把云端日数据合并到本地（取最大值），再让首次同步把
+  //    合并后的结果推上去。否则首次同步可能先拿本地较小的值覆盖云端，恢复再拉
+  //    回来时云端的大值已经丢了。
+  useEffect(() => {
+    if (!loggedIn) {
+      restored.current = false
+      restorePromise.current = Promise.resolve()
+      return
+    }
+    if (!AUTO_PUSH || restored.current) return
+    restored.current = true
+    restorePromise.current = restoreStats()
+  }, [loggedIn, restoreStats])
+
   useEffect(() => {
     if (!loggedIn) {
       lastSig.current = ''
@@ -258,8 +398,17 @@ export function useCloudSync({
     // 自动上报唯一入口：首次立即发，之后满 7 天才发（见文件头「上报策略」）。
     // 用 setTimeout 延后一个宏任务：上报是网络副作用，没必要卡在首帧提交里；
     // 也避开「在 effect 里同步 setState」（上报成功会更新 lastPushAt 触发级联渲染）。
-    const timer = setTimeout(() => void syncNow(), 0)
-    return () => clearTimeout(timer)
+    // 必须等本次登录的恢复跑完再同步（见上一条 effect），避免两边互相覆盖。
+    let cancelled = false
+    const timer = setTimeout(() => {
+      void restorePromise.current.then(() => {
+        if (!cancelled) void syncNow()
+      })
+    }, 0)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
   }, [loggedIn, syncNow])
 
   /**
@@ -279,9 +428,20 @@ export function useCloudSync({
     const res = await bridge.backfill(rows)
     if (!res.ok) return { ok: false as const, error: res.error ?? '回填失败' }
     // 回填也算一次成功上报：窗口从此刻重新计时，避免紧接着又自动发一轮
-    writeLastSync(Date.now())
+    const at = Date.now()
+    writeLastSync(at)
+    const wm: SyncWatermark = {
+      at,
+      via: 'backfill',
+      windowDays: FIRST_SYNC_DAYS,
+      days: rows.length,
+      fromDay: rows[0]?.day ?? null,
+      toDay: rows[rows.length - 1]?.day ?? null,
+    }
+    writeWatermark(wm)
+    console.debug('[dbg] 历史回填完成：', rows.length, '天；水位线', fmtWatermark(wm))
     lastSig.current = ''
-    setState((s) => ({ ...s, lastPushAt: Date.now(), lastError: null }))
+    setState((s) => ({ ...s, lastPushAt: at, lastError: null }))
     return { ok: true as const, uploaded: res.data?.uploaded ?? rows.length }
   }, [])
 

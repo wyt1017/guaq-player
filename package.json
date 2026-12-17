@@ -12,7 +12,7 @@
     "build:renderer": "tsc -b && vite build",
     "build": "npm run build:renderer && npm run build:electron",
     "preview": "vite preview",
-    "check": "tsc -b --noEmit && node node_modules/typescript/bin/tsc -p tsconfig.electron.json --noEmit",
+    "check": "tsc -b --noEmit && node node_modules/typescript/bin/tsc -p tsconfig.electron.json --noEmit && node scripts/token-verify.mjs",
     "lint": "eslint .",
     "format:check": "prettier . --check",
     "format": "prettier . --write",
@@ -46,7 +46,8 @@
     "crossfade:verify": "node scripts/crossfade-verify.mjs",
     "lyric:verify": "node scripts/lyric-offset-verify.mjs",
     "cache:verify": "node scripts/media-cache-verify.mjs",
-    "search:verify": "node scripts/search-relevance-verify.mjs"
+    "search:verify": "node scripts/search-relevance-verify.mjs",
+    "tokens:verify": "node scripts/token-verify.mjs"
   },
   "dependencies": {
     "@meting/core": "^1.6.1",

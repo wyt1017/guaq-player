@@ -1,6 +1,10 @@
+import type { ReactNode } from 'react'
+
 interface SegmentedOption<T extends string> {
   value: T
   label: string
+  /** 左侧图标（登录门禁的登录/注册切换等） */
+  icon?: ReactNode
   /** 右侧计数角标（搜索平台筛选、日推通道等） */
   count?: number
 }
@@ -39,6 +43,7 @@ export default function Segmented<T extends string>({
           className={value === opt.value ? 'on' : undefined}
           onClick={() => onChange(opt.value)}
         >
+          {opt.icon}
           {opt.label}
           {typeof opt.count === 'number' && <span className="ui-seg-count">{opt.count}</span>}
         </button>

@@ -847,7 +847,13 @@ const settle = async () => {
     e.playerState.error !== '队列里的歌都找不到音源，换几首试试',
     e.playerState.error,
   )
-  check('断网时给网络提示', e.playerState.error === '网络异常，检查连接', e.playerState.error)
+  // 现行文案为「队列里的歌都播不了：网络异常，检查连接」（带队列前缀 + 具体原因），
+  // 断言收敛为「必须带网络提示」而不是逐字相等，避免文案微调就误报。
+  check(
+    '断网时给网络提示',
+    (e.playerState.error || '').includes('网络异常，检查连接'),
+    e.playerState.error,
+  )
 }
 {
   const e = await bootEngine('all-fail-missing')

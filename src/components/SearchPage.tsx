@@ -9,9 +9,10 @@ import Notice from './ui/Notice'
 import EmptyState from './ui/EmptyState'
 import Button from './ui/Button'
 import { filterRelevantSongs } from '../lib/searchRelevance'
+import Segmented from './ui/Segmented'
 
 type Status = 'idle' | 'loading' | 'done' | 'error'
-type SourceFilter = 'all' | Song['source']
+type SourceFilter = 'all' | NonNullable<Song['source']>
 
 const HISTORY_KEY = 'guaq:search-history'
 const HISTORY_MAX = 12
@@ -286,6 +287,27 @@ export default function SearchPage() {
     return c
   }, [merged])
 
+  /**
+   * 「其实没搜到」判定。
+   *
+   * 上游搜索**永不返回空**（酷我/网易对不存在的歌名照样返回几十上百首无关曲目），
+   * 所以空态永远不触发，界面只写「共 N 首」——用户搜一个不存在的歌名，看到的是
+   * 一屏不相干的结果，还以为是自己没找对。
+   *
+   * 只做**提示**、不过滤结果：过滤会误杀「搜歌手名」这类合法场景（曲名里当然不含
+   * 歌手名）。判定标准是「关键词按空格切词后，所有词都能在 曲名+歌手 里找到」，
+   * 一条都不满足才认为没有匹配。
+   */
+  const noMatch = useMemo(() => {
+    if (merged.length === 0) return false
+    const tokens = keyword.trim().toLowerCase().split(/\s+/).filter(Boolean)
+    if (tokens.length === 0) return false
+    return !merged.some((s) => {
+      const hay = `${s.name}${s.artists ?? ''}`.toLowerCase()
+      return tokens.every((t) => hay.includes(t))
+    })
+  }, [merged, keyword])
+
   // 搜索结果虚拟滚动：results 可能上百行，只挂载可视区，滚动更顺、首屏更快
   const resultsRef = useRef<HTMLDivElement>(null)
   const { start, end, padTop, padBottom } = useWindowed(results, resultsRef, initialScrollTop)
@@ -382,31 +404,20 @@ export default function SearchPage() {
 
       {status === 'done' && (
         <div className="search-filterbar">
-          <div className="sf-tabs" role="tablist" aria-label="按平台筛选">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={filter === 'all'}
-              className={`sf-tab${filter === 'all' ? ' on' : ''}`}
-              onClick={() => setFilter('all')}
-            >
-              全部
-              <span className="sf-count">{merged.length}</span>
-            </button>
-            {SOURCE_LIST.map((src) => (
-              <button
-                key={src}
-                type="button"
-                role="tab"
-                aria-selected={filter === src}
-                className={`sf-tab${filter === src ? ' on' : ''}`}
-                onClick={() => setFilter(src)}
-              >
-                {filterLabel(src)}
-                <span className="sf-count">{counts[src] ?? 0}</span>
-              </button>
-            ))}
-          </div>
+          <Segmented<SourceFilter>
+            className="ui-segmented--pill"
+            ariaLabel="按平台筛选"
+            value={filter}
+            onChange={setFilter}
+            options={[
+              { value: 'all', label: '全部', count: merged.length },
+              ...SOURCE_LIST.map((src) => ({
+                value: src,
+                label: filterLabel(src),
+                count: counts[src] ?? 0,
+              })),
+            ]}
+          />
           {/* 播放全部：队列 = 当前展示的这批结果（切了平台筛选就只播该平台那些），
               口径与列表、角标保持一致——用 merged 播会让人以为「筛选没生效」。
               零结果时不渲染（此时给个灰按钮只是噪音）。 */}
@@ -435,6 +446,14 @@ export default function SearchPage() {
           <span className="search-count-sub">
             各平台覆盖：{counts.netease} 网易云 · {counts.tencent} QQ · {counts.kugou} 酷狗
           </span>
+        </p>
+      )}
+
+      {/* 「共 N 首」可能全是无关结果（上游搜索永不返回空，见 noMatch 注释）：
+          这里明说「没找到该关键词」，避免把一屏不相干的歌读成「搜索成功了」。 */}
+      {status === 'done' && results.length > 0 && noMatch && (
+        <p className="search-nomatch" role="status">
+          没有匹配「{keyword.trim()}」的歌曲，下面是各平台的相关结果
         </p>
       )}
 

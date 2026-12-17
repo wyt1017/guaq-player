@@ -342,6 +342,183 @@ check('端到端：没达标的秒数照样记账（不丢历史）', () => {
   assert.ok(d.seconds >= 29.5 && d.seconds <= 31, `秒数没记上：${d.seconds}`)
 })
 
+console.log('\n[6] 云端日数据合并（登录后恢复听歌统计）')
+const C_OVERLAP = '2026-12-01'
+const C_LOCAL_ONLY = '2026-12-02'
+const C_CLOUD_ONLY = '2026-12-03'
+const hours = (pairs) => {
+  const arr = new Array(24).fill(0)
+  for (const [h, v] of pairs) arr[h] = v
+  return arr
+}
+const localStore = {
+  days: {
+    [C_OVERLAP]: {
+      'netease:1': { plays: 2, starts: 2, seconds: 120 },
+      'netease:2': { plays: 1, starts: 1, seconds: 60 },
+    },
+    [C_LOCAL_ONLY]: {
+      'netease:1': { plays: 1, starts: 1, seconds: 90 },
+    },
+  },
+  total: {
+    'netease:1': {
+      key: 'netease:1',
+      name: '晴天',
+      artist: '周杰伦',
+      plays: 3,
+      starts: 3,
+      seconds: 210,
+    },
+    'netease:2': {
+      key: 'netease:2',
+      name: '十年',
+      artist: '陈奕迅',
+      plays: 1,
+      starts: 1,
+      seconds: 60,
+    },
+  },
+  hours: {
+    [C_OVERLAP]: hours([
+      [0, 100],
+      [1, 50],
+    ]),
+    [C_LOCAL_ONLY]: hours([[8, 90]]),
+  },
+}
+const localStoreJson = JSON.stringify(localStore)
+mem.set(LS_STATS, localStoreJson)
+
+const cloudRows = [
+  // 重叠天：seconds/songs 比本地大，plays 比本地小，hours 桶 0 比本地小、桶 2 为新增
+  {
+    day: C_OVERLAP,
+    seconds: 300,
+    plays: 2,
+    songs: 5,
+    hours: hours([
+      [0, 80],
+      [2, 40],
+    ]),
+  },
+  // 云端独有天
+  {
+    day: C_CLOUD_ONLY,
+    seconds: 500,
+    plays: 4,
+    songs: 3,
+    hours: hours([[10, 120]]),
+  },
+  // 脏行：应被忽略，不能污染本地
+  { day: 'bad-day', seconds: 9999, plays: 99, songs: 9, hours: [] },
+  { day: '2026-12-04', seconds: NaN, plays: -5, songs: 'x', hours: null },
+]
+
+const merge1 = S.mergeCloudDaily(cloudRows)
+
+check('合并：返回 changed=true', () => {
+  assert.equal(merge1.changed, true)
+})
+check('重叠天各指标取最大值（seconds/songs 取云端，plays 取本地）', () => {
+  const rows = S.getAllDailyRows(10)
+  const row = rows.find((r) => r.day === C_OVERLAP)
+  assert.ok(row, '重叠天丢失')
+  assert.equal(row.seconds, 300)
+  assert.equal(row.plays, 3)
+  assert.equal(row.songs, 5)
+})
+check('重叠天 hours 逐桶取最大（本地 100 保留，云端 40 补入）', () => {
+  const store = JSON.parse(mem.get(LS_STATS))
+  assert.equal(store.hours[C_OVERLAP][0], 100)
+  assert.equal(store.hours[C_OVERLAP][1], 50)
+  assert.equal(store.hours[C_OVERLAP][2], 40)
+  const row = S.getAllDailyRows(10).find((r) => r.day === C_OVERLAP)
+  assert.equal(row.hours[0], 100)
+  assert.equal(row.hours[2], 40)
+})
+check('云端独有的天补入（getAllDailyRows 与统计报告都能看到）', () => {
+  const row = S.getAllDailyRows(10).find((r) => r.day === C_CLOUD_ONLY)
+  assert.ok(row, '云端独有天缺失')
+  assert.equal(row.seconds, 500)
+  assert.equal(row.plays, 4)
+  assert.equal(row.songs, 3)
+  assert.equal(row.hours[10], 120)
+  const report = S.getStatsReport()
+  assert.equal(report.digest.activeDays, 3)
+  assert.equal(report.digest.firstDay, C_OVERLAP)
+})
+check('本地独有的天保留且数值不变', () => {
+  const row = S.getAllDailyRows(10).find((r) => r.day === C_LOCAL_ONLY)
+  assert.ok(row, '本地独有天丢失')
+  assert.equal(row.seconds, 90)
+  assert.equal(row.plays, 1)
+  assert.equal(row.songs, 1)
+  assert.equal(row.hours[8], 90)
+})
+check('本地逐曲 days/total 未被云端聚合改写（不伪造曲目）', () => {
+  const store = JSON.parse(mem.get(LS_STATS))
+  assert.deepEqual(store.days, localStore.days)
+  assert.deepEqual(store.total, localStore.total)
+  assert.deepEqual(Object.keys(store.cloudDays).sort(), [C_OVERLAP, C_CLOUD_ONLY].sort())
+  assert.deepEqual(store.cloudDays[C_OVERLAP], { seconds: 300, plays: 2, songs: 5 })
+})
+check('汇总口径一致：累计不少于各日有效值之和，且未减少', () => {
+  const report = S.getStatsReport()
+  const rows = S.getAllDailyRows(10)
+  const daySeconds = rows.reduce((s, r) => s + r.seconds, 0)
+  const dayPlays = rows.reduce((s, r) => s + r.plays, 0)
+  assert.equal(daySeconds, 890) // 300 + 90 + 500
+  assert.equal(report.summary.totalSeconds, daySeconds)
+  assert.equal(report.summary.totalPlayCount, dayPlays) // 3 + 1 + 4
+  assert.ok(report.summary.totalSeconds >= 270, '累计时长倒退了')
+  assert.ok(report.summary.totalPlayCount >= 4, '累计次数倒退了')
+  // 时段分布包含云端恢复的桶
+  assert.equal(report.digest.hourly[0], 100)
+  assert.equal(report.digest.hourly[2], 40)
+  assert.equal(report.digest.hourly[10], 120)
+})
+check('幂等：重复合并结果一致，且第二次不写盘', () => {
+  const before = mem.get(LS_STATS)
+  const rowsBefore = S.getAllDailyRows(10)
+  const merge2 = S.mergeCloudDaily(cloudRows)
+  assert.equal(merge2.changed, false)
+  assert.equal(mem.get(LS_STATS), before, '第二次合并不应改写存档')
+  assert.deepEqual(S.getAllDailyRows(10), rowsBefore)
+})
+check('云端为空不破坏本地（不改存档、不写盘）', () => {
+  const before = mem.get(LS_STATS)
+  const r0 = S.mergeCloudDaily([])
+  assert.equal(r0.changed, false)
+  assert.equal(mem.get(LS_STATS), before)
+  const rNull = S.mergeCloudDaily(null)
+  assert.equal(rNull.changed, false)
+  assert.equal(mem.get(LS_STATS), before)
+  // 本地原有三天数据仍完整
+  const rows = S.getAllDailyRows(10)
+  assert.deepEqual(
+    rows.map((r) => r.day),
+    [C_OVERLAP, C_LOCAL_ONLY, C_CLOUD_ONLY],
+  )
+})
+check('云端旧值更小不会把本地更大的值改小（只增不减）', () => {
+  const rowsBefore = S.getAllDailyRows(10)
+  const smallerRows = [
+    { day: C_LOCAL_ONLY, seconds: 1, plays: 0, songs: 0, hours: [[8, 1]] },
+    { day: C_OVERLAP, seconds: 1, plays: 0, songs: 0, hours: [[0, 1]] },
+  ]
+  S.mergeCloudDaily(smallerRows)
+  // 可能只是记下更小的云端下限，但所有可见数值都不得变小
+  assert.deepEqual(S.getAllDailyRows(10), rowsBefore)
+  const store = JSON.parse(mem.get(LS_STATS))
+  assert.equal(store.hours[C_LOCAL_ONLY][8], 90)
+  assert.equal(store.hours[C_OVERLAP][0], 100)
+  assert.equal(store.hours[C_OVERLAP][2], 40)
+  // 再合并同一批更小的值必须幂等
+  const again = S.mergeCloudDaily(smallerRows)
+  assert.equal(again.changed, false)
+})
+
 console.log('')
 if (process.exitCode) {
   console.error(`✗ 有断言失败（通过 ${pass} 项）`)

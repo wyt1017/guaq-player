@@ -112,6 +112,7 @@
   --sp-8: 40px;
 
   /* 圆角：小控件 / 卡片 / 大面板 / 胶囊 */
+  --r-xs: 6px;
   --r-sm: 8px;
   --r-md: 12px;
   --r-lg: 16px;
@@ -134,10 +135,22 @@
   --ctl-lg: 40px;
   --ctl-xl: 56px;
 
-  /* 层级 */
+  /* 层级：语义层（base/sticky/overlay/modal/toast）+ 局部层叠档（raised/below）。
+     局部档保留迁移前的数值，避免一次性合并改变既有叠放顺序；
+     新增浮层请优先使用语义层。 */
+  --z-below: -1;
   --z-base: 0;
+  --z-raised-1: 1;
+  --z-raised-2: 2;
+  --z-raised-3: 3;
+  --z-raised-4: 4;
+  --z-raised-5: 5;
+  --z-raised-6: 6;
+  --z-raised-7: 7;
+  --z-dropdown: 30;
   --z-sticky: 40;
   --z-overlay: 60;
+  --z-overlay-top: 61;
   --z-modal: 80;
   --z-toast: 400;
 
@@ -281,11 +294,11 @@ input {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 99px;
+  background: color-mix(in srgb, var(--text-hi) 12%, transparent);
+  border-radius: var(--r-pill);
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.22);
+  background: color-mix(in srgb, var(--text-hi) 22%, transparent);
 }
 
 /* =========================================================================
@@ -296,7 +309,7 @@ input {
 .guaq-bg {
   position: fixed;
   inset: 0;
-  z-index: 0;
+  z-index: var(--z-base);
   pointer-events: none;
   background: var(--ink-0);
   overflow: hidden;
@@ -448,7 +461,11 @@ input {
      数值与 .bg-cover 的 opacity 是一对平衡量，单独改一边会让封面重新「消失」
      或让正文对比度掉到不可读 —— 两者必须一起调（详见上方 ⚠ 说明）。 */
   background:
-    radial-gradient(circle at 50% 40%, transparent 0%, rgba(5, 5, 10, 0.5) 88%),
+    radial-gradient(
+      circle at 50% 40%,
+      transparent 0%,
+      color-mix(in srgb, var(--ink-0) 50%, transparent) 88%
+    ),
     linear-gradient(
       180deg,
       color-mix(in srgb, var(--guaq-base) 60%, transparent) 0%,
@@ -553,8 +570,8 @@ html[data-bg-protect='1'] {
 
 /* 小徽章同样是白色半透明底，亮图上一并换深色 */
 html[data-bg-protect='1'] .chip {
-  background: rgba(8, 8, 14, 0.4);
-  border-color: rgba(255, 255, 255, 0.16);
+  background: color-mix(in srgb, var(--ink-0) 40%, transparent);
+  border-color: color-mix(in srgb, var(--text-hi) 16%, transparent);
 }
 
 /* ── 裸文字区的柔性承托 ───────────────────────────────────────────────
@@ -565,13 +582,14 @@ html[data-bg-protect='1'] .chip {
    也不改变任何布局；暗素材上这层几乎不可见（本来就没东西可压）。 */
 html[data-bg-protect='1'] .np-lyrics {
   /* 半径必须收在盒子内（closest-side）：写 82% / 64% 时渐变终点落在盒子之外，
-     盒子边界处仍有约 0.35 的暗度，被元素边界一刀切断 → 看得见的硬边矩形。 */
+     盒子边界处仍有约 0.35 的暗度，被元素边界一刀切断 → 看得见的硬边矩形。
+     末段多给一档 18% 停点，让收尾更柔、不出现一圈可见的暗环。 */
   background: radial-gradient(
     ellipse closest-side at 50% 50%,
-    rgba(4, 4, 10, 0.58) 0%,
-    rgba(4, 4, 10, 0.44) 55%,
-    rgba(4, 4, 10, 0.18) 85%,
-    rgba(4, 4, 10, 0) 100%
+    color-mix(in srgb, var(--ink-0) 58%, transparent) 0%,
+    color-mix(in srgb, var(--ink-0) 44%, transparent) 55%,
+    color-mix(in srgb, var(--ink-0) 18%, transparent) 85%,
+    transparent 100%
   );
 }
 
@@ -579,9 +597,9 @@ html[data-bg-protect='1'] .np-lyrics {
 html[data-bg-protect='1'] .titlebar {
   background: linear-gradient(
     180deg,
-    rgba(4, 4, 10, 0.72) 0%,
-    rgba(4, 4, 10, 0.48) 64%,
-    rgba(4, 4, 10, 0) 100%
+    color-mix(in srgb, var(--ink-0) 72%, transparent) 0%,
+    color-mix(in srgb, var(--ink-0) 48%, transparent) 64%,
+    transparent 100%
   );
 }
 
@@ -630,12 +648,12 @@ html[data-bg-protect='1'] .lyric-line .trans {
 /* 页眉的两层白色半透明（胶囊容器 + 选中态）在亮底上会「发白」把文字糊住，
    换成深色底 + 更重的选中提亮，保持层级还能读 */
 html[data-bg-protect='1'] .titlebar-tabs {
-  background: rgba(8, 8, 14, 0.42);
-  border-color: rgba(255, 255, 255, 0.14);
+  background: color-mix(in srgb, var(--ink-0) 42%, transparent);
+  border-color: color-mix(in srgb, var(--text-hi) 14%, transparent);
 }
 
 html[data-bg-protect='1'] .tab.on {
-  background: rgba(255, 255, 255, 0.16);
+  background: color-mix(in srgb, var(--text-hi) 16%, transparent);
   border-color: color-mix(in srgb, var(--guaq-primary) 42%, transparent);
 }
 
@@ -662,10 +680,10 @@ html[data-bg-protect='1'] .tab.on {
   backdrop-filter: blur(var(--glass-blur)) saturate(180%);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(180%);
   border: 1px solid var(--glass-stroke);
-  border-radius: 26px;
+  border-radius: var(--r-xl);
   box-shadow:
-    0 24px 60px rgba(0, 0, 0, 0.44),
-    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    0 24px 60px color-mix(in srgb, var(--ink-0) 44%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--text-hi) 14%, transparent);
   isolation: isolate;
 }
 
@@ -678,10 +696,10 @@ html[data-bg-protect='1'] .tab.on {
   padding: 1px;
   background: linear-gradient(
     160deg,
-    rgba(255, 255, 255, 0.34) 0%,
-    rgba(255, 255, 255, 0.06) 26%,
+    color-mix(in srgb, var(--text-hi) 34%, transparent) 0%,
+    color-mix(in srgb, var(--text-hi) 6%, transparent) 26%,
     transparent 52%,
-    rgba(255, 255, 255, 0.11) 100%
+    color-mix(in srgb, var(--text-hi) 11%, transparent) 100%
   );
   -webkit-mask:
     linear-gradient(#000 0 0) content-box,
@@ -703,8 +721,8 @@ html[data-bg-protect='1'] .tab.on {
   background: var(--glass-soft-fill);
   backdrop-filter: blur(14px) saturate(150%);
   -webkit-backdrop-filter: blur(14px) saturate(150%);
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  border-radius: 18px;
+  border: 1px solid color-mix(in srgb, var(--text-hi) 7%, transparent);
+  border-radius: var(--r-lg);
 }
 
 /* 悬浮玻璃：Tab 栏、迷你播放条。带明显投影，像真的浮在内容之上 */
@@ -712,11 +730,11 @@ html[data-bg-protect='1'] .tab.on {
   background: var(--glass-float-fill);
   backdrop-filter: blur(32px) saturate(190%);
   -webkit-backdrop-filter: blur(32px) saturate(190%);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 24px;
+  border: 1px solid color-mix(in srgb, var(--text-hi) 12%, transparent);
+  border-radius: var(--r-xl);
   box-shadow:
-    0 20px 50px rgba(0, 0, 0, 0.5),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    0 20px 50px color-mix(in srgb, var(--ink-0) 50%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--text-hi) 16%, transparent);
 }
 
 /* =========================================================================
@@ -730,14 +748,15 @@ html[data-bg-protect='1'] .tab.on {
     /* 唱片沟槽：等高线质感 */
     repeating-radial-gradient(
       circle at 50% 50%,
-      rgba(255, 255, 255, 0.055) 0 1px,
+      color-mix(in srgb, var(--text-hi) 5.5%, transparent) 0 1px,
       transparent 1px 4px
     ),
-    /* 盘面基色 */ radial-gradient(circle at 38% 30%, #2a2a3c 0%, #14141f 46%, #0a0a11 100%);
+    /* 盘面基色 */
+    radial-gradient(circle at 38% 30%, var(--ink-2) 0%, var(--ink-1) 46%, var(--ink-0) 100%);
   box-shadow:
-    0 40px 90px rgba(0, 0, 0, 0.62),
-    0 0 0 1px rgba(255, 255, 255, 0.07),
-    inset 0 0 60px rgba(0, 0, 0, 0.5);
+    0 40px 90px color-mix(in srgb, var(--ink-0) 62%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--text-hi) 7%, transparent),
+    inset 0 0 60px color-mix(in srgb, var(--ink-0) 50%, transparent);
 }
 
 /* 中心封套：作为真实 <img> 渲染，而非塞进 CSS 变量的 radial-gradient。
@@ -752,10 +771,10 @@ html[data-bg-protect='1'] .tab.on {
   translate: -50% -50%;
   border-radius: 50%;
   object-fit: cover;
-  z-index: 2;
+  z-index: var(--z-raised-2);
   box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.14),
-    0 6px 22px rgba(0, 0, 0, 0.5);
+    0 0 0 1px color-mix(in srgb, var(--text-hi) 14%, transparent),
+    0 6px 22px color-mix(in srgb, var(--ink-0) 50%, transparent);
 }
 
 .vinyl-sleeve-empty {
@@ -766,9 +785,13 @@ html[data-bg-protect='1'] .tab.on {
   height: 38%;
   translate: -50% -50%;
   border-radius: 50%;
-  z-index: 2;
-  background: linear-gradient(140deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.02));
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  z-index: var(--z-raised-2);
+  background: linear-gradient(
+    140deg,
+    color-mix(in srgb, var(--text-hi) 9%, transparent),
+    color-mix(in srgb, var(--text-hi) 2%, transparent)
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-hi) 8%, transparent);
 }
 
 .vinyl::before {
@@ -779,10 +802,10 @@ html[data-bg-protect='1'] .tab.on {
   border-radius: 50%;
   background: linear-gradient(
     128deg,
-    rgba(255, 255, 255, 0.16) 0%,
+    color-mix(in srgb, var(--text-hi) 16%, transparent) 0%,
     transparent 34%,
     transparent 66%,
-    rgba(255, 255, 255, 0.07) 100%
+    color-mix(in srgb, var(--text-hi) 7%, transparent) 100%
   );
   pointer-events: none;
 }
@@ -799,8 +822,8 @@ html[data-bg-protect='1'] .tab.on {
   border-radius: 50%;
   background: var(--ink-0);
   box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 0, 0.14),
-    0 0 12px rgba(0, 0, 0, 0.7);
+    inset 0 0 0 1px color-mix(in srgb, var(--warn) 14%, transparent),
+    0 0 12px color-mix(in srgb, var(--ink-0) 70%, transparent);
   pointer-events: none;
 }
 
@@ -822,7 +845,7 @@ html[data-bg-protect='1'] .tab.on {
 /* 唱针：贴在唱片右上，播放时轻微摆动 */
 .tonearm {
   position: absolute;
-  z-index: 3;
+  z-index: var(--z-raised-3);
   pointer-events: none;
   transform-origin: 92% 12%;
   transition: transform 0.8s var(--ease);
@@ -840,7 +863,7 @@ html[data-bg-protect='1'] .tab.on {
   display: flex;
   align-items: flex-end;
   justify-content: flex-start;
-  gap: 3px;
+  gap: calc(var(--sp-1) * 0.75);
   height: 100%;
   width: 100%;
 }
@@ -849,10 +872,10 @@ html[data-bg-protect='1'] .tab.on {
   position: relative;
   flex: 1 1 0;
   min-width: 3px;
-  border-radius: 6px;
+  border-radius: var(--r-xs);
   background: linear-gradient(
     to top,
-    color-mix(in srgb, var(--guaq-primary) 88%, #0a0a14),
+    color-mix(in srgb, var(--guaq-primary) 88%, var(--ink-0)),
     var(--guaq-accent)
   );
   box-shadow: 0 0 10px color-mix(in srgb, var(--guaq-primary) 55%, transparent);
@@ -870,7 +893,7 @@ html[data-bg-protect='1'] .tab.on {
   width: 7px;
   height: 5px;
   translate: -50% -60%;
-  border-radius: 99px;
+  border-radius: var(--r-pill);
   background: var(--guaq-accent);
   box-shadow: 0 0 12px 3px color-mix(in srgb, var(--guaq-accent) 90%, transparent);
   opacity: 0.92;
@@ -915,7 +938,7 @@ html[data-bg-protect='1'] .tab.on {
 }
 
 .lyric-line {
-  padding: 9px 0;
+  padding: calc(var(--sp-1) * 2.25) 0;
   transition:
     color 0.4s var(--ease),
     opacity 0.4s var(--ease),
@@ -946,7 +969,7 @@ html[data-bg-protect='1'] .tab.on {
 .lyric-line.on {
   color: var(--text-hi);
   opacity: 1;
-  font-size: 21px;
+  font-size: var(--fs-3xl);
   font-weight: 500;
   letter-spacing: 0.01em;
 }
@@ -969,8 +992,8 @@ html[data-bg-protect='1'] .tab.on {
    ========================================================================= */
 .lyric-line .trans {
   display: block;
-  margin-top: 3px;
-  font-size: 0.62em;
+  margin-top: calc(var(--sp-1) * 0.75);
+  font-size: var(--fs-2xs);
   font-weight: 400;
   letter-spacing: 0;
   color: var(--text-dim);
@@ -1046,7 +1069,7 @@ html[data-bg-protect='1'] .tab.on {
   opacity: 1;
   /* 放大是这套主题的核心识别点；幅度克制在 1.06，再大滚动时会晃 */
   transform: scale(1.06);
-  font-size: 23px;
+  font-size: var(--fs-3xl);
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -1198,14 +1221,18 @@ html[data-bg-protect='1'] .tab.on {
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: linear-gradient(150deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.06));
+  background: linear-gradient(
+    150deg,
+    color-mix(in srgb, var(--text-hi) 20%, transparent),
+    color-mix(in srgb, var(--text-hi) 6%, transparent)
+  );
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.24);
+  border: 1px solid color-mix(in srgb, var(--text-hi) 24%, transparent);
   box-shadow:
-    0 14px 40px rgba(0, 0, 0, 0.44),
+    0 14px 40px color-mix(in srgb, var(--ink-0) 44%, transparent),
     0 0 44px color-mix(in srgb, var(--guaq-primary) 42%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.3);
+    inset 0 1px 0 color-mix(in srgb, var(--text-hi) 30%, transparent);
   transition:
     transform 0.24s var(--ease),
     box-shadow 0.3s var(--ease);
@@ -1238,8 +1265,8 @@ html[data-bg-protect='1'] .tab.on {
   left: 0;
   right: 0;
   height: 4px;
-  border-radius: 99px;
-  background: rgba(255, 255, 255, 0.11);
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--text-hi) 11%, transparent);
   overflow: hidden;
 }
 
@@ -1247,7 +1274,7 @@ html[data-bg-protect='1'] .tab.on {
   position: absolute;
   left: 0;
   height: 100%;
-  border-radius: 99px;
+  border-radius: var(--r-pill);
   background: linear-gradient(90deg, var(--guaq-primary), var(--guaq-accent));
   box-shadow: 0 0 14px color-mix(in srgb, var(--guaq-primary) 66%, transparent);
 }
@@ -1257,9 +1284,9 @@ html[data-bg-protect='1'] .tab.on {
   width: 13px;
   height: 13px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--text-hi);
   box-shadow:
-    0 3px 12px rgba(0, 0, 0, 0.5),
+    0 3px 12px color-mix(in srgb, var(--ink-0) 50%, transparent),
     0 0 0 4px color-mix(in srgb, var(--guaq-primary) 26%, transparent);
   transform: translateX(-50%);
   transition: transform 0.2s var(--ease);
@@ -1288,14 +1315,14 @@ html[data-bg-protect='1'] .tab.on {
 /* 音量条：更细，且默认不显示数值标签 */
 .vol-rail {
   height: 3px;
-  border-radius: 99px;
-  background: rgba(255, 255, 255, 0.1);
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--text-hi) 10%, transparent);
 }
 
 .vol-fill {
   height: 100%;
-  border-radius: 99px;
-  background: rgba(255, 255, 255, 0.55);
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--text-hi) 55%, transparent);
 }
 
 /* =========================================================================
@@ -1303,12 +1330,12 @@ html[data-bg-protect='1'] .tab.on {
    ========================================================================= */
 .row {
   position: relative;
-  z-index: 1;
+  z-index: var(--z-raised-1);
   display: flex;
   align-items: center;
-  gap: 13px;
-  padding: 9px 12px;
-  border-radius: 16px;
+  gap: calc(var(--sp-1) * 3.25);
+  padding: calc(var(--sp-1) * 2.25) var(--sp-3);
+  border-radius: var(--r-lg);
   cursor: pointer;
   transition:
     background-color 0.22s var(--ease),
@@ -1316,7 +1343,7 @@ html[data-bg-protect='1'] .tab.on {
 }
 
 .row:hover {
-  background: rgba(255, 255, 255, 0.055);
+  background: color-mix(in srgb, var(--text-hi) 5.5%, transparent);
 }
 
 .row:active {
@@ -1324,7 +1351,7 @@ html[data-bg-protect='1'] .tab.on {
 }
 
 .row.on {
-  background: rgba(255, 255, 255, 0.075);
+  background: color-mix(in srgb, var(--text-hi) 7.5%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--guaq-primary) 24%, transparent);
 }
 
@@ -1336,7 +1363,7 @@ html[data-bg-protect='1'] .tab.on {
   display: grid;
   place-items: center;
   border-radius: 50%;
-  border: 1.5px solid rgba(255, 255, 255, 0.28);
+  border: 1.5px solid color-mix(in srgb, var(--text-hi) 28%, transparent);
   /* 选中态背景是纯主色，亮封面下白勾只有 2.15:1，改由令牌挑黑/白 */
   color: var(--guaq-on-primary);
   transition:
@@ -1364,9 +1391,9 @@ html[data-bg-protect='1'] .tab.on {
   position: relative;
   flex: none;
   overflow: hidden;
-  border-radius: 11px;
-  background: rgba(255, 255, 255, 0.06);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--text-hi) 6%, transparent);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--ink-0) 30%, transparent);
 }
 
 .thumb img {
@@ -1382,7 +1409,11 @@ html[data-bg-protect='1'] .tab.on {
   display: grid;
   place-items: center;
   color: var(--text-dim);
-  background: linear-gradient(140deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02));
+  background: linear-gradient(
+    140deg,
+    color-mix(in srgb, var(--text-hi) 7%, transparent),
+    color-mix(in srgb, var(--text-hi) 2%, transparent)
+  );
 }
 
 /* 无封面兜底：哈希色渐变 + 歌名首字。
@@ -1397,17 +1428,17 @@ html[data-bg-protect='1'] .tab.on {
   font-weight: 700;
   line-height: 1;
   /* 亮/暗两种底色上都要能看清，故用近白 + 轻微投影而不是纯白 */
-  color: rgba(255, 255, 255, 0.92);
+  color: color-mix(in srgb, var(--text-hi) 92%, transparent);
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.42);
   user-select: none;
 }
 
 /* 字号跟着容器走：38px 缩略图用小字，82px 焦点封面用大字 */
 .row-thumb .thumb-fallback {
-  font-size: 14px;
+  font-size: var(--fs-lg);
 }
 .spot-cover .thumb-fallback {
-  font-size: 28px;
+  font-size: calc(var(--fs-3xl) + 6px);
 }
 
 .truncate {
@@ -1422,15 +1453,15 @@ html[data-bg-protect='1'] .tab.on {
 .chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: 99px;
-  font-size: 11px;
+  gap: calc(var(--sp-1) * 1.25);
+  padding: var(--sp-1) calc(var(--sp-1) * 2.5);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-xs);
   font-weight: 450;
   letter-spacing: 0.02em;
   color: var(--text-mid);
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: color-mix(in srgb, var(--text-hi) 6%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text-hi) 7%, transparent);
 }
 
 .chip.on {
@@ -1440,9 +1471,9 @@ html[data-bg-protect='1'] .tab.on {
 }
 
 .chip.warn {
-  color: #ffc9c9;
-  background: rgba(233, 69, 96, 0.13);
-  border-color: rgba(233, 69, 96, 0.28);
+  color: var(--danger-text);
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 28%, transparent);
 }
 
 /* =========================================================================
@@ -1450,7 +1481,7 @@ html[data-bg-protect='1'] .tab.on {
    ========================================================================= */
 .page {
   position: relative;
-  z-index: 1;
+  z-index: var(--z-raised-1);
   /* flex:1 + min-width:0 缺一不可：.app-main 是 flex 行容器，`.page` 作为
      它的子项默认 flex:0 1 auto —— 宽度会退化成「内容的最大内容宽」，
      实测 1414px 的窗口里只占 1009px，右侧一大片空白（统计页「只占一半」的根因）。
@@ -1473,12 +1504,12 @@ html[data-bg-protect='1'] .tab.on {
 }
 
 .page-pad {
-  padding: 0 26px;
+  padding: 0 calc(var(--sp-1) * 6.5);
 }
 
 @media (max-width: 720px) {
   .page-pad {
-    padding: 0 18px;
+    padding: 0 calc(var(--sp-1) * 4.5);
   }
 }
 

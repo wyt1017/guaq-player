@@ -11,6 +11,7 @@ import PageHeader from './ui/PageHeader'
 import Button from './ui/Button'
 import IconButton from './ui/IconButton'
 import EmptyState from './ui/EmptyState'
+import Notice from './ui/Notice'
 
 /**
  * 每日推荐页。
@@ -176,21 +177,17 @@ export default function DailyPage() {
 
           {/* 负反馈成功提示：点了「不喜欢」后临时出现 3 秒 */}
           {dislikeNotice && (
-            <p className="daily-dislike-notice" role="status" aria-live="polite">
+            <Notice tone="success" className="daily-notice-anim">
               已减少此类推荐，下次日推会避开这首歌
-            </p>
+            </Notice>
           )}
 
           {/* 换歌提示：某首取不到源，已用替补顶上（4 秒自动消失）。
               用中性色而不是错误红：批次本身是好的，这是系统在自我修复。 */}
           {swapNotice && (
-            <p
-              className="daily-dislike-notice daily-swap-notice"
-              role="status"
-              aria-live="polite"
-            >
+            <Notice tone="info" className="daily-notice-anim">
               {swapNotice}
-            </p>
+            </Notice>
           )}
 
           {status === 'loading' && (
@@ -205,12 +202,7 @@ export default function DailyPage() {
               title="今天没有可推荐的歌曲"
               desc="点右上角「换一批」再试试，或者先去听几首喜欢的歌，推荐会更准"
               action={
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={refreshing}
-                  onClick={refresh}
-                >
+                <Button size="sm" variant="secondary" disabled={refreshing} onClick={refresh}>
                   换一批
                 </Button>
               }
