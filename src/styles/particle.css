@@ -23,14 +23,14 @@
 }
 
 .app[data-view='particle'] .titlebar {
-  background: #000;
+  background: var(--ink-0);
 }
 
 .ps-root {
   position: absolute;
   inset: 0;
   overflow: hidden;
-  background: #000;
+  background: var(--ink-0);
   /* 进入时把焦点放在根容器上（tabIndex=-1），而不是返回按钮 ——
      否则现有快捷键的「BUTTON 让位」规则会让 P 键失效 */
   outline: none;
@@ -49,7 +49,7 @@
   right: 20px;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--sp-3);
   pointer-events: none;
   z-index: var(--z-raised-3);
 }
@@ -63,15 +63,15 @@
   width: 32px;
   height: 32px;
   border-radius: 50%;
-  border: 1px solid var(--guaq-line, rgba(255, 255, 255, 0.14));
-  background: rgba(255, 255, 255, 0.07);
-  color: var(--guaq-ink, #eef2ff);
+  border: 1px solid var(--guaq-line);
+  background: color-mix(in srgb, var(--text-hi) 7%, transparent);
+  color: var(--guaq-ink);
   cursor: pointer;
   backdrop-filter: blur(10px);
   transition: background 0.16s ease;
 }
 .ps-back:hover {
-  background: rgba(255, 255, 255, 0.16);
+  background: color-mix(in srgb, var(--text-hi) 16%, transparent);
 }
 
 .ps-spacer {
@@ -81,13 +81,13 @@
 .ps-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 11px;
-  border-radius: 999px;
-  border: 1px solid var(--guaq-line, rgba(255, 255, 255, 0.14));
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--guaq-ink-dim, #a8b0c8);
-  font-size: 11.5px;
+  gap: calc(var(--sp-1) * 1.25);
+  padding: calc(var(--sp-1) * 1.25) calc(var(--sp-1) * 2.75);
+  border-radius: var(--r-pill);
+  border: 1px solid var(--guaq-line);
+  background: color-mix(in srgb, var(--text-hi) 6%, transparent);
+  color: var(--guaq-ink-dim);
+  font-size: var(--fs-xs);
   cursor: pointer;
   backdrop-filter: blur(10px);
   transition:
@@ -95,12 +95,12 @@
     color 0.16s ease;
 }
 .ps-chip:hover {
-  background: rgba(255, 255, 255, 0.14);
-  color: var(--guaq-ink, #eef2ff);
+  background: color-mix(in srgb, var(--text-hi) 14%, transparent);
+  color: var(--guaq-ink);
 }
 .ps-chip.on {
-  border-color: var(--guaq-primary, #4c7dff);
-  color: var(--guaq-ink, #eef2ff);
+  border-color: var(--guaq-primary);
+  color: var(--guaq-ink);
 }
 
 /* ── 歌词：DOM 玻璃层「借」点云的姿态 ───────────────────────────────────── */
@@ -125,10 +125,10 @@
      边界清晰的椭圆色块。radial-gradient 自己就是椭圆的，到 84% 已经完全透明。 */
   background: radial-gradient(
     ellipse at center,
-    rgba(0, 0, 0, 0.6) 0%,
-    rgba(0, 0, 0, 0.44) 40%,
-    rgba(0, 0, 0, 0.18) 64%,
-    rgba(0, 0, 0, 0) 84%
+    color-mix(in srgb, var(--ink-0) 60%, transparent) 0%,
+    color-mix(in srgb, var(--ink-0) 44%, transparent) 40%,
+    color-mix(in srgb, var(--ink-0) 18%, transparent) 64%,
+    transparent 84%
   );
   pointer-events: none;
   z-index: var(--z-below);
@@ -159,18 +159,18 @@
     opacity 0.3s ease;
 }
 .ps-line.adjacent {
-  font-size: 13.5px;
-  color: rgba(206, 214, 238, 0.5);
+  font-size: var(--fs-md);
+  color: color-mix(in srgb, var(--text-hi) 50%, transparent);
   text-shadow:
     0 0 1px rgba(0, 0, 0, 0.9),
     0 1px 12px rgba(0, 0, 0, 0.95);
 }
 .ps-line.active {
-  font-size: 26px;
+  font-size: calc(var(--fs-3xl) + 4px);
   font-weight: 600;
   letter-spacing: 0.01em;
-  color: #fff;
-  margin: 7px 0;
+  color: var(--text-hi);
+  margin: calc(var(--sp-1) * 1.75) 0;
   /* 前两层是「描边」：半径 1~2px 的黑色阴影把字形轮廓压出来，
      即使背后是亮色点云也能读；后两层才是辉光与投影 */
   text-shadow:
@@ -180,8 +180,8 @@
     0 0 30px var(--guaq-primary, rgba(150, 175, 255, 0.6));
 }
 .ps-line-empty {
-  font-size: 13.5px;
-  color: rgba(206, 214, 238, 0.3);
+  font-size: var(--fs-md);
+  color: color-mix(in srgb, var(--text-hi) 30%, transparent);
 }
 
 /* 视觉隐藏但保留给读屏。
@@ -211,16 +211,16 @@
   transform: translateX(-50%);
   width: min(760px, calc(100% - 48px));
   height: 68px;
-  border-radius: 34px;
+  border-radius: calc(var(--r-xl) + 12px);
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  padding: 0 24px;
-  background: rgba(16, 18, 28, 0.42);
-  border: 1px solid var(--guaq-line, rgba(255, 255, 255, 0.1));
+  padding: 0 var(--sp-6);
+  background: color-mix(in srgb, var(--ink-0) 42%, transparent);
+  border: 1px solid var(--guaq-line);
   box-shadow:
-    0 18px 46px rgba(0, 0, 0, 0.55),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    0 18px 46px color-mix(in srgb, var(--ink-0) 55%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--text-hi) 16%, transparent);
   backdrop-filter: blur(20px) saturate(150%);
   -webkit-backdrop-filter: blur(20px) saturate(150%);
   transition:
@@ -254,11 +254,11 @@
   top: 0;
   height: 3px;
   /* 只圆下面两角：上面贴着胶囊外沿 */
-  border-radius: 0 0 2px 2px;
+  border-radius: 0 0 var(--r-xs) var(--r-xs);
 }
 .ps-progress .track-fill {
-  border-radius: 0 0 2px 2px;
-  background: linear-gradient(90deg, var(--guaq-primary, #8aa0ff), #fff);
+  border-radius: 0 0 var(--r-xs) var(--r-xs);
+  background: linear-gradient(90deg, var(--guaq-primary), var(--text-hi));
   /* 顶弧上不需要外发光，否则会在胶囊上方糊出一圈雾 */
   box-shadow: none;
 }
@@ -269,7 +269,7 @@
 .ps-side {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: calc(var(--sp-1) * 2.5);
 }
 .ps-side.end {
   justify-content: flex-end;
@@ -278,7 +278,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 18px;
+  gap: calc(var(--sp-1) * 4.5);
 }
 /* 音量：平时只有图标，悬停/聚焦时向上弹出竖向滑杆。
    .vol-pop 的定位与过渡在 components.css 里（通用），这里只补触发规则。 */
@@ -311,50 +311,50 @@
   top: 62px;
   right: 20px;
   width: 244px;
-  padding: 14px 16px 16px;
-  border-radius: 16px;
-  background: rgba(14, 16, 26, 0.72);
-  border: 1px solid var(--guaq-line, rgba(255, 255, 255, 0.12));
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
+  padding: calc(var(--sp-1) * 3.5) var(--sp-4) var(--sp-4);
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--ink-0) 72%, transparent);
+  border: 1px solid var(--guaq-line);
+  box-shadow: 0 18px 50px color-mix(in srgb, var(--ink-0) 50%, transparent);
   backdrop-filter: blur(18px) saturate(140%);
   -webkit-backdrop-filter: blur(18px) saturate(140%);
   z-index: var(--z-raised-7);
 }
 .ps-settings h3 {
-  margin: 0 0 10px;
-  font-size: 11px;
+  margin: 0 0 calc(var(--sp-1) * 2.5);
+  font-size: var(--fs-xs);
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--guaq-ink-dim, #a8b0c8);
+  color: var(--guaq-ink-dim);
   font-weight: 600;
 }
 .ps-row {
   display: grid;
   grid-template-columns: 72px 1fr 40px;
-  gap: 8px;
+  gap: var(--sp-2);
   align-items: center;
-  margin-bottom: 8px;
+  margin-bottom: var(--sp-2);
 }
 .ps-row > label {
-  font-size: 11.5px;
-  color: var(--guaq-ink-dim, #a8b0c8);
+  font-size: var(--fs-xs);
+  color: var(--guaq-ink-dim);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .ps-row > output {
   text-align: right;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
-  color: var(--guaq-ink, #eef2ff);
+  color: var(--guaq-ink);
 }
 .ps-row input[type='range'] {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
   height: 3px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.18);
+  border-radius: var(--r-xs);
+  background: color-mix(in srgb, var(--text-hi) 18%, transparent);
   outline: none;
 }
 .ps-row input[type='range']::-webkit-slider-thumb {
@@ -362,24 +362,24 @@
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: var(--guaq-primary, #cfd8ff);
-  box-shadow: 0 0 0 3px rgba(120, 140, 255, 0.22);
+  background: var(--guaq-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--guaq-primary) 22%, transparent);
   cursor: pointer;
 }
 
 .ps-seg {
   display: flex;
-  gap: 5px;
-  margin-bottom: 10px;
+  gap: calc(var(--sp-1) * 1.25);
+  margin-bottom: calc(var(--sp-1) * 2.5);
 }
 .ps-seg > button {
   flex: 1;
-  padding: 5px 0;
-  border-radius: 8px;
-  border: 1px solid var(--guaq-line, rgba(255, 255, 255, 0.12));
-  background: rgba(255, 255, 255, 0.05);
-  color: var(--guaq-ink-dim, #a8b0c8);
-  font-size: 11.5px;
+  padding: calc(var(--sp-1) * 1.25) 0;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--guaq-line);
+  background: color-mix(in srgb, var(--text-hi) 5%, transparent);
+  color: var(--guaq-ink-dim);
+  font-size: var(--fs-xs);
   cursor: pointer;
   transition:
     background 0.16s ease,
@@ -387,23 +387,23 @@
     border-color 0.16s ease;
 }
 .ps-seg > button.on {
-  background: color-mix(in srgb, var(--guaq-primary, #4c7dff) 26%, transparent);
-  border-color: var(--guaq-primary, #4c7dff);
-  color: #fff;
+  background: color-mix(in srgb, var(--guaq-primary) 26%, transparent);
+  border-color: var(--guaq-primary);
+  color: var(--text-hi);
 }
 
 .ps-toggles {
   display: flex;
-  gap: 6px;
+  gap: calc(var(--sp-1) * 1.5);
 }
 .ps-toggles > button {
   flex: 1;
-  padding: 6px 0;
-  border-radius: 8px;
-  border: 1px solid var(--guaq-line, rgba(255, 255, 255, 0.12));
-  background: rgba(255, 255, 255, 0.05);
-  color: var(--guaq-ink-dim, #a8b0c8);
-  font-size: 11.5px;
+  padding: calc(var(--sp-1) * 1.5) 0;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--guaq-line);
+  background: color-mix(in srgb, var(--text-hi) 5%, transparent);
+  color: var(--guaq-ink-dim);
+  font-size: var(--fs-xs);
   cursor: pointer;
   transition:
     background 0.16s ease,
@@ -411,9 +411,9 @@
     border-color 0.16s ease;
 }
 .ps-toggles > button.on {
-  background: color-mix(in srgb, var(--guaq-primary, #4c7dff) 26%, transparent);
-  border-color: var(--guaq-primary, #4c7dff);
-  color: #fff;
+  background: color-mix(in srgb, var(--guaq-primary) 26%, transparent);
+  border-color: var(--guaq-primary);
+  color: var(--text-hi);
 }
 
 /* ── 状态提示（取源中 / 播放错误） ─────────────────────────────────────── */
@@ -421,18 +421,18 @@
   position: absolute;
   top: 62px;
   left: 20px;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: rgba(14, 16, 26, 0.66);
-  border: 1px solid var(--guaq-line, rgba(255, 255, 255, 0.12));
-  color: var(--guaq-ink-dim, #a8b0c8);
-  font-size: 11.5px;
+  padding: calc(var(--sp-1) * 1.5) var(--sp-3);
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--ink-0) 66%, transparent);
+  border: 1px solid var(--guaq-line);
+  color: var(--guaq-ink-dim);
+  font-size: var(--fs-xs);
   backdrop-filter: blur(10px);
   z-index: var(--z-raised-4);
 }
 .ps-notice.error {
-  color: #ffb4b4;
-  border-color: rgba(255, 120, 120, 0.4);
+  color: var(--danger-text);
+  border-color: color-mix(in srgb, var(--danger-text) 40%, transparent);
 }
 
 /* ── 减少动效 ───────────────────────────────────────────────────────────── */
@@ -454,12 +454,12 @@
     width: min(560px, 90%);
   }
   .ps-line.active {
-    font-size: 21px;
+    font-size: var(--fs-3xl);
   }
   .ps-capsule {
     height: 60px;
-    border-radius: 30px;
-    padding: 0 16px;
+    border-radius: calc(var(--r-xl) + 8px);
+    padding: 0 var(--sp-4);
   }
   .ps-capsule .play-btn {
     width: 40px;
@@ -475,19 +475,19 @@
 .chip-action {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: calc(var(--sp-1) * 1.25);
   cursor: pointer;
-  border: 1px solid var(--guaq-line, rgba(255, 255, 255, 0.14));
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--guaq-ink, #eef2ff);
+  border: 1px solid var(--guaq-line);
+  background: color-mix(in srgb, var(--text-hi) 6%, transparent);
+  color: var(--guaq-ink);
   font: inherit;
   transition:
     background 0.16s ease,
     border-color 0.16s ease;
 }
 .chip-action:hover {
-  background: color-mix(in srgb, var(--guaq-primary, #4c7dff) 22%, transparent);
-  border-color: var(--guaq-primary, #4c7dff);
+  background: color-mix(in srgb, var(--guaq-primary) 22%, transparent);
+  border-color: var(--guaq-primary);
 }
 .chip-action:active {
   transform: translateY(1px);

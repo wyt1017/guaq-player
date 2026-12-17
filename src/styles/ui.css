@@ -9,20 +9,20 @@
 .ui-page-head {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: calc(var(--sp-1) * 1.5);
 }
 
 .ui-page-head-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: calc(var(--sp-1) * 2.5);
   min-height: var(--ctl-md);
 }
 
 .ui-page-title {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   margin: 0;
   font-family: var(--font-display);
   font-size: var(--fs-2xl);
@@ -43,7 +43,7 @@
 .ui-page-meta {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(var(--sp-1) * 1.5);
   flex: none;
   font-size: var(--fs-sm);
   color: var(--text-low);
@@ -53,7 +53,7 @@
 .ui-page-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   margin-left: auto;
   flex: none;
 }
@@ -108,7 +108,7 @@
 }
 
 .ui-card-desc {
-  margin: 3px 0 0;
+  margin: calc(var(--sp-1) * 0.75) 0 0;
   font-size: var(--fs-xs);
   line-height: 1.5;
   color: var(--text-low);
@@ -127,7 +127,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: calc(var(--sp-1) * 1.75);
   border: 1px solid transparent;
   border-radius: var(--r-sm);
   font-family: var(--font-ui);
@@ -275,8 +275,8 @@
 .ui-segmented {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 2px;
+  gap: calc(var(--sp-1) * 0.5);
+  padding: calc(var(--sp-1) * 0.5);
   border-radius: var(--r-sm);
   background: var(--glass-fill);
   border: 1px solid var(--glass-stroke);
@@ -285,9 +285,9 @@
 .ui-segmented button {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(var(--sp-1) * 1.5);
   height: 26px;
-  padding: 0 10px;
+  padding: 0 calc(var(--sp-1) * 2.5);
   border: none;
   border-radius: var(--r-sm);
   background: transparent;
@@ -381,7 +381,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: var(--sp-2);
   padding: var(--sp-8) var(--sp-4);
   text-align: center;
   color: var(--text-low);
@@ -407,7 +407,7 @@
 }
 
 .ui-empty-action {
-  margin-top: 4px;
+  margin-top: var(--sp-1);
 }
 
 /* ── 提示条 ───────────────────────────────────────────────────────── */
@@ -415,8 +415,8 @@
 .ui-notice {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 8px 12px;
+  gap: calc(var(--sp-1) * 2.25);
+  padding: var(--sp-2) var(--sp-3);
   border-radius: var(--r-sm);
   border: 1px solid var(--glass-stroke);
   background: var(--glass-fill);
@@ -464,7 +464,7 @@
 }
 
 /* ── 旧类名兼容层 ─────────────────────────────────────────────────────
-   迁移尚未覆盖的页面仍用 .icon-btn / .list-retry 等旧类名。
+   迁移尚未覆盖的页面仍用 .icon-btn 等旧类名。
    这里只把尺寸、圆角、焦点环接到统一令牌，不改其布局与配色，
    避免「同一控件在不同页面大小/焦点表现不一致」。 */
 
@@ -489,14 +489,6 @@
     color 0.18s var(--ease),
     opacity 0.18s var(--ease),
     transform 0.12s var(--ease);
-}
-
-.list-retry {
-  border-radius: var(--r-sm);
-  font-size: var(--fs-sm);
-  transition:
-    background-color 0.18s var(--ease),
-    border-color 0.18s var(--ease);
 }
 
 .pl-chip,

@@ -21,6 +21,8 @@ import PageHeader from './ui/PageHeader'
 import Button from './ui/Button'
 import EmptyState from './ui/EmptyState'
 import Notice from './ui/Notice'
+import IconButton from './ui/IconButton'
+import Card from './ui/Card'
 
 /** 「我的收藏」的虚拟 id：收藏列表(favorites)即默认歌单 */
 const FAV_ID = '__fav'
@@ -295,39 +297,29 @@ export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }
   const headerActions =
     list.length === 0 ? undefined : multi ? (
       <>
-        <button
-          type="button"
-          className="icon-btn ghost"
-          title="全选"
-          aria-label="全选"
-          onClick={toggleSelectAll}
-        >
+        <IconButton label="全选" title="全选" onClick={toggleSelectAll}>
           <Check size={14} strokeWidth={2} />
-        </button>
-        <button
-          type="button"
-          className="icon-btn ghost"
+        </IconButton>
+        <IconButton
+          label="添加到播放队列"
           title="添加到播放队列"
-          aria-label="添加到播放队列"
           disabled={liveKeys.length === 0}
           onClick={batchAddToQueue}
         >
           <ListPlus size={14} strokeWidth={2} />
-        </button>
+        </IconButton>
         <span className="pl-menu" ref={batchPlRef} onClick={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            className="icon-btn ghost"
+          <IconButton
+            label="添加到其他歌单"
             title="添加到其他歌单"
-            aria-label="添加到其他歌单"
             aria-expanded={batchPlOpen}
             disabled={liveKeys.length === 0}
             onClick={() => setBatchPlOpen((v) => !v)}
           >
             <FolderPlus size={14} strokeWidth={2} />
-          </button>
+          </IconButton>
           {batchPlOpen && (
-            <div className="pl-pop glass-float" role="menu">
+            <Card className="pl-pop glass-float" role="menu">
               {playlists.length === 0 ? (
                 <p className="pl-pop-empty">还没有歌单，先在下方「新建歌单」创建</p>
               ) : (
@@ -348,28 +340,20 @@ export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }
                   )
                 })
               )}
-            </div>
+            </Card>
           )}
         </span>
-        <button
-          type="button"
-          className="icon-btn ghost"
+        <IconButton
+          label="删除选中"
           title="删除选中"
-          aria-label="删除选中"
           disabled={liveKeys.length === 0}
           onClick={() => void batchDelete()}
         >
           <Trash2 size={14} strokeWidth={2} />
-        </button>
-        <button
-          type="button"
-          className="icon-btn ghost"
-          title="退出多选"
-          aria-label="退出多选"
-          onClick={exitMulti}
-        >
+        </IconButton>
+        <IconButton label="退出多选" title="退出多选" onClick={exitMulti}>
           <X size={14} strokeWidth={2} />
-        </button>
+        </IconButton>
       </>
     ) : (
       <>
@@ -382,15 +366,9 @@ export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }
         >
           播放全部
         </Button>
-        <button
-          type="button"
-          className="icon-btn ghost"
-          title="批量操作"
-          aria-label="批量操作，进入多选模式"
-          onClick={enterMulti}
-        >
+        <IconButton label="批量操作，进入多选模式" title="批量操作" onClick={enterMulti}>
           <ListChecks size={14} strokeWidth={2} />
-        </button>
+        </IconButton>
       </>
     )
 
@@ -589,32 +567,28 @@ export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }
                 </span>
                 {!multi && (
                   <span className="search-actions">
-                    <button
-                      type="button"
-                      className={`icon-btn ghost${liked ? ' on' : ''}`}
+                    <IconButton
+                      label={liked ? '取消收藏' : '收藏'}
                       title={liked ? '取消收藏' : '收藏'}
-                      aria-label={liked ? '取消收藏' : '收藏'}
-                      aria-pressed={liked}
+                      active={liked}
                       onClick={(e) => {
                         e.stopPropagation()
                         toggleFavorite(s)
                       }}
                     >
                       <Heart size={15} strokeWidth={2} fill={liked ? 'currentColor' : 'none'} />
-                    </button>
+                    </IconButton>
                     <PlaylistMenu song={s} />
-                    <button
-                      type="button"
-                      className="icon-btn ghost"
+                    <IconButton
+                      label={activeId === FAV_ID ? '取消收藏' : '从歌单移除'}
                       title={activeId === FAV_ID ? '取消收藏' : '从歌单移除'}
-                      aria-label={activeId === FAV_ID ? '取消收藏' : '从歌单移除'}
                       onClick={(e) => {
                         e.stopPropagation()
                         void deleteOne(s)
                       }}
                     >
                       <Trash2 size={14} strokeWidth={2} />
-                    </button>
+                    </IconButton>
                   </span>
                 )}
               </div>

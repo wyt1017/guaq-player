@@ -29,6 +29,7 @@ import type { BgMode, LyricTheme } from '../hooks/useAppearance'
 import Scrubber from './Scrubber'
 import Spectrum from './Spectrum'
 import Button from './ui/Button'
+import IconButton from './ui/IconButton'
 import Notice from './ui/Notice'
 
 const MODE_ICON: Record<PlayMode, typeof ListOrdered> = {
@@ -216,17 +217,15 @@ export default function NowPlaying({
           {/* 控制条单行三区：左收藏 / 中三键绝对居中(1fr auto 1fr) / 右模式+音量 */}
           <div className="np-buttons">
             <div className="np-side">
-              <button
-                type="button"
-                className={`icon-btn ghost${liked ? ' on' : ''}`}
+              <IconButton
+                label={liked ? '取消收藏' : '收藏'}
                 title={liked ? '取消收藏' : '收藏'}
-                aria-label={liked ? '取消收藏' : '收藏'}
-                aria-pressed={liked}
+                active={liked}
                 disabled={!currentSong}
                 onClick={() => currentSong && toggleFavorite(currentSong)}
               >
                 <Heart size={17} strokeWidth={2} fill={liked ? 'currentColor' : 'none'} />
-              </button>
+              </IconButton>
               {typeof window !== 'undefined' && window.guaq?.isDesktop && (
                 <LyricPrefsMenu prefs={lyricPrefs} onApply={applyLyricPrefs} />
               )}
@@ -244,15 +243,9 @@ export default function NowPlaying({
               {/* 粒子空间：从标签行移到这里，与控制条其它圆形按钮同一组。
                   放在组尾而非最前——它切换的是整页形态，不是当前曲目的操作，
                   混进「收藏」旁边容易被误当成点赞一类的快捷动作。 */}
-              <button
-                type="button"
-                className="icon-btn ghost"
-                title="粒子空间（P）"
-                aria-label="粒子空间"
-                onClick={onOpenParticle}
-              >
+              <IconButton label="粒子空间" title="粒子空间（P）" onClick={onOpenParticle}>
                 <Sparkles size={17} strokeWidth={2} />
-              </button>
+              </IconButton>
             </div>
 
             <div className="np-transport">

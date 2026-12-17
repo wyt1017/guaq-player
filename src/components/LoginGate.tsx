@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { ArrowRight, Loader2, LogIn, Mail, UserPlus } from 'lucide-react'
 import type { useAccount } from '../hooks/useAccount'
 import Segmented from './ui/Segmented'
+import Card from './ui/Card'
+import Button from './ui/Button'
 
 interface LoginGateProps {
   account: ReturnType<typeof useAccount>
@@ -160,7 +162,7 @@ export default function LoginGate({ account, onOffline }: LoginGateProps) {
           <p className="gate-slogan">收藏、歌单和听歌记录都存在账号里，换台电脑登录就能接着听</p>
         </div>
 
-        <div className="gate-card glass-float">
+        <Card className="gate-card glass-float">
           <Segmented<Mode>
             className="ui-segmented--gate"
             ariaLabel="登录或注册"
@@ -211,10 +213,15 @@ export default function LoginGate({ account, onOffline }: LoginGateProps) {
               {error && <p className="gate-error">{error}</p>}
               {notice && <p className="gate-notice">{notice}</p>}
 
-              <button type="submit" className="gate-submit" disabled={busy}>
-                {busy ? <Loader2 size={15} className="gate-spin" /> : <ArrowRight size={15} />}
+              <Button
+                type="submit"
+                variant="primary"
+                className="gate-submit"
+                disabled={busy}
+                icon={busy ? <Loader2 size={15} className="gate-spin" /> : <ArrowRight size={15} />}
+              >
                 {busy ? '登录中…' : '登录'}
-              </button>
+              </Button>
 
               {/* 忘记密码：没有自助重置接口，但不能连入口都不给 —— 用户会以为是自己没找到，
                   然后在界面上反复翻；不如一次说清「没有」以及「代价是什么」。 */}
@@ -261,15 +268,15 @@ export default function LoginGate({ account, onOffline }: LoginGateProps) {
                     />
                   </label>
                   {error && <p className="gate-error">{error}</p>}
-                  <button
-                    type="button"
+                  <Button
+                    variant="primary"
                     className="gate-submit"
                     disabled={busy}
                     onClick={() => void doSendCode()}
+                    icon={busy ? <Loader2 size={15} className="gate-spin" /> : <Mail size={15} />}
                   >
-                    {busy ? <Loader2 size={15} className="gate-spin" /> : <Mail size={15} />}
                     {busy ? '发送中…' : '发送验证码'}
-                  </button>
+                  </Button>
                 </>
               )}
 
@@ -287,15 +294,17 @@ export default function LoginGate({ account, onOffline }: LoginGateProps) {
                     />
                   </label>
                   {error && <p className="gate-error">{error}</p>}
-                  <button
-                    type="button"
+                  <Button
+                    variant="primary"
                     className="gate-submit"
                     disabled={busy}
                     onClick={() => void doVerify()}
+                    icon={
+                      busy ? <Loader2 size={15} className="gate-spin" /> : <ArrowRight size={15} />
+                    }
                   >
-                    {busy ? <Loader2 size={15} className="gate-spin" /> : <ArrowRight size={15} />}
                     {busy ? '校验中…' : '验证并继续'}
-                  </button>
+                  </Button>
                   <button
                     type="button"
                     className="gate-link"
@@ -333,22 +342,24 @@ export default function LoginGate({ account, onOffline }: LoginGateProps) {
                     />
                   </label>
                   {error && <p className="gate-error">{error}</p>}
-                  <button
-                    type="button"
+                  <Button
+                    variant="primary"
                     className="gate-submit"
                     disabled={busy}
                     onClick={() => void doSignUp()}
+                    icon={
+                      busy ? <Loader2 size={15} className="gate-spin" /> : <ArrowRight size={15} />
+                    }
                   >
-                    {busy ? <Loader2 size={15} className="gate-spin" /> : <ArrowRight size={15} />}
                     {busy ? '创建中…' : '完成注册'}
-                  </button>
+                  </Button>
                 </>
               )}
 
               {notice && <p className="gate-notice">{notice}</p>}
             </div>
           )}
-        </div>
+        </Card>
 
         <p className="gate-foot">账号数据保存在云端 · 本机的听歌记录始终保留</p>
       </div>

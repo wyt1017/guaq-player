@@ -257,7 +257,7 @@ export default function AppearanceControls({
               })}
             </div>
           )}
-          <div className="lyric-btnrow wrap" style={{ marginTop: 6 }}>
+          <div className="lyric-btnrow wrap" style={{ marginTop: 'var(--sp-2)' }}>
             {customBg && (
               <button type="button" className="seg" onClick={clearBackground}>
                 恢复默认
@@ -280,7 +280,7 @@ export default function AppearanceControls({
               aria-label="背景玻璃程度"
               onChange={(e) => onBgGlass(Number(e.target.value) / 100)}
             />
-            <p className="lyric-menu-tip" style={{ marginTop: 4 }}>
+            <p className="lyric-menu-tip" style={{ marginTop: 'var(--sp-1)' }}>
               左=清晰锐利，右=磨砂柔化（100% 为默认）。压暗会按素材亮度自动调节：
               暗色素材几乎不压，亮色素材才加严以保证文字可读
             </p>

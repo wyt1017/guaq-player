@@ -13,14 +13,14 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 20px 26px 10px;
+  gap: var(--sp-3);
+  padding: var(--sp-5) calc(var(--sp-1) * 6.5) calc(var(--sp-1) * 2.5);
 }
 
 /* 统一页头版设置页头（v1.12）：只保留外层间距，标题层级交给 .ui-page-* */
 .settings-page-head {
   flex: none;
-  padding: 20px 26px 10px;
+  padding: var(--sp-5) calc(var(--sp-1) * 6.5) calc(var(--sp-1) * 2.5);
 }
 
 .settings-page-head .ui-page-title {
@@ -37,15 +37,15 @@
 .settings-head h1 {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 22px;
+  font-size: var(--fs-3xl);
   font-weight: 700;
   letter-spacing: 0.05em;
   color: var(--text-hi);
 }
 
 .settings-head p {
-  margin: 3px 0 0;
-  font-size: 12px;
+  margin: calc(var(--sp-1) * 0.75) 0 0;
+  font-size: var(--fs-sm);
   color: var(--text-dim);
 }
 
@@ -58,22 +58,22 @@
 .settings-nav {
   flex: none;
   width: 184px;
-  padding: 6px 14px 24px 26px;
+  padding: calc(var(--sp-1) * 1.5) calc(var(--sp-1) * 3.5) var(--sp-6) calc(var(--sp-1) * 6.5);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--sp-1);
   overflow-y: auto;
-  border-right: 1px solid rgba(255, 255, 255, 0.07);
+  border-right: 1px solid color-mix(in srgb, var(--text-hi) 7%, transparent);
 }
 
 .settings-nav button {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: calc(var(--sp-1) * 2.25);
   width: 100%;
-  padding: 9px 11px;
-  border-radius: 10px;
-  font-size: 12.5px;
+  padding: calc(var(--sp-1) * 2.25) calc(var(--sp-1) * 2.75);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-sm);
   color: var(--text-low);
   text-align: left;
   transition:
@@ -83,7 +83,7 @@
 
 .settings-nav button:hover {
   color: var(--text-hi);
-  background: rgba(255, 255, 255, 0.05);
+  background: color-mix(in srgb, var(--text-hi) 5%, transparent);
 }
 
 .settings-nav button.on {
@@ -100,7 +100,7 @@
   min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 6px 30px 40px 22px;
+  padding: calc(var(--sp-1) * 1.5) calc(var(--sp-1) * 7.5) var(--sp-8) calc(var(--sp-1) * 5.5);
 }
 
 .settings-content {
@@ -108,7 +108,7 @@
   max-width: 900px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: calc(var(--sp-1) * 3.5);
 }
 
 /* 设置分组卡片已迁到 ui/Card（.ui-card）：这里只保留设置页的排版差异，
@@ -148,7 +148,7 @@
 
 .settings-note {
   margin: 0;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   line-height: 1.6;
   color: var(--text-dim);
 }
@@ -156,9 +156,9 @@
 .settings-reset {
   flex: none;
   width: auto;
-  gap: 5px;
-  padding: 7px 12px;
-  font-size: 11.5px;
+  gap: calc(var(--sp-1) * 1.25);
+  padding: calc(var(--sp-1) * 1.75) var(--sp-3);
+  font-size: var(--fs-xs);
 }
 
 /* ── 一行设置：左侧标题/说明，右侧控件 ───────────────────────────── */
@@ -167,30 +167,30 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 18px;
-  padding: 12px 0;
+  gap: calc(var(--sp-1) * 4.5);
+  padding: var(--sp-3) 0;
 }
 
 .set-row + .set-row {
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  border-top: 1px solid color-mix(in srgb, var(--text-hi) 6%, transparent);
 }
 
 .set-main {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: calc(var(--sp-1) * 0.75);
 }
 
 .set-main b {
-  font-size: 13px;
+  font-size: var(--fs-md);
   font-weight: 500;
   color: var(--text-hi);
 }
 
 .set-main em {
   font-style: normal;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   line-height: 1.5;
   color: var(--text-dim);
 }
@@ -209,9 +209,9 @@
   width: 42px;
   height: 24px;
   padding: 0;
-  border-radius: 99px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.12);
+  border-radius: var(--r-pill);
+  border: 1px solid color-mix(in srgb, var(--text-hi) 14%, transparent);
+  background: color-mix(in srgb, var(--text-hi) 12%, transparent);
   cursor: pointer;
   transition:
     background-color 0.2s var(--ease),
@@ -225,8 +225,8 @@
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  background: var(--text-hi);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--ink-0) 35%, transparent);
   transition: transform 0.2s var(--ease);
 }
 
@@ -256,19 +256,19 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: var(--sp-2);
   min-height: 130px;
-  padding: 18px 16px;
-  border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  background: rgba(5, 5, 10, 0.62);
+  padding: calc(var(--sp-1) * 4.5) var(--sp-4);
+  border-radius: var(--r-md);
+  border: 1px solid color-mix(in srgb, var(--text-hi) 7%, transparent);
+  background: color-mix(in srgb, var(--ink-0) 62%, transparent);
   text-align: center;
 }
 
 .lyric-preview .lp-line {
   margin: 0;
   max-width: 100%;
-  font-size: 14px;
+  font-size: var(--fs-lg);
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
@@ -282,7 +282,7 @@
 }
 
 .lyric-preview .lp-line.trans {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   opacity: 0.7;
 }
 
@@ -295,12 +295,12 @@
 .shortcut-groups {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: calc(var(--sp-1) * 3.5);
 }
 
 .shortcut-group h3 {
-  margin: 0 0 2px;
-  font-size: 11.5px;
+  margin: 0 0 calc(var(--sp-1) * 0.5);
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--text-mid);
 }
@@ -309,20 +309,20 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 18px;
-  padding: 7px 0;
-  font-size: 12.5px;
+  gap: calc(var(--sp-1) * 4.5);
+  padding: calc(var(--sp-1) * 1.75) 0;
+  font-size: var(--fs-sm);
   color: var(--text-low);
 }
 
 .shortcut-row + .shortcut-row {
-  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  border-top: 1px solid color-mix(in srgb, var(--text-hi) 5%, transparent);
 }
 
 .shortcut-note {
-  margin-left: 8px;
+  margin-left: var(--sp-2);
   font-style: normal;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-dim);
 }
 
@@ -330,7 +330,7 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--sp-1);
 }
 
 .settings-page kbd {
@@ -338,12 +338,12 @@
   align-items: center;
   justify-content: center;
   min-width: 22px;
-  padding: 2px 7px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.06);
+  padding: calc(var(--sp-1) * 0.5) calc(var(--sp-1) * 1.75);
+  border-radius: var(--r-xs);
+  border: 1px solid color-mix(in srgb, var(--text-hi) 12%, transparent);
+  background: color-mix(in srgb, var(--text-hi) 6%, transparent);
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   color: var(--text-mid);
 }
@@ -353,19 +353,19 @@
 .about-row {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  gap: calc(var(--sp-1) * 2.5);
 }
 
 .about-name {
   font-family: var(--font-display);
-  font-size: 20px;
+  font-size: var(--fs-2xl);
   font-weight: 700;
   letter-spacing: 0.18em;
   color: var(--text-hi);
 }
 
 .about-version {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
 }
@@ -374,7 +374,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--sp-4);
   flex-wrap: wrap;
 }
 
@@ -395,19 +395,19 @@
     flex-direction: row;
     overflow-x: auto;
     overflow-y: hidden;
-    padding: 2px 18px 10px;
+    padding: calc(var(--sp-1) * 0.5) calc(var(--sp-1) * 4.5) calc(var(--sp-1) * 2.5);
     border-right: 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    border-bottom: 1px solid color-mix(in srgb, var(--text-hi) 7%, transparent);
   }
 
   .settings-nav button {
     width: auto;
     flex: none;
-    padding: 8px 12px;
+    padding: var(--sp-2) var(--sp-3);
   }
 
   .settings-scroll {
-    padding: 14px 18px 32px;
+    padding: calc(var(--sp-1) * 3.5) calc(var(--sp-1) * 4.5) var(--sp-8);
   }
 
   .settings-content {
@@ -417,11 +417,11 @@
 
 @media (max-width: 720px) {
   .settings-head {
-    padding: 14px 18px 6px;
+    padding: calc(var(--sp-1) * 3.5) calc(var(--sp-1) * 4.5) calc(var(--sp-1) * 1.5);
   }
 
   .settings-head h1 {
-    font-size: 19px;
+    font-size: var(--fs-2xl);
   }
 
   .settings-page .bg-gallery {
@@ -433,7 +433,7 @@
   .set-row {
     flex-direction: column;
     align-items: stretch;
-    gap: 10px;
+    gap: calc(var(--sp-1) * 2.5);
   }
 
   .set-control {
