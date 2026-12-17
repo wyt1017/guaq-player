@@ -13,6 +13,7 @@
  */
 import { useEffect, useRef, type RefObject } from 'react'
 import { readAudioFrame } from '../../hooks/player/analyser'
+import { onReducedMotionChange, prefersReducedMotion } from '../../lib/a11y'
 import { coverUrl } from '../../lib/mediaUrl'
 import { buildCoverCloud, buildFallbackCloud } from '../../lib/particle/coverPoints'
 import {
@@ -26,7 +27,13 @@ import {
   trackFling,
 } from '../../lib/particle/pose'
 import { ParticleRenderer } from '../../lib/particle/renderer'
-import { DEFAULT_PARAMS, CLOUD_FLOATS, type CoverCloud, type ParticleAudio, type ParticleParams } from '../../lib/particle/types'
+import {
+  DEFAULT_PARAMS,
+  CLOUD_FLOATS,
+  type CoverCloud,
+  type ParticleAudio,
+  type ParticleParams,
+} from '../../lib/particle/types'
 
 /** 默认采样网格边长（high 档）。画质档位由调用方经 grid prop 传入 */
 const DEFAULT_GRID = 220
@@ -128,7 +135,15 @@ export default function ParticleStage({
     //  · free —— 拖拽中 / 松手后的惯性滑行，停在被甩到的地方
     let mode: 'idle' | 'free' = 'idle'
     const zoom = { cur: 1, target: 1 }
-    const drag = { active: false, moved: false, startX: 0, startY: 0, lastX: 0, lastY: 0, lastAt: 0 }
+    const drag = {
+      active: false,
+      moved: false,
+      startX: 0,
+      startY: 0,
+      lastX: 0,
+      lastY: 0,
+      lastAt: 0,
+    }
 
     // 拖拽旋转。用 pointer 事件 + setPointerCapture：拖出画布/窗口也不断线
     const onPointerDown = (e: PointerEvent) => {
@@ -179,6 +194,8 @@ export default function ParticleStage({
       dragPose(pose, dx, dy, paramsRef.current.yawMax, paramsRef.current.pitchMax)
       // 把这一帧的实际角变化记成角速度，松手后就是惯性
       trackFling(pose, pose.yaw - y0, pose.pitch - p0, dt)
+      // 缩帧态下没有常驻 rAF：每次拖动都要主动要一帧，否则画面不动
+      schedule()
     }
 
     const onPointerUp = (e: PointerEvent) => {
@@ -198,6 +215,7 @@ export default function ParticleStage({
       e.preventDefault()
       const next = zoom.target * Math.exp(-e.deltaY * 0.0015)
       zoom.target = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, next))
+      schedule()
     }
 
     // 双击回正：角度、速度、缩放一起复位，并回到 idle
@@ -205,6 +223,7 @@ export default function ParticleStage({
       resetPose(pose)
       zoom.target = 1
       mode = 'idle'
+      schedule()
     }
 
     window.addEventListener('pointermove', onPointerMove)
@@ -221,8 +240,23 @@ export default function ParticleStage({
     let visTime = 0
     let cancelled = false
     let token = 0
+    // 「减少动态效果」：WebGL 这条 rAF 是 CSS 的 @media 管不到的一类动效
+    // （实测 3 秒 180 帧，即使系统已开启减弱动效）。开启时改为**按需渲染**：
+    // 拖拽 / 缩放 / 双击回正 / 切歌 / 尺寸变化各画一帧，空闲时彻底不占帧。
+    let reduced = prefersReducedMotion()
 
-    const applySize = () => {
+    /**
+     * 请求「再画一帧」。缩帧态（reduced）下由交互事件调用，保证拖拽/缩放仍有反馈；
+     * 正常态下不额外调度（loop 自己会续帧），这里只是保证 raf 不重复排队。
+     * 注意 loop 是下面才定义的 const：本函数只能在其初始化之后被调用
+     * （首次尺寸计算因此走 applySize(false)，由紧随 loop 的 schedule() 负责首帧）。
+     */
+    function schedule() {
+      if (cancelled || raf !== 0) return
+      raf = requestAnimationFrame(loop)
+    }
+
+    const applySize = (repaint = true) => {
       const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP)
       // clientWidth 在 display:none 或尚未布局时是 0，兜底成 1 避免建 0×0 的 FBO
       const cssH = canvas.clientHeight || 1
@@ -233,9 +267,12 @@ export default function ParticleStage({
       // 用 **CSS 像素**（clientHeight），不能用 canvas.height（那是设备像素，DPR≠1 时差一倍）。
       const persp = cssH / (2 * Math.tan((paramsRef.current.fov * Math.PI) / 360))
       document.documentElement.style.setProperty('--ps-persp', persp.toFixed(1) + 'px')
+      // 缩帧态下尺寸变化（窗口缩放/进入分屏）不会自动重绘，这里补一帧。
+      // 首次调用时 loop 还没定义（TDZ），由调用方传 repaint=false 跳过。
+      if (repaint) schedule()
     }
-    applySize()
-    const ro = new ResizeObserver(applySize)
+    applySize(false)
+    const ro = new ResizeObserver(() => applySize())
     ro.observe(canvas)
 
     // ── 封面点云：reload 轻量路径 ──
@@ -294,6 +331,8 @@ export default function ParticleStage({
           // 若之前停在 free（拖过），kick 会把角度卡在侧倾位、惯性又不会把它拉回；
           // 交回 idle 让弹簧弹回（正在拖拽时不打断）。
           if (!drag.active) mode = 'idle'
+          // 缩帧态：点云换了必须重画一帧，否则看到的是上一首的点阵
+          schedule()
         }
         void load()
       },
@@ -370,15 +409,27 @@ export default function ParticleStage({
       }
 
       renderer.render(visTime, audio, pose.yaw, pose.pitch)
-      raf = requestAnimationFrame(loop)
+      // 缩帧态：渲染完这一帧不再续帧，等下一次交互再来画（见 schedule）
+      raf = reduced ? 0 : requestAnimationFrame(loop)
     }
-    raf = requestAnimationFrame(loop)
+    schedule()
+
+    // 用户在系统设置里随时可改「减少动态效果」：开启时让当前帧收尾后自然停下
+    // （loop 末尾据 reduced 决定是否续帧），关闭时重新计时并立刻恢复动画，
+    // 避免把「暂停了很久」的 dt 一次性灌进弹簧（会被夹到 0.1s，但仍应先重置基准）。
+    const offReduced = onReducedMotionChange((v) => {
+      reduced = v
+      if (v) return
+      last = performance.now()
+      schedule()
+    })
 
     return () => {
       cancelled = true
       // 先摘 reload 句柄再 dispose：卸载/重建期间小 effect 不会摸到旧 renderer
       stageRef.current = null
       cancelAnimationFrame(raf)
+      offReduced()
       ro.disconnect()
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerup', onPointerUp)

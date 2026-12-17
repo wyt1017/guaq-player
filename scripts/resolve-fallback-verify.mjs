@@ -146,8 +146,11 @@ try {
   section('① 第一轮命中：不触发同名重搜')
   {
     useRoute((url, method) => {
+      // br 与请求档位一致（eapi 请求 128）：体检现在按上游实际 br 算期望字节数，
+      // 写 320000 配 5MB 就是「320k 的 263 秒只有 5MB」这种自相矛盾的样本，
+      // 会被正确地判成试听片段。这里改成 128000，样本才自洽。
       if (url.includes('/eapi/song/enhance/player/url'))
-        return jsonRes({ data: [{ url: `${CDN}/t1-full.mp3`, size: 5_000_000, br: 320000 }] })
+        return jsonRes({ data: [{ url: `${CDN}/t1-full.mp3`, size: 5_000_000, br: 128000 }] })
       if (url.includes('/eapi/cloudsearch/pc')) return jsonRes({ result: { songs: [] } })
       if (url.includes('gdstudio')) return jsonRes({})
       if (method === 'HEAD') return headRes(5_000_000)

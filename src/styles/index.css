@@ -562,8 +562,12 @@ html[data-bg-mode='custom'] .chip {
    用 background 渐变而不是伪元素：不参与层叠上下文、不影响命中测试，
    也不改变任何布局；暗素材上这层几乎不可见（本来就没东西可压）。 */
 html[data-bg-mode='custom'] .np-lyrics {
+  /* closest-side：渐变半径自动收到「离中心最近的那条边」，100% 停点落在盒内。
+     此前写死 `ellipse 82% 64%`，两个半径都大于盒子的半高/半宽，100% 停点被推到
+     盒子外面 —— 渐变还没淡出就被盒边界切掉，四条边出现一道硬直边（看起来像贴了
+     一块半透明矩形，而不是无边界暗晕）。 */
   background: radial-gradient(
-    ellipse 82% 64% at 50% 50%,
+    ellipse closest-side at 50% 50%,
     rgba(4, 4, 10, 0.56) 0%,
     rgba(4, 4, 10, 0.38) 58%,
     rgba(4, 4, 10, 0) 100%

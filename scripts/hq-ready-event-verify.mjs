@@ -19,6 +19,9 @@ const MOCKS = {
   `,
   music: `
     export const MUSIC_TOKEN = 'test-token'
+    // 主进程落盘前会对直链做「解析后地址」复检（SSRF）；脚本用示例域名，
+    // 这里按公网放行，避免真去查 DNS。
+    export async function assertPublicTarget() { return true }
     export async function handleMusicRequest(q) {
       const quality = q.get('quality')
       if (quality === 'high' || quality === 'lossless') {

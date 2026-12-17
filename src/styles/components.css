@@ -187,8 +187,9 @@
 /* 窄窗口降级：标题栏最小内容宽约 813px，且新增设置齿轮后又多了约 40px。
    实测 1024px 窗口（Web 预览带登录入口）会把「未在播放」挤成竖排，故把
    收起文字标签的断点从 900 提到 1100：更早让出宽度，曲目信息保持单行。
-   注意 .now-text 已有 min-width:0 + flex-shrink:1，会先被压到 0，故它不是瓶颈。 */
-@media (max-width: 1100px) {
+   2026-12 复审：1101–1200 仍然坏着（标题栏歌手行整行消失），断点再提到 1200 ——
+   这一档正是「标签还在、宽度已不够」的夹缝区间。 */
+@media (max-width: 1200px) {
   .titlebar {
     gap: 10px;
     padding: 0 14px;
@@ -208,6 +209,7 @@
 
   .now-text {
     width: auto;
+    flex: 0 1 auto;
     max-width: 200px;
   }
 
@@ -250,9 +252,24 @@
   line-height: 1.32;
   /* 固定占位宽度：曲名/取源中文案长度变化时不再推挤左侧切歌按钮左右移动 */
   width: 260px;
+  /* 用 flex-basis 表达同一件事：宽屏按 260px 起算，窄窗允许收缩，
+     缩到多少由下方 b/em 的省略号承接（此前 min-width:0 + flex-shrink:1 会被压到
+     1~130px，而子元素没有省略号，文字直接从左侧被裁掉）。 */
+  flex: 0 1 260px;
   min-width: 0;
-  flex-shrink: 1;
   font-size: 12.5px;
+}
+
+/* 省略号必须落在实际承载文字的子元素上：
+   .truncate 作用在 flex 列容器上时，block 子元素的超宽文字只会被 overflow 裁掉，
+   text-overflow 不生效（右对齐 + 左溢出 = 看到的是句子结尾，如「5:19」）。 */
+.now-text b,
+.now-text em {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .now-text b {
@@ -399,6 +416,34 @@
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
     overflow-y: auto;
+  }
+}
+
+/* 矮窗降级（900×620 这类最小窗口）：单列布局下唱片仍按 42vh=260px 起算，
+   叠上信息区与控件区后总高超过视口，播放键落到首屏之外（实测 y=656 > 620，
+   等于「看得见歌名，按不到播放」）。这里只在高度不足时收紧间距与唱片尺寸，
+   宽窗、常高窗口的观感一字不变。 */
+@media (max-height: 700px) {
+  .np-disc-wrap {
+    gap: 12px;
+    padding: 10px;
+  }
+
+  .vinyl {
+    width: min(100%, 30vh, 240px);
+  }
+
+  .np-panel,
+  .np-controls {
+    gap: 10px;
+  }
+
+  .np-lyrics {
+    padding: 12px 24px;
+  }
+
+  .np-controls {
+    padding: 14px 20px 16px;
   }
 }
 
@@ -1813,6 +1858,15 @@
   display: block;
   margin-top: 2px;
   color: color-mix(in srgb, var(--text-dim) 78%, transparent);
+}
+
+/* 有结果但没有一条匹配关键词：上游搜索永不返回空，不点明会让人以为「搜到了」 */
+.search-nomatch {
+  flex: none;
+  margin-top: -4px;
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--text-mid);
 }
 
 /* ── 搜索结果平台筛选条 ─────────────────────────────────────────── */

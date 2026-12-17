@@ -92,6 +92,19 @@ export async function validCached(file: string): Promise<number | null> {
 }
 
 /**
+ * 音频缓存文件的扩展名白名单：必须与 audioCachePath 的产出一致
+ * （标准档 / high 写 `.mp3`，无损档写 `.flac`）。
+ *
+ * 为什么收成一个函数：上限清理、占用统计、手动释放三处此前各自写死 `.mp3`，
+ * 于是无损档（几十 MB/首）**既不参与上限、也不被清理、还删不掉**——磁盘无界增长。
+ * 三处口径此后只能改这一个地方，不会再漂移。
+ */
+function isAudioCacheFile(name: string): boolean {
+  const lower = name.toLowerCase()
+  return lower.endsWith('.mp3') || lower.endsWith('.flac')
+}
+
+/**
  * 命中缓存时把 mtime 顶到「现在」——回收策略的 LRU 保活。
  *
  * 为什么必须有：`enforceCacheLimit` 按 `mtime` 从旧到新淘汰（见下方 sort），
@@ -268,7 +281,7 @@ export async function enforceCacheLimit(): Promise<void> {
     const files: Array<{ file: string; size: number; mtime: number }> = []
     let total = 0
     for (const f of entries) {
-      if (!f.endsWith('.mp3')) continue
+      if (!isAudioCacheFile(f)) continue
       try {
         const st = await stat(join(dir, f))
         if (st.isFile()) {
@@ -302,7 +315,8 @@ export async function clearStalePart(file: string): Promise<void> {
 
 /**
  * 统计缓存占用（字节）与文件数，供「释放缓存」界面展示。
- * 只算 .mp3，与 enforceCacheLimit 的统计口径保持一致（.part 是临时文件，不算数）。
+ * 统计口径与 enforceCacheLimit 一致（isAudioCacheFile：.mp3 + .flac；
+ * .part 是临时文件，不算数）。
  */
 export async function getCacheUsage(): Promise<{ bytes: number; count: number }> {
   try {
@@ -311,7 +325,7 @@ export async function getCacheUsage(): Promise<{ bytes: number; count: number }>
     let bytes = 0
     let count = 0
     for (const f of entries) {
-      if (!f.endsWith('.mp3')) continue
+      if (!isAudioCacheFile(f)) continue
       try {
         const st = await stat(join(dir, f))
         if (st.isFile()) {
@@ -345,8 +359,9 @@ export async function releaseAudioCache(): Promise<{ bytes: number; count: numbe
   try {
     const entries = await readdir(dir)
     for (const f of entries) {
-      // .mp3 与 .part 一并回收；其余非缓存文件不碰，避免误删用户/系统放进来的东西
-      if (!f.endsWith('.mp3') && !f.endsWith('.part')) continue
+      // 音频缓存（.mp3 / .flac）与 .part 一并回收；其余非缓存文件不碰，
+      // 避免误删用户/系统放进来的东西
+      if (!isAudioCacheFile(f) && !f.endsWith('.part')) continue
       const file = join(dir, f)
       // 在播曲与其 .part 跳过：中断当前播放的代价远大于回收这点空间
       if (file === inUseFile || `${file}` === `${inUseFile}.part`) continue

@@ -4,7 +4,7 @@
 // 缓存路径 / 完整性校验 / 下载落盘 / 体积清理等实现见 ./audioCache；
 // 本模块只负责「取源（handleMusicRequest）→ 落地（downloadTo）」的编排与并发去重。
 import { ipcMain } from 'electron'
-import { handleMusicRequest, MUSIC_TOKEN } from '../server/music'
+import { handleMusicRequest, MUSIC_TOKEN, assertPublicTarget } from '../server/music'
 import {
   audioCachePath,
   clearStalePart,
@@ -119,6 +119,14 @@ async function resolveAudio(
     }
 
     const tDownload = Date.now()
+    // 落盘前在主进程再做一次「解析后地址」复检：这条直链来自上游/中继，而
+    // net.fetch 是真正的网络出口。服务端取源链已在 acceptCandidate 统一检查过，
+    // 这里是最靠近真实请求的一道；任何一处漏检（上游投毒、中继被劫持、
+    // 未来新增的取源分支）都不会立刻变成「主进程可下载任意地址」的能力。
+    if (!(await assertPublicTarget(directUrl))) {
+      dlog('[resolve] id=%s 拒绝非公网音源地址 url=%s', id, directUrl.slice(0, 80))
+      return { ok: false, reason: 'upstream', error: '音源地址不受支持', via: body.via }
+    }
     const result = await downloadTo(directUrl, file, duration)
     const downloadMs = Date.now() - tDownload
     // 落地成功即视为「即将在播」，上报给缓存清理跳过，避免刚下载就被按最旧删除

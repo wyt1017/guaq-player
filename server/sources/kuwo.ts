@@ -97,23 +97,33 @@ const NETBASE_UA =
   'Mozilla/5.0 (Linux; Android 9; MI 8 Build/PKQ1.180729.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/74.0.3729.131 Mobile Safari/537.36'
 
 /** 发一次搜索（带缓存与并发合并），返回原始文本 */
-async function searchKuwo(name: string, artist: string, signal: AbortSignal): Promise<string> {
+async function searchKuwo(name: string, artist: string): Promise<string> {
   const key = cacheKey(name, artist)
   const cached = readCache(key)
   if (cached !== null) return cached
   const running = inflight.get(key)
   if (running) return running
 
+  // 合并中的请求**不能**共用调用方的 AbortSignal：日推探测是并发发起的，
+  // 调用方 A 的 8s 超时一触发就会 abort 掉这条共享 fetch，正在等同一 Promise 的
+  // 调用方 B 会一起收到 abort 错误 —— 明明 B 的预算还没用完，却被判成「酷我没结果」。
+  // 因此共享任务自带计时器与控制器，各调用方只共享结果、不共享取消权。
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), KUWO_TIMEOUT_MS)
   const task = (async () => {
-    const res = await fetch(
-      `${KUWO_SEARCH}?all=${encodeURIComponent(`${name} ${artist}`.trim())}` +
-        `&ft=music&itemset=web_2013&client=kt&pn=0&rn=${KUWO_RN}&rformat=json&encoding=utf8`,
-      { headers: { 'User-Agent': NETBASE_UA }, signal },
-    )
-    if (!res.ok) throw new Error(`kuwo search ${res.status}`)
-    const text = await res.text()
-    if (text) writeCache(key, text)
-    return text
+    try {
+      const res = await fetch(
+        `${KUWO_SEARCH}?all=${encodeURIComponent(`${name} ${artist}`.trim())}` +
+          `&ft=music&itemset=web_2013&client=kt&pn=0&rn=${KUWO_RN}&rformat=json&encoding=utf8`,
+        { headers: { 'User-Agent': NETBASE_UA }, signal: ctrl.signal },
+      )
+      if (!res.ok) throw new Error(`kuwo search ${res.status}`)
+      const text = await res.text()
+      if (text) writeCache(key, text)
+      return text
+    } finally {
+      clearTimeout(timer)
+    }
   })()
 
   inflight.set(key, task)
@@ -138,7 +148,7 @@ async function resolveKuwo(q: MetaQuery, deps: SourceDeps): Promise<MetaHit | nu
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), KUWO_TIMEOUT_MS)
   try {
-    const text = await searchKuwo(name, artist, ctrl.signal)
+    const text = await searchKuwo(name, artist)
 
     // 伪 JSON：切成「每条记录一段」。
     //

@@ -284,6 +284,27 @@ export default function SearchPage() {
     return c
   }, [merged])
 
+  /**
+   * 「其实没搜到」判定。
+   *
+   * 上游搜索**永不返回空**（酷我/网易对不存在的歌名照样返回几十上百首无关曲目），
+   * 所以空态永远不触发，界面只写「共 N 首」——用户搜一个不存在的歌名，看到的是
+   * 一屏不相干的结果，还以为是自己没找对。
+   *
+   * 只做**提示**、不过滤结果：过滤会误杀「搜歌手名」这类合法场景（曲名里当然不含
+   * 歌手名）。判定标准是「关键词按空格切词后，所有词都能在 曲名+歌手 里找到」，
+   * 一条都不满足才认为没有匹配。
+   */
+  const noMatch = useMemo(() => {
+    if (merged.length === 0) return false
+    const tokens = keyword.trim().toLowerCase().split(/\s+/).filter(Boolean)
+    if (tokens.length === 0) return false
+    return !merged.some((s) => {
+      const hay = `${s.name}${s.artists ?? ''}`.toLowerCase()
+      return tokens.every((t) => hay.includes(t))
+    })
+  }, [merged, keyword])
+
   // 搜索结果虚拟滚动：results 可能上百行，只挂载可视区，滚动更顺、首屏更快
   const resultsRef = useRef<HTMLDivElement>(null)
   const { start, end, padTop, padBottom } = useWindowed(results, resultsRef, initialScrollTop)
@@ -433,6 +454,14 @@ export default function SearchPage() {
           <span className="search-count-sub">
             各平台覆盖：{counts.netease} 网易云 · {counts.tencent} QQ · {counts.kugou} 酷狗
           </span>
+        </p>
+      )}
+
+      {/* 「共 N 首」可能全是无关结果（上游搜索永不返回空，见 noMatch 注释）：
+          这里明说「没找到该关键词」，避免把一屏不相干的歌读成「搜索成功了」。 */}
+      {status === 'done' && results.length > 0 && noMatch && (
+        <p className="search-nomatch" role="status">
+          没有匹配「{keyword.trim()}」的歌曲，下面是各平台的相关结果
         </p>
       )}
 

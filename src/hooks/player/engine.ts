@@ -1433,6 +1433,9 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
   if (toldDegraded) clearNoticeLater()
 
   if (!urlResult.url) {
+    // 取源已结束（失败）：先复位 loadingUrlId，否则「取源中」指示灯/全局状态条
+    // 会永久停在这一首上——失败分支的所有出口都只写 error/notice，没有人清它。
+    playerState.loadingUrlId = null
     // 广播「这首确实取不到源」：日推订阅后会把这首从当日批次里换掉。
     // 放在自动跳歌判定**之前**——无论最终是跳下一首还是报错，这次失败都该被记住，
     // 否则「最后几首都播不了」时，前面失败的那些不会进缓存，明天还会被推出来。
@@ -1451,7 +1454,13 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
     playerState.autoSkipCount = triedNoSource.size
     const untried = playerState.queue.filter((s) => !triedNoSource.has(keyOf(s)))
     if (untried.length === 0) {
-      playerState.error = '队列里的歌都找不到音源，换几首试试'
+      // 文案必须按失败原因分开：断网时也说「都找不到音源」，等于告诉用户
+      // 「这些歌本身没源」——可歌是好的，是网络断了，排查方向被引到完全错的地方。
+      const reason = urlResult.reason ?? 'missing'
+      playerState.error =
+        reason === 'missing'
+          ? '队列里的歌都找不到音源，换几首试试'
+          : `队列里的歌都播不了：${FAILURE_TEXT[reason]}`
       playerState.notice = ''
       resetTriedNoSource()
       markDirty()
@@ -1491,6 +1500,11 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
     sameOriginUrl = false
   }
   if (window.guaq?.isDesktop || sameOriginUrl) await ensureAudioGraph(a)
+
+  // 建音频图也是挂起点（首次要建图 + 接线，几十毫秒）：期间用户可能已点别的歌。
+  // 不作废本轮就晚了 —— acquireDeckFor 已把 audio 指向旧 deck，startPlayback 会
+  // silenceOtherDecks 掐掉新歌、并把旧歌重新播起来。与上面两处 await 同一守卫。
+  if (seq !== playerState.loadSeq) return
 
   startPlayback(a, song, true)
 }
@@ -1720,6 +1734,9 @@ export function clearQueue() {
   playerState.lyrics = []
   playerState.error = ''
   playerState.notice = ''
+  // 在途取源已被上面的 loadSeq 自增作废，但 loadingUrlId 是「当前是否在取源」的
+  // 唯一可见信号（状态条 / 标题栏转圈）：不清它，已清空的队列会一直显示「取源中」。
+  playerState.loadingUrlId = null
   markPosition()
   queueStore.clearQueue()
 }
@@ -1762,7 +1779,22 @@ export function removeFromQueue(key: string) {
     return
   }
   if (!removingCurrent) return
-  stopPlaybackForEmptyQueue()
+  // 删掉的是当前曲但队列没空：**不停播**，让它自然播完再切到 pendingNext。
+  // queueStore 已在移除时按播放模式写好续播目标（顺序/循环=删除前的下一首，
+  // 随机=pendingRandom），ended / error 处理器也都先兑现这个目标。
+  // 此前这里直接 stopPlaybackForEmptyQueue()：清掉 currentSong 并停音频，续播目标
+  // 从未被消费 —— 与确认框「删除后会继续播完，再切到下一首」和队列页的
+  // 「已移出队列 · 播完自动切下一首」两句承诺全部相反。
+  notifyCurrentRemoved()
+}
+
+/** 当前曲已被移出队列但仍在播：给一条可见提示，说明它播完会自动切走 */
+function notifyCurrentRemoved() {
+  const song = playerState.currentSong
+  if (!song) return
+  playerState.notice = `《${song.name}》已移出队列，播完自动切下一首`
+  markDirty()
+  clearNoticeLater()
 }
 
 /** 队列已空时的停播复位：作废在途取源 → 结算聆听段 → 停音频 → 复位标量状态并标脏 */
@@ -1778,6 +1810,9 @@ function stopPlaybackForEmptyQueue() {
   playerState.currentTime = 0
   playerState.duration = 0
   playerState.lyrics = []
+  // 同 clearQueue：队列已被移空，在途取源也已被 loadSeq 作废，
+  // 但「取源中」的可见标记必须一起复位，否则状态条永久停在这一首。
+  playerState.loadingUrlId = null
   markDirty()
   markPosition()
 }
@@ -1832,7 +1867,8 @@ export function removeManyFromQueue(keys: string[]) {
     return
   }
   if (!removingCurrent) return
-  stopPlaybackForEmptyQueue()
+  // 同 removeFromQueue：删掉当前曲但队列没空时不停播，播完按 pendingNext 续播
+  notifyCurrentRemoved()
 }
 
 // ── 开发期热更新收尾（否则每次改引擎都会留下一代「停不掉的孤儿音轨」）──
