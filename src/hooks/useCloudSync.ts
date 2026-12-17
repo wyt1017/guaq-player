@@ -112,6 +112,61 @@ function writeLastSync(at: number): void {
   }
 }
 
+/**
+ * 已上报水位线（按账号分仓）。**只用于日志与诊断，不参与任何节流/窗口判断**。
+ * 记录最近一次成功上报实际覆盖到的活跃天范围，便于排查「某天有没有报上去」。
+ */
+const WATERMARK_KEY = 'guaq.cloud.watermark'
+
+export interface SyncWatermark {
+  /** 记录时间（毫秒） */
+  at: number
+  /** 触发路径：自动/手动批量同步、手动今日上报、手动历史回填 */
+  via: 'sync' | 'push' | 'backfill'
+  /** 本次请求的窗口大小（天数） */
+  windowDays: number
+  /** 本次实际覆盖的活跃天数 */
+  days: number
+  /** 覆盖到的最早日期（YYYY-MM-DD）；无日数据时为 null */
+  fromDay: string | null
+  /** 覆盖到的最新日期（YYYY-MM-DD）；无日数据时为 null */
+  toDay: string | null
+}
+
+/** 读取本地已上报水位线（诊断用；不存在/脏值返回 null） */
+export function readSyncWatermark(): SyncWatermark | null {
+  try {
+    const raw = localStorage.getItem(scopedKey(WATERMARK_KEY))
+    if (!raw) return null
+    const wm = JSON.parse(raw) as Partial<SyncWatermark>
+    if (!wm || typeof wm !== 'object') return null
+    if (wm.via !== 'sync' && wm.via !== 'push' && wm.via !== 'backfill') return null
+    return {
+      at: Number.isFinite(wm.at) ? Number(wm.at) : 0,
+      via: wm.via,
+      windowDays: Number.isFinite(wm.windowDays) ? Number(wm.windowDays) : 0,
+      days: Number.isFinite(wm.days) ? Number(wm.days) : 0,
+      fromDay: typeof wm.fromDay === 'string' ? wm.fromDay : null,
+      toDay: typeof wm.toDay === 'string' ? wm.toDay : null,
+    }
+  } catch {
+    return null
+  }
+}
+
+function writeWatermark(wm: SyncWatermark): void {
+  try {
+    localStorage.setItem(scopedKey(WATERMARK_KEY), JSON.stringify(wm))
+  } catch {
+    /* 仅诊断用，写不进去不影响上报结果 */
+  }
+}
+
+function fmtWatermark(wm: SyncWatermark): string {
+  const range = wm.days > 0 ? `${wm.fromDay}..${wm.toDay}` : '无日数据'
+  return `${wm.via} window=${wm.windowDays} days=${wm.days} range=${range}`
+}
+
 export interface CloudSyncState {
   /** 最近一次成功上报的时间戳 */
   lastPushAt: number | null
@@ -178,9 +233,20 @@ export function useCloudSync({
         const res = await bridge.pushDaily(row)
         if (res.ok) {
           lastSig.current = sig
+          const at = Date.now()
           // 手动同步也算一次成功上报：把 7 天窗口从现在重新计时
-          writeLastSync(Date.now())
-          setState({ lastPushAt: Date.now(), lastError: null })
+          writeLastSync(at)
+          const wm: SyncWatermark = {
+            at,
+            via: 'push',
+            windowDays: 1,
+            days: 1,
+            fromDay: row.day,
+            toDay: row.day,
+          }
+          writeWatermark(wm)
+          console.debug('[dbg] 已上报水位线：', fmtWatermark(wm))
+          setState({ lastPushAt: at, lastError: null })
           return { ok: true }
         }
         // 失败不改签名：下次手动上报会重试同一个值
@@ -221,7 +287,8 @@ export function useCloudSync({
       busy.current = true
       try {
         // ① 日数据：首次补 180 天历史，之后按实际间隔扩窗（上限 180 天），一次 POST 带上
-        const rows = getAllDailyRows(syncWindowDays(last, now))
+        const windowDays = syncWindowDays(last, now)
+        const rows = getAllDailyRows(windowDays)
         if (rows.length) {
           const res = await backfill(rows)
           if (!res.ok) {
@@ -246,10 +313,20 @@ export function useCloudSync({
 
         // 窗口时间点无条件写入：即使这次一行日数据都没有（刚注册还没听歌）也要写，
         // 否则下次启动又被当成「首次」，退化成每次开机都发一轮。
-        writeLastSync(Date.now())
+        const at = Date.now()
+        writeLastSync(at)
+        const wm: SyncWatermark = {
+          at,
+          via: 'sync',
+          windowDays,
+          days: rows.length,
+          fromDay: rows[0]?.day ?? null,
+          toDay: rows[rows.length - 1]?.day ?? null,
+        }
+        writeWatermark(wm)
         lastSig.current = ''
-        setState({ lastPushAt: Date.now(), lastError: null })
-        console.debug('[dbg] 云端上报完成：', rows.length, '天')
+        setState({ lastPushAt: at, lastError: null })
+        console.debug('[dbg] 云端上报完成：', rows.length, '天；水位线', fmtWatermark(wm))
         return { ok: true, days: rows.length }
       } catch (e) {
         const error = e instanceof Error ? e.message : '上报失败'
@@ -351,9 +428,20 @@ export function useCloudSync({
     const res = await bridge.backfill(rows)
     if (!res.ok) return { ok: false as const, error: res.error ?? '回填失败' }
     // 回填也算一次成功上报：窗口从此刻重新计时，避免紧接着又自动发一轮
-    writeLastSync(Date.now())
+    const at = Date.now()
+    writeLastSync(at)
+    const wm: SyncWatermark = {
+      at,
+      via: 'backfill',
+      windowDays: FIRST_SYNC_DAYS,
+      days: rows.length,
+      fromDay: rows[0]?.day ?? null,
+      toDay: rows[rows.length - 1]?.day ?? null,
+    }
+    writeWatermark(wm)
+    console.debug('[dbg] 历史回填完成：', rows.length, '天；水位线', fmtWatermark(wm))
     lastSig.current = ''
-    setState((s) => ({ ...s, lastPushAt: Date.now(), lastError: null }))
+    setState((s) => ({ ...s, lastPushAt: at, lastError: null }))
     return { ok: true as const, uploaded: res.data?.uploaded ?? rows.length }
   }, [])
 

@@ -202,6 +202,7 @@ await build({
 
 const { useCloudSync } = await import(pathToFileURL(hookOutfile).href)
 const LAST_SYNC_KEY = 'guaq.cloud.lastSync'
+const WATERMARK_KEY = 'guaq.cloud.watermark'
 
 function installStorage() {
   const m = new Map()
@@ -232,6 +233,7 @@ async function runSync({ lastSync = null, bridge, rows }) {
     return {
       res,
       lastSync: storage.has(LAST_SYNC_KEY) ? Number(storage.get(LAST_SYNC_KEY)) : null,
+      watermark: storage.has(WATERMARK_KEY) ? JSON.parse(storage.get(WATERMARK_KEY)) : null,
       warns,
       state: globalThis.__hookState,
       window: globalThis.__lastWindow,
@@ -325,6 +327,7 @@ await checkAsync('日数据失败：不写 lastSync、返回失败、不调用�
   assert.equal(r.res.error, 'backfill boom')
   assert.equal(r.state.lastError, 'backfill boom')
   assert.equal(r.lastSync, oldLastSync, '日数据失败不应改写 lastSync')
+  assert.equal(r.watermark, null, '日数据失败不应写水位线')
   assert.equal(profileCalled, 0)
 })
 
@@ -352,6 +355,96 @@ await checkAsync('实际间隔 30 天 → 传给 getAllDailyRows 的窗口为 31
   })
   assert.equal(r.res.ok, true)
   assert.equal(r.window, 31)
+})
+
+await checkAsync('已上报水位线：sync 成功记录窗口与覆盖日期范围', async () => {
+  const rows = [
+    { day: '2026-12-01', seconds: 60, plays: 1, songs: 1, hours: {} },
+    { day: '2026-12-03', seconds: 90, plays: 2, songs: 1, hours: {} },
+  ]
+  const r = await runSync({
+    lastSync: Date.now() - 30 * DAY_MS,
+    rows,
+    bridge: {
+      backfill: okBackfill,
+      pushProfile: async () => ({ ok: true, status: 200 }),
+    },
+  })
+  assert.equal(r.res.ok, true)
+  assert.ok(r.watermark, '水位线未写入')
+  assert.equal(r.watermark.via, 'sync')
+  assert.equal(r.watermark.windowDays, 31)
+  assert.equal(r.watermark.days, 2)
+  assert.equal(r.watermark.fromDay, '2026-12-01')
+  assert.equal(r.watermark.toDay, '2026-12-03')
+  assert.ok(r.watermark.at > 0)
+})
+
+await checkAsync('已上报水位线：无日数据时仍记录一次成功上报（范围为空）', async () => {
+  const r = await runSync({
+    lastSync: NOW - 30 * DAY_MS,
+    rows: [],
+    bridge: {
+      backfill: okBackfill,
+      pushProfile: async () => ({ ok: true, status: 200 }),
+    },
+  })
+  assert.equal(r.res.ok, true)
+  assert.ok(r.watermark)
+  assert.equal(r.watermark.via, 'sync')
+  assert.equal(r.watermark.days, 0)
+  assert.equal(r.watermark.fromDay, null)
+  assert.equal(r.watermark.toDay, null)
+})
+
+await checkAsync('已上报水位线：手动 pushNow 成功记录今天', async () => {
+  const storage = installStorage()
+  globalThis.__bridge = {
+    pushDaily: async () => ({ ok: true, status: 200 }),
+    backfill: okBackfill,
+    pushProfile: async () => ({ ok: true, status: 200 }),
+  }
+  globalThis.__todayRow = { day: '2026-12-05', seconds: 30, plays: 1, songs: 1, hours: [] }
+  const origDebug = console.debug
+  console.debug = () => {}
+  try {
+    const hook = useCloudSync({ loggedIn: true })
+    const res = await hook.pushNow(true)
+    assert.equal(res.ok, true)
+  } finally {
+    console.debug = origDebug
+  }
+  const wm = JSON.parse(storage.get(WATERMARK_KEY))
+  assert.equal(wm.via, 'push')
+  assert.equal(wm.windowDays, 1)
+  assert.equal(wm.days, 1)
+  assert.equal(wm.fromDay, '2026-12-05')
+  assert.equal(wm.toDay, '2026-12-05')
+})
+
+await checkAsync('已上报水位线：手动 backfillNow 成功记录 180 天窗口', async () => {
+  const storage = installStorage()
+  globalThis.__bridge = {
+    pushDaily: async () => ({ ok: true, status: 200 }),
+    backfill: okBackfill,
+    pushProfile: async () => ({ ok: true, status: 200 }),
+  }
+  globalThis.__rows = ROWS
+  const origDebug = console.debug
+  console.debug = () => {}
+  try {
+    const hook = useCloudSync({ loggedIn: true })
+    const res = await hook.backfillNow()
+    assert.equal(res.ok, true)
+  } finally {
+    console.debug = origDebug
+  }
+  const wm = JSON.parse(storage.get(WATERMARK_KEY))
+  assert.equal(wm.via, 'backfill')
+  assert.equal(wm.windowDays, 180)
+  assert.equal(wm.days, 1)
+  assert.equal(wm.fromDay, '2026-12-01')
+  assert.equal(wm.toDay, '2026-12-01')
 })
 
 await checkAsync('登录后自动流程：先 pull+合并，再同步（避免首次同步覆盖云端大值）', async () => {
@@ -430,6 +523,7 @@ await checkAsync('自动同步 effect 重跑（收藏数变化）不会重复 pu
   globalThis.__effects = []
   const origDebug = console.debug
   console.debug = () => {}
+  let wmAfterFirst = ''
   try {
     useCloudSync({ loggedIn: true })
     // 只跑一次恢复 effect，模拟登录后首次挂载
@@ -437,6 +531,8 @@ await checkAsync('自动同步 effect 重跑（收藏数变化）不会重复 pu
     // 自动同步 effect 跑两次：等价于收藏数变化导致 effect 重跑
     globalThis.__effects[1]()
     await new Promise((r) => setTimeout(r, 30))
+    wmAfterFirst = localStorage.getItem(WATERMARK_KEY)
+    assert.ok(wmAfterFirst, '首次同步后应写水位线')
     globalThis.__effects[1]()
     await new Promise((r) => setTimeout(r, 30))
   } finally {
@@ -444,8 +540,9 @@ await checkAsync('自动同步 effect 重跑（收藏数变化）不会重复 pu
     globalThis.__collectEffects = false
   }
   assert.equal(globalThis.__mergeCalls, 1, '恢复不应被自动同步 effect 重跑连带重复')
-  // 第二次 syncNow 被 7 天节流跳过，不会再发 backfill/profile
+  // 第二次 syncNow 被 7 天节流跳过，不会再发 backfill/profile，水位线也不变
   assert.deepEqual(globalThis.__callOrder, ['pull', 'merge', 'backfill', 'profile'])
+  assert.equal(localStorage.getItem(WATERMARK_KEY), wmAfterFirst)
 })
 
 // ── 6) 收尾 ──
