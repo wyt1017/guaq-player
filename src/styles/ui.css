@@ -348,6 +348,32 @@
   background: color-mix(in srgb, var(--guaq-primary) 30%, transparent);
 }
 
+/* 凹槽分段（登录门禁的登录/注册切换）：整宽两等分，选中态浮起 */
+.ui-segmented--gate {
+  display: flex;
+  gap: var(--sp-1);
+  padding: var(--sp-1);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--ink-0) 26%, transparent);
+  border: 0;
+}
+
+.ui-segmented--gate button {
+  flex: 1;
+  height: auto;
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-md);
+}
+
+.ui-segmented--gate button.on {
+  background: var(--glass-fill-hi);
+  color: var(--text-hi);
+  box-shadow: inset 0 0 0 1px var(--glass-stroke);
+}
+
 /* ── 空态 ─────────────────────────────────────────────────────────── */
 
 .ui-empty {
@@ -438,7 +464,7 @@
 }
 
 /* ── 旧类名兼容层 ─────────────────────────────────────────────────────
-   迁移尚未覆盖的页面仍用 .icon-btn / .list-retry / .empty-block 等旧类名。
+   迁移尚未覆盖的页面仍用 .icon-btn / .list-retry 等旧类名。
    这里只把尺寸、圆角、焦点环接到统一令牌，不改其布局与配色，
    避免「同一控件在不同页面大小/焦点表现不一致」。 */
 
@@ -465,13 +491,7 @@
     transform 0.12s var(--ease);
 }
 
-.empty-block {
-  gap: var(--sp-2);
-  padding: var(--sp-8) var(--sp-4);
-}
-
-.list-retry,
-.empty-act {
+.list-retry {
   border-radius: var(--r-sm);
   font-size: var(--fs-sm);
   transition:

@@ -6,6 +6,8 @@ import { coverUrl } from '../lib/mediaUrl'
 import { PLAY_MODE_LABEL } from '../lib/playMode'
 import { matchShortcut } from '../lib/shortcuts'
 import { useConfirm } from '../hooks/useConfirm'
+import EmptyState from './ui/EmptyState'
+import Button from './ui/Button'
 
 /** 侧栏面板：播放队列。列表项可点击切歌；支持多选批量删除与一键清空。 */
 export default function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }) {
@@ -289,12 +291,14 @@ export default function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }) 
         {list.length === 0 ? (
           // 空态必须给一个能点的下一步：原文案「去搜索页添加歌曲」是纯文本，
           // 用户得自己回到顶部那排图标里找（体验审查 U2-5）。
-          <div className="empty-block">
-            <p className="sidebar-empty">列表还是空的</p>
-            <button type="button" className="empty-act" onClick={onOpenSearch}>
-              去搜索页找歌
-            </button>
-          </div>
+          <EmptyState
+            title="列表还是空的"
+            action={
+              <Button size="sm" variant="secondary" onClick={onOpenSearch}>
+                去搜索页找歌
+              </Button>
+            }
+          />
         ) : (
           list.map((s, i) => {
             const k = keyOf(s)

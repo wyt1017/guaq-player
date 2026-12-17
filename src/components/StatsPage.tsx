@@ -20,6 +20,8 @@ import type { MusicSource, Song } from '../hooks/usePlayer'
 import { fmtDuration, getStatsReport } from '../lib/playStats'
 import PageHeader from './ui/PageHeader'
 import IconButton from './ui/IconButton'
+import Card from './ui/Card'
+import Button from './ui/Button'
 import Notice from './ui/Notice'
 import type { ArtistEntry, DailyPoint, PlayStatsEntry, StatsReport } from '../lib/playStats'
 import { backfillCovers } from '../lib/coverBackfill'
@@ -120,13 +122,13 @@ function KpiCard({
   sub: string
 }) {
   return (
-    <div className="stat-card glass-soft">
+    <Card className="stat-card">
       <span className="stat-label">
         {icon} {label}
       </span>
       <b className="stat-num">{value}</b>
       <em className="stat-sub">{sub}</em>
-    </div>
+    </Card>
   )
 }
 
@@ -150,7 +152,7 @@ function TrendChart({ daily }: { daily: DailyPoint[] }) {
   const hasData = total > 0
 
   return (
-    <section className="stats-panel glass-soft">
+    <Card className="stats-panel">
       <header className="panel-head">
         <h2 className="panel-title">
           <TrendingUp size={14} strokeWidth={2} />
@@ -199,7 +201,7 @@ function TrendChart({ daily }: { daily: DailyPoint[] }) {
           {peak && peak.seconds > 0 ? ` · ${fmtDuration(peak.seconds)}` : ''}
         </span>
       </footer>
-    </section>
+    </Card>
   )
 }
 
@@ -216,7 +218,7 @@ function HourlyChart({ hourly, peakHour }: { hourly: number[]; peakHour: number 
   const nightPct = total > 0 ? Math.round((nightSeconds / total) * 100) : 0
 
   return (
-    <section className="stats-panel glass-soft">
+    <Card className="stats-panel">
       <header className="panel-head">
         <h2 className="panel-title">
           <Clock size={14} strokeWidth={2} />
@@ -262,7 +264,7 @@ function HourlyChart({ hourly, peakHour }: { hourly: number[]; peakHour: number 
           深夜 0–6 点 <b>{nightSeconds > 0 ? fmtDuration(nightSeconds) : '还没有'}</b>
         </span>
       </footer>
-    </section>
+    </Card>
   )
 }
 
@@ -288,7 +290,7 @@ function TodaySpotlight({
   onPlay: (e: PlayStatsEntry) => void
 }) {
   return (
-    <section className={`stats-spot glass-soft${song ? '' : ' is-empty'}`}>
+    <Card className={`stats-spot${song ? '' : ' is-empty'}`}>
       <header className="panel-head">
         <h2 className="panel-title">
           <Flame size={14} strokeWidth={2} />
@@ -326,7 +328,7 @@ function TodaySpotlight({
           <em>今日曲目</em>
         </span>
       </footer>
-    </section>
+    </Card>
   )
 }
 
@@ -661,7 +663,7 @@ export default function StatsPage({ onOpenSettings }: StatsPageProps) {
 
           {/* 第五行：账号面板已搬到设置页「账号与数据」，这里只留一个明确入口。
               不直接嵌 AccountPanel：那会让同一个面板在应用里出现两份。 */}
-          <section className="stats-panel glass-soft">
+          <Card className="stats-panel">
             <header className="panel-head">
               <h2 className="panel-title">
                 <Cloud size={14} strokeWidth={2} />
@@ -670,12 +672,16 @@ export default function StatsPage({ onOpenSettings }: StatsPageProps) {
               <p className="panel-sub">登录、同步与偏好备份已移至设置页</p>
             </header>
             <div className="account-panel-body">
-              <button type="button" className="account-btn primary" onClick={onOpenSettings}>
-                <Settings2 size={14} strokeWidth={2} />
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<Settings2 size={14} strokeWidth={2} />}
+                onClick={onOpenSettings}
+              >
                 打开设置
-              </button>
+              </Button>
             </div>
-          </section>
+          </Card>
         </div>
       </div>
     </section>

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ArrowRight, Loader2, LogIn, Mail, UserPlus } from 'lucide-react'
 import type { useAccount } from '../hooks/useAccount'
+import Segmented from './ui/Segmented'
 
 interface LoginGateProps {
   account: ReturnType<typeof useAccount>
@@ -160,37 +161,21 @@ export default function LoginGate({ account, onOffline }: LoginGateProps) {
         </div>
 
         <div className="gate-card glass-float">
-          <div className="gate-tabs" role="tablist" aria-label="登录或注册">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'signin'}
-              className={`gate-tab${mode === 'signin' ? ' on' : ''}`}
-              onClick={() => {
-                setMode('signin')
-                setForgotOpen(false)
-                reset()
-              }}
-            >
-              <LogIn size={14} strokeWidth={2} />
-              登录
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'signup'}
-              className={`gate-tab${mode === 'signup' ? ' on' : ''}`}
-              onClick={() => {
-                setMode('signup')
-                setStep(1)
-                setForgotOpen(false)
-                reset()
-              }}
-            >
-              <UserPlus size={14} strokeWidth={2} />
-              注册
-            </button>
-          </div>
+          <Segmented<Mode>
+            className="ui-segmented--gate"
+            ariaLabel="登录或注册"
+            value={mode}
+            onChange={(next) => {
+              setMode(next)
+              if (next === 'signup') setStep(1)
+              setForgotOpen(false)
+              reset()
+            }}
+            options={[
+              { value: 'signin', label: '登录', icon: <LogIn size={14} strokeWidth={2} /> },
+              { value: 'signup', label: '注册', icon: <UserPlus size={14} strokeWidth={2} /> },
+            ]}
+          />
 
           {mode === 'signin' ? (
             <form

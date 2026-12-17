@@ -28,6 +28,8 @@ import FxMenu from './FxMenu'
 import type { BgMode, LyricTheme } from '../hooks/useAppearance'
 import Scrubber from './Scrubber'
 import Spectrum from './Spectrum'
+import Button from './ui/Button'
+import Notice from './ui/Notice'
 
 const MODE_ICON: Record<PlayMode, typeof ListOrdered> = {
   order: ListOrdered,
@@ -141,9 +143,9 @@ export default function NowPlaying({
                 <p className="np-artist">还没有在播放的歌曲</p>
                 {/* 空态给可点的下一步：原文案「从搜索页添加歌曲」不可点，
                     新用户得自己去标题栏一排图标里找（体验审查遗留项）。 */}
-                <button type="button" className="np-empty-act" onClick={onOpenSearch}>
+                <Button variant="secondary" size="sm" onClick={onOpenSearch}>
                   去搜索页找歌
-                </button>
+                </Button>
               </>
             )}
             <p className="np-album truncate">
@@ -190,9 +192,9 @@ export default function NowPlaying({
           {/* 自动跳歌提示：与 error 分开，不会随下一次成功播放立刻消失，
               aria-live=polite 让屏幕阅读器也能读到「已跳过」 */}
           {notice && (
-            <p className="np-notice" role="status" aria-live="polite">
+            <Notice tone="info" className="np-notice-anim">
               {notice}
-            </p>
+            </Notice>
           )}
 
           <div className="np-progress">

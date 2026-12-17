@@ -521,32 +521,7 @@
   max-width: 100%;
 }
 
-/* 播放页空态动作：把「去搜索页」从死文案变成可点的入口 */
-.np-empty-act {
-  margin-top: -2px;
-  padding: 7px 17px;
-  border-radius: 99px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text-hi);
-  font: inherit;
-  font-size: 12.5px;
-  cursor: pointer;
-  transition:
-    background-color 0.18s var(--ease),
-    border-color 0.18s var(--ease),
-    transform 0.18s var(--ease);
-}
-
-.np-empty-act:hover {
-  background: rgba(255, 255, 255, 0.15);
-  border-color: rgba(255, 255, 255, 0.28);
-}
-
-.np-empty-act:active {
-  transform: scale(0.96);
-}
-
+/* 播放页空态动作已迁到 ui/Button */
 .np-album {
   font-size: 12px;
   color: var(--text-dim);
@@ -793,24 +768,24 @@
   right: 0;
   bottom: calc(100% + 8px);
   width: min(268px, 70vw);
-  padding: 10px;
+  padding: var(--sp-3);
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  border-radius: 14px;
+  gap: var(--sp-3);
+  border-radius: var(--r-md);
   z-index: var(--z-sticky);
-  background: rgba(20, 20, 34, 0.9);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  background: color-mix(in srgb, var(--ink-2) 90%, transparent);
+  box-shadow: 0 16px 40px color-mix(in srgb, var(--ink-0) 45%, transparent);
 }
 
 .lyric-menu-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--text-hi);
-  padding-bottom: 2px;
+  padding-bottom: var(--sp-1);
 }
 
 .lyric-menu-head .icon-btn {
@@ -822,14 +797,14 @@
 .lyric-field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: var(--sp-1);
 }
 
 .lyric-field > label {
   display: flex;
   align-items: center;
-  gap: 5px;
-  font-size: 11px;
+  gap: var(--sp-1);
+  font-size: var(--fs-xs);
   color: var(--text-mid);
 }
 
@@ -1472,19 +1447,19 @@
 
 /* 收藏页改用统一页头（v1.12）：只保留原侧栏的水平内边距 */
 .likes-head {
-  padding: 0 6px 14px;
+  padding: 0 var(--sp-2) var(--sp-4);
 }
 
 /* 多选态页头要塞「全选/入队/入歌单/删除/退出」五个图标按钮，收紧间距 */
 .likes-head.multi .ui-page-actions {
-  gap: 4px;
+  gap: var(--sp-1);
 }
 
 /* 批量操作反馈：复用统一 Notice 色阶，只补布局间距 */
 .likes-batch-notice {
   flex: none;
-  margin: -6px 6px 10px;
-  padding: 5px 10px;
+  margin: calc(var(--sp-2) * -1) var(--sp-2) var(--sp-3);
+  padding: var(--sp-1) var(--sp-3);
   font-size: var(--fs-sm);
 }
 
@@ -1622,13 +1597,6 @@
   .row-grip {
     transition: none;
   }
-}
-
-.sidebar-empty {
-  padding: 70px 0;
-  text-align: center;
-  font-size: 13px;
-  color: var(--text-dim);
 }
 
 /* 幽灵态行：当前播放曲已被移出队列，但按续播约定仍会播完。
@@ -1792,14 +1760,9 @@
   border: 1px solid rgba(233, 69, 96, 0.26);
 }
 
-/* 自动跳歌提示：中性色，与错误（红）区分——这是「已自动处理」而非「出错」 */
-.np-notice {
-  padding: 8px 14px;
-  border-radius: 12px;
-  font-size: 12.5px;
-  color: var(--text-mid);
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+/* 自动跳歌提示已迁到 ui/Notice，这里只保留入场动画 */
+.np-notice-anim {
+  animation: ps-in 0.2s ease-out;
 }
 
 /* ── 图标按钮通用 ───────────────────────────────────────────────────── */
@@ -1905,12 +1868,12 @@
   min-width: 190px;
   max-height: 246px;
   overflow-y: auto;
-  padding: 6px;
+  padding: var(--sp-1);
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  /* 覆盖 .glass-float 的 24px 大圆角，小弹层用小圆角 */
-  border-radius: 14px;
+  gap: var(--sp-1);
+  /* 覆盖 .glass-float 的大圆角，小弹层用卡片圆角 */
+  border-radius: var(--r-md);
 }
 
 /* 列表滚动容器会裁剪向下弹出的菜单：靠近视口下沿时改为向上弹 */
@@ -1927,8 +1890,8 @@
 }
 
 .pl-pop-empty {
-  padding: 12px 14px;
-  font-size: 12px;
+  padding: var(--sp-3);
+  font-size: var(--fs-sm);
   color: var(--text-dim);
   white-space: nowrap;
 }
@@ -1936,10 +1899,10 @@
 .pl-pop-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 11px;
-  border-radius: 9px;
-  font-size: 12.5px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-sm);
   color: var(--text-mid);
   text-align: left;
   transition:
@@ -1949,7 +1912,7 @@
 
 .pl-pop-item:hover {
   color: var(--text-hi);
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--glass-fill);
 }
 
 .pl-pop-item > span {
@@ -1960,7 +1923,7 @@
 .pl-pop-item i {
   flex: none;
   font-style: normal;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-dim);
 }
 
@@ -1985,21 +1948,21 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 0 6px 14px;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-2) var(--sp-4);
 }
 
 .pl-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-2);
   max-width: 170px;
-  padding: 6px 12px;
-  border-radius: 99px;
-  font-size: 12px;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-sm);
   color: var(--text-mid);
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: var(--glass-fill);
+  border: 1px solid var(--glass-stroke);
   transition:
     color 0.2s var(--ease),
     background-color 0.2s var(--ease),
@@ -2023,23 +1986,23 @@
 .pl-chip i {
   flex: none;
   font-style: normal;
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   font-variant-numeric: tabular-nums;
   color: var(--text-dim);
 }
 
 .pl-chip.add {
   color: var(--text-low);
-  background: rgba(255, 255, 255, 0.03);
+  background: color-mix(in srgb, var(--text-hi) 3%, transparent);
 }
 
 .pl-chip-input {
   width: 150px;
-  padding: 6px 12px;
-  border-radius: 99px;
-  font-size: 12px;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-sm);
   color: var(--text-hi);
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--glass-fill-hi);
   border: 1px solid color-mix(in srgb, var(--guaq-primary) 42%, transparent);
   outline: none;
 }
@@ -2126,12 +2089,12 @@
   gap: 12px;
 }
 
+/* 卡片底/圆角/内边距来自 ui/Card（.ui-card）；这里只保留内容排布 */
 .stat-card {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 16px 18px;
+  gap: var(--sp-1);
   overflow: hidden;
 }
 
@@ -2158,18 +2121,18 @@
 .stat-label {
   display: flex;
   align-items: center;
-  gap: 7px;
-  font-size: 12px;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
   font-weight: 600;
   letter-spacing: 0.4px;
   color: var(--text-dim);
 }
 
 .stat-num {
-  font-size: 26px;
+  font-size: var(--fs-3xl);
   font-weight: 800;
   font-variant-numeric: tabular-nums;
-  color: var(--gusak-hi, var(--text-hi));
+  color: var(--text-hi);
   background: linear-gradient(120deg, var(--guaq-primary), var(--guaq-accent));
   -webkit-background-clip: text;
   background-clip: text;
@@ -2178,7 +2141,7 @@
 
 .stat-sub {
   font-style: normal;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-low);
 }
 
@@ -2288,29 +2251,29 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.75fr);
 }
 
-/* 图表/焦点卡的通用外壳：头部 + 主体 + 底部事实条 */
-.stats-panel,
-.stats-spot {
+/* 图表/焦点卡的通用外壳：头部 + 主体 + 底部事实条（玻璃底来自 ui/Card） */
+.ui-card.stats-panel,
+.ui-card.stats-spot {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--sp-3);
   min-width: 0;
-  padding: 16px 18px 14px;
+  padding: var(--sp-4) var(--sp-4) var(--sp-3);
 }
 
 .panel-head {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: var(--sp-1);
   min-width: 0;
 }
 
 .panel-title {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--sp-2);
   margin: 0;
-  font-size: 14px;
+  font-size: var(--fs-lg);
   font-weight: 700;
   letter-spacing: 0.3px;
   color: var(--text-hi);
@@ -2318,7 +2281,7 @@
 
 .panel-sub {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-low);
 }
 
@@ -2328,17 +2291,17 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 16px;
+  gap: var(--sp-2) var(--sp-4);
   margin-top: auto;
-  padding-top: 10px;
-  border-top: 1px solid rgba(255, 255, 255, 0.055);
+  padding-top: var(--sp-2);
+  border-top: 1px solid color-mix(in srgb, var(--text-hi) 5.5%, transparent);
 }
 
 .panel-fact {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 12px;
+  gap: var(--sp-1);
+  font-size: var(--fs-sm);
   color: var(--text-dim);
 }
 
@@ -2456,11 +2419,11 @@
 }
 
 /* ── 今日焦点卡 ───────────────────────────────────────────────────── */
-.stats-spot {
+.ui-card.stats-spot {
   background: linear-gradient(
     150deg,
     color-mix(in srgb, var(--guaq-primary) 15%, transparent),
-    rgba(255, 255, 255, 0.02) 62%
+    color-mix(in srgb, var(--text-hi) 2%, transparent) 62%
   );
 }
 
@@ -2852,21 +2815,21 @@
   width: min(360px, 86vw);
   max-height: min(82vh, 600px);
   overflow-y: auto;
-  padding: 10px;
+  padding: var(--sp-3);
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  border-radius: 14px;
+  gap: var(--sp-2);
+  border-radius: var(--r-md);
   z-index: var(--z-sticky);
-  background: rgba(20, 20, 34, 0.92);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  background: color-mix(in srgb, var(--ink-2) 92%, transparent);
+  box-shadow: 0 16px 40px color-mix(in srgb, var(--ink-0) 45%, transparent);
 }
 
 .fx-unavailable {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   line-height: 1.5;
   color: var(--text-low);
-  padding: 6px 2px;
+  padding: var(--sp-2) var(--sp-1);
 }
 
 /* 音效表单容器：浮层与设置页共用。内层 self-stack 的间距由这里统一，
@@ -2874,7 +2837,7 @@
 .fx-controls {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--sp-2);
   min-width: 0;
 }
 
@@ -2888,7 +2851,7 @@
    沿用全局的 min-width:62px + padding 10px 会各差十几像素导致换行，白占一行高度。 */
 .fx-menu .lyric-btnrow.wrap .seg {
   min-width: 0;
-  padding: 6px 8px;
+  padding: var(--sp-2);
 }
 
 /* fieldset 重置：去掉默认边框/外边距，作为普通纵向容器 */
@@ -3131,15 +3094,8 @@
   background: rgba(233, 69, 96, 0.25);
 }
 
-/* 负反馈成功提示：点了「不喜欢」后临时出现 */
-.daily-dislike-notice {
-  margin: 0;
-  padding: 8px 12px;
-  border-radius: 10px;
-  font-size: 12.5px;
-  color: var(--text-mid);
-  background: rgba(82, 196, 124, 0.13);
-  border: 1px solid rgba(82, 196, 124, 0.28);
+/* 日推临时提示（成功/换歌）已迁到 ui/Notice，这里只保留入场动画 */
+.daily-notice-anim {
   animation: daily-notice-in 0.2s ease-out;
 }
 
@@ -3414,73 +3370,36 @@
 
 .gate-card {
   width: 100%;
-  padding: 22px;
-  border-radius: 22px;
+  padding: var(--sp-5);
+  border-radius: var(--r-xl);
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: var(--sp-4);
 }
 
-/* 分段控件：凹槽底 + 选中态浮起，比两个独立按钮更能表达「二选一」 */
-.gate-tabs {
-  display: flex;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 12px;
-  background: rgba(0, 0, 0, 0.26);
-}
-
-.gate-tab {
-  flex: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--text-mid);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-  transition:
-    background-color 0.15s,
-    color 0.15s;
-}
-
-.gate-tab:hover {
-  color: var(--text-hi);
-}
-
-.gate-tab.on {
-  background: var(--glass-fill-hi);
-  color: var(--text-hi);
-  box-shadow: inset 0 0 0 1px var(--glass-stroke);
-}
-
+/* 登录/注册切换已迁到 ui/Segmented（.ui-segmented--gate） */
 .gate-form {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--sp-3);
 }
 
 .gate-field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
   color: var(--text-low);
 }
 
 .gate-field input {
-  padding: 11px 13px;
-  border-radius: 11px;
+  padding: var(--sp-3);
+  border-radius: var(--r-md);
   border: 1px solid var(--glass-stroke);
-  background: rgba(0, 0, 0, 0.3);
+  background: color-mix(in srgb, var(--ink-0) 30%, transparent);
   color: var(--text-hi);
   font: inherit;
-  font-size: 13.5px;
+  font-size: var(--fs-md);
   outline: none;
   transition: border-color 0.15s;
 }
@@ -3490,7 +3409,7 @@
 }
 
 .gate-field input:focus {
-  border-color: var(--guaq-primary, #7c9cff);
+  border-color: var(--guaq-primary);
 }
 
 /* 主操作按钮：用随封面流动的光影色渐变，是整页唯一的高饱和元素 */
@@ -3498,14 +3417,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 11px 16px;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
   border: 1px solid transparent;
-  border-radius: 12px;
-  background: linear-gradient(135deg, var(--guaq-grad-from, #7c7dff), var(--guaq-grad-to, #9be7ff));
-  color: var(--guaq-on-primary, #ffffff);
+  border-radius: var(--r-md);
+  background: linear-gradient(135deg, var(--guaq-grad-from), var(--guaq-grad-to));
+  color: var(--guaq-on-primary);
   font: inherit;
-  font-size: 13.5px;
+  font-size: var(--fs-md);
   font-weight: 500;
   cursor: pointer;
   transition:
@@ -3536,19 +3455,19 @@
 /* 三步进度：三根细条，比「1/3」文字更安静 */
 .gate-steps {
   display: flex;
-  gap: 6px;
+  gap: var(--sp-2);
 }
 
 .gate-steps i {
   flex: 1;
   height: 3px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.12);
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--text-hi) 12%, transparent);
   transition: background-color 0.2s;
 }
 
 .gate-steps i.on {
-  background: var(--guaq-primary, #7c9cff);
+  background: var(--guaq-primary);
 }
 
 .gate-error {
@@ -4137,39 +4056,6 @@ html[data-bg-mode='cover'] .app-main::before {
 .sidebar-clear:hover {
   color: var(--text-hi);
   border-color: rgba(255, 255, 255, 0.24);
-}
-
-.empty-block {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  padding: 40px 16px;
-  text-align: center;
-}
-
-/* 空态的下一步动作：不再是「去搜索页」这句死文案（体验审查 U2-5） */
-.empty-act {
-  padding: 7px 16px;
-  border-radius: 11px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text-hi);
-  font: inherit;
-  font-size: 12.5px;
-  cursor: pointer;
-}
-
-.empty-act:hover {
-  background: rgba(255, 255, 255, 0.16);
-}
-
-/* 日推「已换成另一首」提示：中性蓝，与「已减少此类推荐」的绿色区分开。
-   这里表达的是「系统修好了」，不是报错，所以不用红色/警告色。 */
-.daily-swap-notice {
-  color: var(--text-mid);
-  background: rgba(88, 150, 236, 0.13);
-  border-color: rgba(88, 150, 236, 0.3);
 }
 
 /* ── 新版本提示横幅 ───────────────────────────────────────────
