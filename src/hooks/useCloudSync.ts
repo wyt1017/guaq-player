@@ -31,8 +31,10 @@ import { scopedKey } from '../lib/accountScope'
  *   · **首次**（本地没有上次上报记录，含新注册、换设备）→ 立即上报，带 180 天历史。
  *     这一条不能省：否则新用户注册完要等一周才会出现在后台。
  *   · **之后** → 距上次成功上报不足 7 天就**什么都不做**（0 点、0 请求）；
- *     满 7 天才上报一次，并且把这几天的行**一次 POST 批量带上**（最多 8 天，
- *     一次请求就够，不必逐天发）。
+ *     满 7 天才上报一次，并且把这几天的行**一次 POST 批量带上**。窗口按实际间隔
+ *     动态计算（`ceil(间隔天数) + 1`，上限 180 天，见 syncWindowDays）：正常 7 天
+ *     间隔就是 8 个活跃天；连续离线/同步失败更久时自动扩窗，不会漏掉较早的活跃天。
+ *     窗口按「最后 N 个有播放记录的日子」截取，没打开应用的空档日本来就没有行，不占名额。
  *
  *   按 5 个用户、每人每月 4~5 次上报算 ≈ 690 点/月，占免费额度 23%。
  *
@@ -208,14 +210,15 @@ export function useCloudSync({
       if (busy.current) return { ok: false, error: '正在同步中，请稍候' }
 
       const last = readLastSync()
+      const now = Date.now()
       // 首次不节流：新用户注册完那一刻就要能在后台看到，否则要等一周。
       // 被节流跳过算「成功」——数据本来就在云端，界面不该弹错误。
-      if (!force && !shouldAutoSync(last, Date.now())) return { ok: true, skipped: true }
+      if (!force && !shouldAutoSync(last, now)) return { ok: true, skipped: true }
 
       busy.current = true
       try {
-        // ① 日数据：首次补 180 天历史，之后只补窗口内的 8 天，一次 POST 带上
-        const rows = getAllDailyRows(syncWindowDays(last))
+        // ① 日数据：首次补 180 天历史，之后按实际间隔扩窗（上限 180 天），一次 POST 带上
+        const rows = getAllDailyRows(syncWindowDays(last, now))
         if (rows.length) {
           const res = await backfill(rows)
           if (!res.ok) {

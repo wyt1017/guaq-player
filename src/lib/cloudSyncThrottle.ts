@@ -13,11 +13,17 @@ export const DAY_MS = 86_400_000
 /** 距上次成功上报不足这么多天就跳过：0 请求、0 点 */
 export const SYNC_INTERVAL_DAYS = 7
 
-/** 每次批量上报往回带的天数：窗口 + 1，正好覆盖「上次上报之后」的所有天 */
+/**
+ * 满一个节流周期时的基准窗口：间隔 + 1，正好覆盖「上次上报之后」的所有活跃天。
+ * 实际窗口按真实间隔动态计算（见 syncWindowDays），这里只作为 7 天间隔时的取值。
+ */
 export const SYNC_WINDOW_DAYS = SYNC_INTERVAL_DAYS + 1
 
 /** 首次上报（新注册 / 换设备 / 换账号）要补多久历史 */
 export const FIRST_SYNC_DAYS = 180
+
+/** 单次批量上报的窗口上限（天数）：与首次补历史的跨度一致，防止一次带过多行 */
+export const MAX_SYNC_WINDOW_DAYS = FIRST_SYNC_DAYS
 
 /**
  * 本地没有上次上报记录。
@@ -40,7 +46,23 @@ export function shouldAutoSync(last: number, now: number): boolean {
   return now - last >= SYNC_INTERVAL_DAYS * DAY_MS
 }
 
-/** 本次上报应该往回带多少天的行 */
-export function syncWindowDays(last: number): number {
-  return isFirstSync(last) ? FIRST_SYNC_DAYS : SYNC_WINDOW_DAYS
+/**
+ * 本次上报应该往回带多少个「活跃天」的行。
+ *
+ * 首次仍补 180 天；之后按**实际间隔**扩窗：`ceil((now - last) / DAY_MS) + 1`，
+ * 上限 180、下限 1。
+ *
+ * 为什么不能固定 8 天：`getAllDailyRows(limitDays)` 截取的是最后 N 个
+ * **有播放记录的日子**（空档日不占名额）。应用长期没打开不会丢数据——空档日
+ * 本就没有行；但如果连续多天同步失败/离线，未上报的活跃天会累积超过 8 天，
+ * 固定窗口就会漏掉较早的那几天。按间隔扩窗后，间隔 G 天取 G+1 个活跃天，
+ * 足以覆盖 (last, now] 内的全部活跃天（活跃天 ≤ 自然日）。
+ *
+ * 下限 1 用于时钟回拨（now < last）时兜底；上限 180 与首次补历史同跨度，
+ * 超过 180 天的历史仍需手动「回填历史」。
+ */
+export function syncWindowDays(last: number, now: number): number {
+  if (isFirstSync(last)) return FIRST_SYNC_DAYS
+  const gap = Math.ceil((now - last) / DAY_MS) + 1
+  return Math.max(1, Math.min(MAX_SYNC_WINDOW_DAYS, gap))
 }

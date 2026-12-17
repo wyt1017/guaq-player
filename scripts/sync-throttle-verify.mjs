@@ -33,6 +33,7 @@ const {
   SYNC_INTERVAL_DAYS,
   SYNC_WINDOW_DAYS,
   FIRST_SYNC_DAYS,
+  MAX_SYNC_WINDOW_DAYS,
   isFirstSync,
   shouldAutoSync,
   syncWindowDays,
@@ -82,11 +83,29 @@ check('last 在未来（时钟回拨）：不发，不能无限刷', () =>
 
 // ── 3) 批量窗口（一次 POST 要带几天）──
 console.log('3) 批量窗口')
-check('首次补 180 天', () => assert.equal(syncWindowDays(0), FIRST_SYNC_DAYS))
-check('之后带窗口 + 1 天', () => assert.equal(syncWindowDays(NOW), SYNC_WINDOW_DAYS))
+check('首次补 180 天', () => assert.equal(syncWindowDays(0, NOW), FIRST_SYNC_DAYS))
+check('首次仍 180（脏值/负数同样按首次）', () => {
+  assert.equal(syncWindowDays(NaN, NOW), 180)
+  assert.equal(syncWindowDays(-1, NOW), 180)
+})
+check('满 7 天间隔：窗口 = 节流 + 1', () =>
+  assert.equal(syncWindowDays(NOW - SYNC_INTERVAL_DAYS * DAY_MS, NOW), SYNC_WINDOW_DAYS),
+)
 check('窗口 = 节流 + 1（保证不漏边界那天）', () =>
   assert.equal(SYNC_WINDOW_DAYS, SYNC_INTERVAL_DAYS + 1),
 )
+check('间隔 30 天 → 窗口 31（按实际间隔扩窗）', () =>
+  assert.equal(syncWindowDays(NOW - 30 * DAY_MS, NOW), 31),
+)
+check('间隔 1 天 → 窗口 2', () => assert.equal(syncWindowDays(NOW - DAY_MS, NOW), 2))
+check('同一天（间隔 0）→ 下限 1 天', () => assert.equal(syncWindowDays(NOW, NOW), 1))
+check('时钟回拨（last 在未来）→ 下限 1 天', () =>
+  assert.equal(syncWindowDays(NOW + 5 * DAY_MS, NOW), 1),
+)
+check('间隔 400 天 → 上限 180 天', () => {
+  assert.equal(syncWindowDays(NOW - 400 * DAY_MS, NOW), MAX_SYNC_WINDOW_DAYS)
+  assert.equal(MAX_SYNC_WINDOW_DAYS, 180)
+})
 
 // ── 4) 成本推演（把「省钱」变成可断言的数量）──
 console.log('4) 成本推演（5 个用户 / 30 天）')
