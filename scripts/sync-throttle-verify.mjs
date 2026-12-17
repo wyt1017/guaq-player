@@ -167,7 +167,9 @@ await build({
             }
             export function useRef(v) { return { current: v } }
             export function useCallback(fn) { return fn }
-            export function useEffect() {}
+            export function useEffect(fn) {
+              if (globalThis.__collectEffects) globalThis.__effects.push(fn)
+            }
           `,
           'lib/cloud': `export function cloudBridge() { return globalThis.__bridge }`,
           'lib/playStats': `
@@ -176,6 +178,11 @@ await build({
               return (globalThis.__rows ?? []).slice(-limit)
             }
             export function getTodayRow() { return globalThis.__todayRow ?? { day: '2026-12-01', seconds: 0, plays: 0, songs: 0, hours: {} } }
+            export function mergeCloudDaily(rows) {
+              globalThis.__mergeCalls = (globalThis.__mergeCalls ?? 0) + 1
+              globalThis.__callOrder?.push('merge')
+              return { changed: rows.length > 0, addedDays: rows.length, updatedDays: 0 }
+            }
           `,
           'lib/accountScope': `export function scopedKey(k) { return k }`,
         }
@@ -345,6 +352,100 @@ await checkAsync('实际间隔 30 天 → 传给 getAllDailyRows 的窗口为 31
   })
   assert.equal(r.res.ok, true)
   assert.equal(r.window, 31)
+})
+
+await checkAsync('登录后自动流程：先 pull+合并，再同步（避免首次同步覆盖云端大值）', async () => {
+  installStorage()
+  globalThis.__bridge = {
+    pull: async () => {
+      globalThis.__callOrder.push('pull')
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          profile: null,
+          daily: [{ day: '2026-12-01', seconds: 60, plays: 1, songs: 1, hours: [] }],
+          blob: null,
+        },
+      }
+    },
+    backfill: async () => {
+      globalThis.__callOrder.push('backfill')
+      return { ok: true, status: 201, data: { uploaded: 1 } }
+    },
+    pushProfile: async () => {
+      globalThis.__callOrder.push('profile')
+      return { ok: true, status: 200 }
+    },
+  }
+  globalThis.__rows = ROWS
+  globalThis.__mergeCalls = 0
+  globalThis.__callOrder = []
+  globalThis.__collectEffects = true
+  globalThis.__effects = []
+  const origDebug = console.debug
+  console.debug = () => {}
+  try {
+    useCloudSync({ loggedIn: true })
+    assert.equal(globalThis.__effects.length, 2, '应注册恢复 + 自动同步两个 effect')
+    for (const fn of globalThis.__effects) fn()
+    await new Promise((r) => setTimeout(r, 30))
+  } finally {
+    console.debug = origDebug
+    globalThis.__collectEffects = false
+  }
+  assert.deepEqual(globalThis.__callOrder, ['pull', 'merge', 'backfill', 'profile'])
+  assert.equal(globalThis.__mergeCalls, 1)
+  assert.ok(Number(localStorage.getItem(LAST_SYNC_KEY)) > 0, '同步成功后应写 lastSync')
+})
+
+await checkAsync('自动同步 effect 重跑（收藏数变化）不会重复 pull/合并', async () => {
+  installStorage()
+  globalThis.__bridge = {
+    pull: async () => {
+      globalThis.__callOrder.push('pull')
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          profile: null,
+          daily: [{ day: '2026-12-01', seconds: 60, plays: 1, songs: 1, hours: [] }],
+          blob: null,
+        },
+      }
+    },
+    backfill: async () => {
+      globalThis.__callOrder.push('backfill')
+      return { ok: true, status: 201, data: { uploaded: 1 } }
+    },
+    pushProfile: async () => {
+      globalThis.__callOrder.push('profile')
+      return { ok: true, status: 200 }
+    },
+  }
+  globalThis.__rows = ROWS
+  globalThis.__mergeCalls = 0
+  globalThis.__callOrder = []
+  globalThis.__collectEffects = true
+  globalThis.__effects = []
+  const origDebug = console.debug
+  console.debug = () => {}
+  try {
+    useCloudSync({ loggedIn: true })
+    // 只跑一次恢复 effect，模拟登录后首次挂载
+    globalThis.__effects[0]()
+    // 自动同步 effect 跑两次：等价于收藏数变化导致 effect 重跑
+    globalThis.__effects[1]()
+    await new Promise((r) => setTimeout(r, 30))
+    globalThis.__effects[1]()
+    await new Promise((r) => setTimeout(r, 30))
+  } finally {
+    console.debug = origDebug
+    globalThis.__collectEffects = false
+  }
+  assert.equal(globalThis.__mergeCalls, 1, '恢复不应被自动同步 effect 重跑连带重复')
+  // 第二次 syncNow 被 7 天节流跳过，不会再发 backfill/profile
+  assert.deepEqual(globalThis.__callOrder, ['pull', 'merge', 'backfill', 'profile'])
 })
 
 // ── 6) 收尾 ──

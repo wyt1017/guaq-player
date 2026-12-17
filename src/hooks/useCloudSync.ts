@@ -15,7 +15,7 @@
 // 注意：真正的开销不是「请求次数」而是「唤醒数据库的次数」，所以自动上报只剩启动那一次。
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { cloudBridge } from '../lib/cloud'
-import { getAllDailyRows, getTodayRow } from '../lib/playStats'
+import { getAllDailyRows, getTodayRow, mergeCloudDaily } from '../lib/playStats'
 import { FIRST_SYNC_DAYS, shouldAutoSync, syncWindowDays } from '../lib/cloudSyncThrottle'
 import { scopedKey } from '../lib/accountScope'
 
@@ -149,6 +149,9 @@ export function useCloudSync({
   const [state, setState] = useState<CloudSyncState>({ lastPushAt: null, lastError: null })
   const lastSig = useRef('')
   const busy = useRef(false)
+  // 登录后恢复听歌统计：本次运行只跑一次（收藏数变化会重跑自动同步 effect，不能连带重复拉取）
+  const restored = useRef(false)
+  const restorePromise = useRef<Promise<void>>(Promise.resolve())
 
   /**
    * 手动上报「今天」。
@@ -259,6 +262,54 @@ export function useCloudSync({
     [loggedIn, favoritesCount, playlistsCount],
   )
 
+  /**
+   * 登录后从云端恢复听歌统计（日级合并，规则见 mergeCloudDaily）。
+   *
+   * 幂等：按天取并集、重叠天各指标取最大，重复执行结果一致；只增不减，
+   * 不会把本地未上报的数据清零，也不会让云端旧值覆盖本地更大的值。
+   * 失败只记日志，不弹错误（离线登录不该被恢复失败打扰）。
+   */
+  const restoreStats = useCallback(async (): Promise<void> => {
+    const bridge = cloudBridge()
+    const pull = bridge?.pull
+    if (!bridge || !pull) return
+    try {
+      const res = await pull()
+      if (!res.ok) {
+        console.warn('[dbg] 云端听歌统计恢复失败：', res.error ?? '未知错误')
+        return
+      }
+      const daily = res.data?.daily
+      if (!Array.isArray(daily) || daily.length === 0) return
+      const merged = mergeCloudDaily(daily)
+      if (merged.changed) {
+        console.debug(
+          '[dbg] 云端听歌统计已合并：新增',
+          merged.addedDays,
+          '天，更新',
+          merged.updatedDays,
+          '天',
+        )
+      }
+    } catch (e) {
+      console.warn('[dbg] 云端听歌统计恢复异常：', e instanceof Error ? e.message : String(e))
+    }
+  }, [])
+
+  // ① 恢复先于自动同步：先把云端日数据合并到本地（取最大值），再让首次同步把
+  //    合并后的结果推上去。否则首次同步可能先拿本地较小的值覆盖云端，恢复再拉
+  //    回来时云端的大值已经丢了。
+  useEffect(() => {
+    if (!loggedIn) {
+      restored.current = false
+      restorePromise.current = Promise.resolve()
+      return
+    }
+    if (!AUTO_PUSH || restored.current) return
+    restored.current = true
+    restorePromise.current = restoreStats()
+  }, [loggedIn, restoreStats])
+
   useEffect(() => {
     if (!loggedIn) {
       lastSig.current = ''
@@ -270,8 +321,17 @@ export function useCloudSync({
     // 自动上报唯一入口：首次立即发，之后满 7 天才发（见文件头「上报策略」）。
     // 用 setTimeout 延后一个宏任务：上报是网络副作用，没必要卡在首帧提交里；
     // 也避开「在 effect 里同步 setState」（上报成功会更新 lastPushAt 触发级联渲染）。
-    const timer = setTimeout(() => void syncNow(), 0)
-    return () => clearTimeout(timer)
+    // 必须等本次登录的恢复跑完再同步（见上一条 effect），避免两边互相覆盖。
+    let cancelled = false
+    const timer = setTimeout(() => {
+      void restorePromise.current.then(() => {
+        if (!cancelled) void syncNow()
+      })
+    }, 0)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
   }, [loggedIn, syncNow])
 
   /**

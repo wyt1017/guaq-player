@@ -96,10 +96,23 @@ type DayMap = Record<string, DayEntry>
 /** 时段桶：hours[YYYY-MM-DD] = 长度 24 的数组，每格是该小时内的收听秒数 */
 type HourMap = Record<string, number[]>
 
+/**
+ * 云端日汇总的本地下限（见 mergeCloudDaily）。
+ * 云端只有「按天的聚合数字」，没有曲目明细，所以恢复时不能伪造 days/total 里的曲目，
+ * 只在日级指标上保存一个 max 合并后的下限，读取时与本地日数据取最大值。
+ */
+export interface CloudDayTotals {
+  seconds: number
+  plays: number
+  songs: number
+}
+
 interface StatsStore {
   days: Record<string, DayMap>
   total: SongMap
   hours: HourMap
+  /** 云端恢复的日级下限；无云端数据时整个字段不存在（老存档格式不变） */
+  cloudDays?: Record<string, CloudDayTotals>
 }
 
 const LS_STATS = 'guaq.stats'
@@ -213,6 +226,28 @@ function sanitizeHours(raw: unknown): HourMap {
   return out
 }
 
+function nonNegInt(raw: unknown): number {
+  const n = Number(raw)
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : 0
+}
+
+/** 严格清洗云端日级下限：只接受合法日期与非负整数，脏值丢弃 */
+function sanitizeCloudDays(raw: unknown): Record<string, CloudDayTotals> {
+  const out: Record<string, CloudDayTotals> = {}
+  if (!raw || typeof raw !== 'object') return out
+  for (const [day, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!DAY_RE.test(day) || !v || typeof v !== 'object') continue
+    const o = v as Record<string, unknown>
+    const entry = {
+      seconds: nonNegInt(o.seconds),
+      plays: nonNegInt(o.plays),
+      songs: nonNegInt(o.songs),
+    }
+    if (entry.seconds > 0 || entry.plays > 0 || entry.songs > 0) out[day] = entry
+  }
+  return out
+}
+
 function load(): StatsStore {
   try {
     // 账号分仓：不同账号的听歌历史互不可见，也不会互相污染上报
@@ -220,11 +255,15 @@ function load(): StatsStore {
     if (!raw) return emptyStore()
     const parsed = JSON.parse(raw) as Partial<StatsStore>
     if (!parsed || typeof parsed !== 'object') return emptyStore()
-    return {
+    const store: StatsStore = {
       days: parsed.days ?? {},
       total: parsed.total ?? {},
       hours: sanitizeHours(parsed.hours),
     }
+    // 空对象不落进内存，避免 save 时给老存档凭空多出一个字段
+    const cloudDays = sanitizeCloudDays(parsed.cloudDays)
+    if (Object.keys(cloudDays).length > 0) store.cloudDays = cloudDays
+    return store
   } catch {
     return emptyStore()
   }
@@ -508,10 +547,50 @@ function entriesOf(map: SongMap): PlayStatsEntry[] {
   return Object.values(map).filter((e) => e && e.key)
 }
 
+/**
+ * 云端日级下限超出本地当日逐曲合计的部分。
+ *
+ * 为什么是「超出部分」而不是直接取云端总和：
+ *  · 本地-only 数据下结果为 0，summarize / digest 的口径与以前完全一致；
+ *  · 云端独有的天没有曲目明细，无法写进 total，但它的秒数/次数必须体现在
+ *    累计汇总里，否则「累计时长」会小于「各天时长之和」（总量倒挂）。
+ * 逐曲 total 之和本来约等于各日本地合计，加上这部分后累计口径不会小于日数据。
+ */
+function cloudExcess(store: StatsStore): { seconds: number; plays: number } {
+  let seconds = 0
+  let plays = 0
+  for (const [day, c] of Object.entries(store.cloudDays ?? {})) {
+    if (!DAY_RE.test(day)) continue
+    const local = localDayTotals(store, day)
+    seconds += Math.max(0, c.seconds - local.seconds)
+    plays += Math.max(0, c.plays - local.plays)
+  }
+  return { seconds, plays }
+}
+
+/** 某天的本地逐曲合计（口径与 rowOf 一致） */
+function localDayTotals(
+  store: StatsStore,
+  day: string,
+): { seconds: number; plays: number; songs: number } {
+  const map = store.days[day] ?? {}
+  let seconds = 0
+  let plays = 0
+  for (const e of Object.values(map)) {
+    if (!e) continue
+    if (Number.isFinite(e.seconds)) seconds += e.seconds
+    if (Number.isFinite(e.plays)) plays += e.plays
+  }
+  return { seconds: Math.round(seconds), plays, songs: Object.keys(map).length }
+}
+
 export function summarize(store: StatsStore): StatsSummary {
+  const todayKey = dayKey()
   // 「今日」必须走 dayEntriesOf：天记录只有 plays/seconds，
   // 曲目名与封面要从 total 补齐，否则统计页今日榜首会变成空白行
-  const todayEntries = dayEntriesOf(store, dayKey()).filter((e) => e.seconds > 0 || e.plays > 0)
+  const todayEntries = dayEntriesOf(store, todayKey).filter((e) => e.seconds > 0 || e.plays > 0)
+  const cloudToday = store.cloudDays?.[todayKey]
+  const excess = cloudExcess(store)
 
   const topToday = [...todayEntries]
     .sort((a, b) => b.plays - a.plays || b.seconds - a.seconds)
@@ -523,13 +602,20 @@ export function summarize(store: StatsStore): StatsSummary {
 
   return {
     todaySong: topToday[0] ?? null,
-    todayPlayCount: todayEntries.reduce((s, e) => s + e.plays, 0),
+    // 今日有云端恢复的更大值时按最大值展示，与 getTodayRow / 上报口径一致
+    todayPlayCount: Math.max(
+      todayEntries.reduce((s, e) => s + e.plays, 0),
+      cloudToday?.plays ?? 0,
+    ),
     // 点开次数用 starts；旧存档缺这个字段时 hydrateDay 已退回到 plays
     todayStartCount: todayEntries.reduce((s, e) => s + (e.starts ?? e.plays), 0),
-    todaySeconds: todayEntries.reduce((s, e) => s + e.seconds, 0),
-    totalPlayCount: Object.values(store.total).reduce((s, e) => s + e.plays, 0),
+    todaySeconds: Math.max(
+      todayEntries.reduce((s, e) => s + e.seconds, 0),
+      cloudToday?.seconds ?? 0,
+    ),
+    totalPlayCount: Object.values(store.total).reduce((s, e) => s + e.plays, 0) + excess.plays,
     totalStartCount: Object.values(store.total).reduce((s, e) => s + (e.starts ?? e.plays ?? 0), 0),
-    totalSeconds: Object.values(store.total).reduce((s, e) => s + e.seconds, 0),
+    totalSeconds: Object.values(store.total).reduce((s, e) => s + e.seconds, 0) + excess.seconds,
     topToday,
     topAll,
   }
@@ -675,6 +761,25 @@ function dayHasPlay(map: DayMap | undefined): boolean {
   return false
 }
 
+/** 某天是否有播放记录：本地逐曲记录或云端恢复的日级下限任一命中即可 */
+function dayActive(store: StatsStore, day: string): boolean {
+  if (dayHasPlay(store.days[day])) return true
+  const c = store.cloudDays?.[day]
+  return !!c && (c.seconds > 0 || c.plays > 0)
+}
+
+/** 全部活跃天（本地 ∪ 云端恢复），按日期升序 */
+function activeDayKeys(store: StatsStore): string[] {
+  const keys = new Set<string>()
+  for (const k of Object.keys(store.days)) {
+    if (DAY_RE.test(k) && dayActive(store, k)) keys.add(k)
+  }
+  for (const k of Object.keys(store.cloudDays ?? {})) {
+    if (DAY_RE.test(k) && dayActive(store, k)) keys.add(k)
+  }
+  return [...keys].sort()
+}
+
 /**
  * 歌手名拆分：`周杰伦/费玉清`、`A & B`、`A、B` 这类合作曲要拆成两个歌手分别计入，
  * 否则「最常听的歌手」会被合作曲挤成一条奇怪的组合名。
@@ -717,6 +822,12 @@ export function digestOf(store: StatsStore, span = 14): StatsDigest {
       if (!e) continue
       seconds += Number.isFinite(e.seconds) ? e.seconds : 0
       plays += Number.isFinite(e.plays) ? e.plays : 0
+    }
+    // 云端恢复的日级下限：重叠天取最大值，云端独有的天也能出现在趋势里
+    const cloud = store.cloudDays?.[k]
+    if (cloud) {
+      seconds = Math.max(seconds, cloud.seconds)
+      plays = Math.max(plays, cloud.plays)
     }
     daily.push({
       day: k,
@@ -771,26 +882,27 @@ export function digestOf(store: StatsStore, span = 14): StatsDigest {
     .slice(0, 12)
 
   // ── 连续天数 / 覆盖天数 / 最早记录 ──
-  const dayKeys = Object.keys(store.days).filter((k) => DAY_RE.test(k) && dayHasPlay(store.days[k]))
-  dayKeys.sort()
+  const dayKeys = activeDayKeys(store)
   const activeDays = dayKeys.length
   const firstDay = dayKeys[0] ?? null
 
   let streakDays = 0
   const cursor = new Date(today)
   // 今天还没听不该立刻显示「连续 0 天」——那会让每天早上一开页就看到断签。
-  if (!dayHasPlay(store.days[dayKey(cursor)])) cursor.setDate(cursor.getDate() - 1)
+  if (!dayActive(store, dayKey(cursor))) cursor.setDate(cursor.getDate() - 1)
   // 上限 4000 天只是防脏数据造成死循环（存档被手改成超长键时）
   for (let guard = 0; guard < 4000; guard++) {
-    if (!dayHasPlay(store.days[dayKey(cursor)])) break
+    if (!dayActive(store, dayKey(cursor))) break
     streakDays++
     cursor.setDate(cursor.getDate() - 1)
   }
 
-  const totalSeconds = Object.values(store.total).reduce(
-    (s, e) => s + (Number.isFinite(e?.seconds) ? e.seconds : 0),
-    0,
-  )
+  const excess = cloudExcess(store)
+  const totalSeconds =
+    Object.values(store.total).reduce(
+      (s, e) => s + (Number.isFinite(e?.seconds) ? e.seconds : 0),
+      0,
+    ) + excess.seconds
 
   let longest: PlayStatsEntry | null = null
   for (const e of entriesOf(store.total)) {
@@ -922,20 +1034,15 @@ export interface TodayRow {
 
 /** 把某一天的存档折算成一行上报数据（getTodayRow 与回填共用同一口径） */
 function rowOf(store: StatsStore, day: string): TodayRow {
-  const map = store.days[day] ?? {}
-  let seconds = 0
-  let plays = 0
-  for (const e of Object.values(map)) {
-    if (!e) continue
-    if (Number.isFinite(e.seconds)) seconds += e.seconds
-    if (Number.isFinite(e.plays)) plays += e.plays
-  }
+  const local = localDayTotals(store, day)
+  // 重叠天按各指标取最大；云端独有的天没有逐曲明细，用日级下限兜底
+  const cloud = store.cloudDays?.[day]
   const rawHours = store.hours[day]
   return {
     day,
-    seconds: Math.round(seconds),
-    plays,
-    songs: Object.keys(map).length,
+    seconds: Math.max(local.seconds, cloud?.seconds ?? 0),
+    plays: Math.max(local.plays, cloud?.plays ?? 0),
+    songs: Math.max(local.songs, cloud?.songs ?? 0),
     hours: Array.from({ length: 24 }, (_, h) =>
       rawHours && Number.isFinite(rawHours[h]) ? Math.round(rawHours[h]) : 0,
     ),
@@ -959,11 +1066,114 @@ export function getTodayRow(): TodayRow {
  */
 export function getAllDailyRows(limitDays = 180): TodayRow[] {
   const store = load()
-  const days = Object.keys(store.days)
-    .filter((k) => DAY_RE.test(k) && dayHasPlay(store.days[k]))
-    .sort()
-    .slice(-Math.max(1, limitDays))
+  const days = activeDayKeys(store).slice(-Math.max(1, limitDays))
   return days.map((d) => rowOf(store, d))
+}
+
+/** 云端返回的一行日汇总（字段与 guaq_daily 一致，允许缺省/脏值，合并时清洗） */
+export interface CloudDayRow {
+  day: string
+  seconds?: number
+  plays?: number
+  songs?: number
+  hours?: number[]
+}
+
+export interface CloudMergeResult {
+  /** 本次是否改写了本地存档（false 时未写盘） */
+  changed: boolean
+  /** 新增的云端日（本地此前没有该日的云端下限） */
+  addedDays: number
+  /** 已有云端下限但本次被更大值抬高的天数 */
+  updatedDays: number
+}
+
+function sanitizeCloudHours(raw: unknown): number[] {
+  const arr = new Array<number>(24).fill(0)
+  if (!Array.isArray(raw)) return arr
+  for (let h = 0; h < 24; h++) arr[h] = nonNegInt(raw[h])
+  return arr
+}
+
+/**
+ * 把云端日汇总合并进本地听歌统计（登录后恢复用）。
+ *
+ * 合并规则（用户已确认）：
+ *  · 按天取并集：云端独有的天补入，本地独有的天保留；
+ *  · 重叠天各指标取最大值（seconds / plays / songs），hours 逐桶取最大；
+ *  · 只增不减：任何已存在的数值都不会被更小的云端旧值覆盖。
+ *
+ * 为什么云端独有的天只记在 `cloudDays` 而不是写进 `days`：
+ * 云端只有日级聚合，没有曲目明细。往 `days`/`total` 里塞合成曲目会污染统计页的
+ * 单曲榜与歌手榜，也会让曲目数（songs）对不上。读取侧（rowOf / summarize / digestOf）
+ * 对 `cloudDays` 取最大值，展示与上报都看得到恢复的数据。
+ *
+ * 幂等：同一批行重复合并结果一致，第二次起 changed=false 不写盘。
+ */
+export function mergeCloudDaily(rows: ReadonlyArray<CloudDayRow>): CloudMergeResult {
+  const result: CloudMergeResult = { changed: false, addedDays: 0, updatedDays: 0 }
+  if (!Array.isArray(rows) || rows.length === 0) return result
+
+  const store = load()
+  const cloudDays: Record<string, CloudDayTotals> = { ...(store.cloudDays ?? {}) }
+  let touched = false
+
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue
+    const day = typeof row.day === 'string' ? row.day : ''
+    if (!DAY_RE.test(day)) continue
+
+    const seconds = nonNegInt(row.seconds)
+    const plays = nonNegInt(row.plays)
+    const songs = nonNegInt(row.songs)
+    const hours = sanitizeCloudHours(row.hours)
+
+    const had = cloudDays[day]
+    const next: CloudDayTotals = {
+      seconds: Math.max(had?.seconds ?? 0, seconds),
+      plays: Math.max(had?.plays ?? 0, plays),
+      songs: Math.max(had?.songs ?? 0, songs),
+    }
+    let dayChanged = false
+    if (next.seconds > 0 || next.plays > 0 || next.songs > 0) {
+      if (!had) {
+        cloudDays[day] = next
+        dayChanged = true
+        result.addedDays++
+      } else if (
+        next.seconds !== had.seconds ||
+        next.plays !== had.plays ||
+        next.songs !== had.songs
+      ) {
+        cloudDays[day] = next
+        dayChanged = true
+        result.updatedDays++
+      }
+    }
+
+    // hours 逐桶取最大；本地原本没有该日桶时按 0 起算
+    const existing = store.hours[day]
+    const merged = Array.from({ length: 24 }, (_, h) =>
+      Math.max(
+        existing && Number.isFinite(existing[h]) && existing[h] > 0 ? existing[h] : 0,
+        hours[h],
+      ),
+    )
+    const hoursChanged = merged.some((v, h) => !existing || existing[h] !== v)
+    if (hoursChanged && merged.some((v) => v > 0)) {
+      store.hours[day] = merged
+      dayChanged = true
+    }
+
+    if (dayChanged) touched = true
+  }
+
+  if (touched) {
+    if (Object.keys(cloudDays).length > 0) store.cloudDays = cloudDays
+    save(store)
+    result.changed = true
+  }
+  return result
 }
 
 /**
