@@ -1512,7 +1512,13 @@ export async function loadAndPlay(song: Song, list?: Song[], manual = false) {
     playerState.autoSkipCount = triedNoSource.size
     const untried = playerState.queue.filter((s) => !triedNoSource.has(keyOf(s)))
     if (untried.length === 0) {
-      playerState.error = '队列里的歌都找不到音源，换几首试试'
+      // 全部试过都失败：断网 / 超时与「确实没有免费音源」必须分开说。
+      // 旧文案一律写「队列里的歌都找不到音源」，断网时会把人引向「换歌」而不是「查网络」。
+      const reason = urlResult.reason ?? 'missing'
+      playerState.error =
+        reason === 'network' || reason === 'timeout'
+          ? FAILURE_TEXT[reason]
+          : '队列里的歌都找不到音源，换几首试试'
       playerState.notice = ''
       resetTriedNoSource()
       markDirty()

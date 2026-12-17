@@ -513,7 +513,7 @@ input {
 }
 
 /* =========================================================================
-   自定义背景 · 可读性保护
+   自定义背景 / 亮封面 · 可读性保护
    =========================================================================
    自定义素材的亮度完全不可控（可以是雪地、圣诞树灯海，也可以是深夜路灯），
    而整套视觉的语言是「深色底 + 浅字」：
@@ -529,10 +529,12 @@ input {
      ② 玻璃面板换深色底（--glass-*-fill）：无论图多亮，
         面板自身给出能读的底板；
      ③ 压暗遮罩留 50% 下限（见 .bg-custom-scrim）。
-   全部只挂在 html[data-bg-mode='custom'] 上：深色素材的用户看到的
-   仍是原来的通透感，没有任何多余阴影。
+   开关是 html[data-bg-protect='1']，由 GuaqBackground 决定：
+     · custom 一律开（素材亮度不可控）；
+     · cover 只在**封面偏亮**时开（线性亮度 ≥ 0.2），深色封面保持原有通透感；
+     · blob / wave 不开。
    ========================================================================= */
-html[data-bg-mode='custom'] {
+html[data-bg-protect='1'] {
   --fg-scrim: 0 1px 2px rgba(0, 0, 0, 0.55), 0 0 14px rgba(0, 0, 0, 0.4);
   /* 文字层级整体抬一档：素材亮度不可控，--text-low/dim 在偏亮的图上
      会先糊掉（它们是「暗底上的弱化」，亮底上等于消失）。
@@ -550,7 +552,7 @@ html[data-bg-mode='custom'] {
 }
 
 /* 小徽章同样是白色半透明底，亮图上一并换深色 */
-html[data-bg-mode='custom'] .chip {
+html[data-bg-protect='1'] .chip {
   background: rgba(8, 8, 14, 0.4);
   border-color: rgba(255, 255, 255, 0.16);
 }
@@ -561,17 +563,20 @@ html[data-bg-mode='custom'] .chip {
    中心略深、四周淡出到 0，亮素材上给出一块能读的底，其余区域依旧是原图。
    用 background 渐变而不是伪元素：不参与层叠上下文、不影响命中测试，
    也不改变任何布局；暗素材上这层几乎不可见（本来就没东西可压）。 */
-html[data-bg-mode='custom'] .np-lyrics {
+html[data-bg-protect='1'] .np-lyrics {
+  /* 半径必须收在盒子内（closest-side）：写 82% / 64% 时渐变终点落在盒子之外，
+     盒子边界处仍有约 0.35 的暗度，被元素边界一刀切断 → 看得见的硬边矩形。 */
   background: radial-gradient(
-    ellipse 82% 64% at 50% 50%,
-    rgba(4, 4, 10, 0.56) 0%,
-    rgba(4, 4, 10, 0.38) 58%,
+    ellipse closest-side at 50% 50%,
+    rgba(4, 4, 10, 0.58) 0%,
+    rgba(4, 4, 10, 0.44) 55%,
+    rgba(4, 4, 10, 0.18) 85%,
     rgba(4, 4, 10, 0) 100%
   );
 }
 
 /* 页眉同理：整条向下淡出，底边不留硬线（粒子空间下由 particle.css 覆盖成纯黑） */
-html[data-bg-mode='custom'] .titlebar {
+html[data-bg-protect='1'] .titlebar {
   background: linear-gradient(
     180deg,
     rgba(4, 4, 10, 0.72) 0%,
@@ -585,25 +590,25 @@ html[data-bg-mode='custom'] .titlebar {
    页面其它位置仍然看得清用户选的图 —— 这是「局部压暗」，不是把整页调黑，
    所以不会陷入「要清晰就看不见字」的死结。
    数值按最坏情况（纯白素材）核算：面板底亮度 ≈0.16，白字约 4.6:1。 */
-html[data-bg-mode='custom'] .glass {
+html[data-bg-protect='1'] .glass {
   backdrop-filter: blur(var(--glass-blur)) saturate(150%) brightness(0.35);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%) brightness(0.35);
 }
 
-html[data-bg-mode='custom'] .glass-soft {
+html[data-bg-protect='1'] .glass-soft {
   backdrop-filter: blur(14px) saturate(150%) brightness(0.35);
   -webkit-backdrop-filter: blur(14px) saturate(150%) brightness(0.35);
 }
 
-html[data-bg-mode='custom'] .glass-float {
+html[data-bg-protect='1'] .glass-float {
   backdrop-filter: blur(32px) saturate(190%) brightness(0.35);
   -webkit-backdrop-filter: blur(32px) saturate(190%) brightness(0.35);
 }
 
 /* 图标不吃 text-shadow（那是文字属性），亮底上得用投影拉出轮廓：
    标题栏的切歌/窗口控件、播放页的圆形图标按钮都是裸图标。 */
-html[data-bg-mode='custom'] .icon-btn,
-html[data-bg-mode='custom'] .win-ctrls button {
+html[data-bg-protect='1'] .icon-btn,
+html[data-bg-protect='1'] .win-ctrls button {
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55));
 }
 
@@ -612,24 +617,24 @@ html[data-bg-mode='custom'] .win-ctrls button {
    将来新增页面也自动受保护。默认 --fg-scrim 全透明，深色背景下零变化。
    显式声明过 text-shadow 的元素会覆盖这条：.lyric-line.on 已把 scrim 接在
    辉光之后（见上方），.thumb-fallback 自带投影。 */
-html[data-bg-mode='custom'] .app {
+html[data-bg-protect='1'] .app {
   text-shadow: var(--fg-scrim);
 }
 
 /* 译文行原本 text-shadow:none（清掉当前行辉光的继承），这里要显式补回 scrim：
    它是直接声明，不会继承 .app 那条。 */
-html[data-bg-mode='custom'] .lyric-line .trans {
+html[data-bg-protect='1'] .lyric-line .trans {
   text-shadow: var(--fg-scrim);
 }
 
 /* 页眉的两层白色半透明（胶囊容器 + 选中态）在亮底上会「发白」把文字糊住，
    换成深色底 + 更重的选中提亮，保持层级还能读 */
-html[data-bg-mode='custom'] .titlebar-tabs {
+html[data-bg-protect='1'] .titlebar-tabs {
   background: rgba(8, 8, 14, 0.42);
   border-color: rgba(255, 255, 255, 0.14);
 }
 
-html[data-bg-mode='custom'] .tab.on {
+html[data-bg-protect='1'] .tab.on {
   background: rgba(255, 255, 255, 0.16);
   border-color: color-mix(in srgb, var(--guaq-primary) 42%, transparent);
 }

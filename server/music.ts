@@ -1033,8 +1033,16 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
   // 只有 toplist 不需要 id；kgStyle 用 tags 参数定位，personalized 走固定推荐端点，也不用 id
   const needsId = type !== 'toplist' && type !== 'kgStyle' && type !== 'personalized'
   if (!id && needsId) return json({ error: 'missing id' }, 400)
-  // 自研/高成本端点一律校验 token：它们绕过 meting、直连上游，最容易被当成公开代理
-  if (type === 'url' || type === 'lrc' || type === 'simi' || type === 'kgStyle') {
+  // 自研/高成本端点一律校验 token：它们绕过 meting、直连上游，最容易被当成公开代理。
+  // personalized / artistSongs 同理（直连网易推荐与歌手热门曲接口），此前漏在校验之外。
+  if (
+    type === 'url' ||
+    type === 'lrc' ||
+    type === 'simi' ||
+    type === 'kgStyle' ||
+    type === 'personalized' ||
+    type === 'artistSongs'
+  ) {
     if (query.get('token') !== MUSIC_TOKEN) return json({ error: 'unauthorized' }, 401)
   }
 

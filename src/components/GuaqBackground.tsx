@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { usePlayer } from '../hooks/usePlayer'
 import { coverUrl } from '../lib/mediaUrl'
 import { webBgPreset, webBgPresetUrl } from '../lib/bgPresets'
@@ -11,6 +11,13 @@ interface Props {
   /** custom 模式的背景图文件名（userData/backgrounds 内）。空 = 未设置 */
   customBg: string
 }
+
+/**
+ * 封面线性亮度达到这个值就算「偏亮」，需要开可读性保护（见 index.css 的
+ * `html[data-bg-protect='1']`）。取 0.2 ≈ 中灰 #808080：再低就是常见的深色封面，
+ * 开了只会平白多一层阴影与更深的玻璃面板。
+ */
+const BRIGHT_COVER_LUMA = 0.2
 
 /**
  * 整页氛围层。四种模式由 <html data-bg-mode> 之外的 prop 直接切换结构：
@@ -48,6 +55,12 @@ export default function GuaqBackground({ mode, customBg }: Props) {
   const [failedCover, setFailedCover] = useState('')
   const coverOk = cover !== '' && cover !== failedCover
 
+  // 封面亮度是否偏亮（决定 cover 模式开不开可读性保护）。
+  // 采样结果与封面地址绑定：地址对不上（刚换封面 / 采样还没回来）时按「偏亮」处理 ——
+  // 宁可多一层保护，也不要让亮封面先糊几帧。
+  const [sampledCover, setSampledCover] = useState<{ src: string; bright: boolean } | null>(null)
+  const coverBright = sampledCover?.src === cover ? sampledCover.bright : true
+
   // 自定义背景同理：文件可能被清理/损坏（404），记失败地址并回落 blob。
   const [failedBg, setFailedBg] = useState('')
   // Web 端内置素材（web:<id>）：打包在 public/ 的静态文件，不走 guaq-media 协议。
@@ -80,6 +93,28 @@ export default function GuaqBackground({ mode, customBg }: Props) {
       alive = false
     }
   }, [mode, bgOk, bgSrc, bgIsVideo])
+
+  // 封面亮度采样：只决定「开不开可读性保护」，不参与遮罩（封面遮罩是固定档）。
+  // 换封面时先回到「偏亮」，采样回来再定 —— 方向偏安全。
+  useEffect(() => {
+    if (mode !== 'cover' || !coverOk) return
+    let alive = true
+    void sampleBgLuma(cover, false).then((luma) => {
+      if (!alive || luma < 0) return
+      setSampledCover({ src: cover, bright: luma >= BRIGHT_COVER_LUMA })
+    })
+    return () => {
+      alive = false
+    }
+  }, [mode, coverOk, cover])
+
+  // 可读性保护开关（index.css 的 html[data-bg-protect='1']）：
+  //   custom 一律开；cover 只在封面偏亮时开；blob / wave 不开。
+  // 用 layout effect：赶在浏览器绘制之前写属性，避免首帧没有保护。
+  useLayoutEffect(() => {
+    const protect = mode === 'custom' || (mode === 'cover' && coverBright)
+    document.documentElement.dataset.bgProtect = protect ? '1' : '0'
+  }, [mode, coverBright])
 
   return (
     <div className="guaq-bg" aria-hidden="true">

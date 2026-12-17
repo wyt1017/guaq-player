@@ -26,7 +26,14 @@ import {
   trackFling,
 } from '../../lib/particle/pose'
 import { ParticleRenderer } from '../../lib/particle/renderer'
-import { DEFAULT_PARAMS, CLOUD_FLOATS, type CoverCloud, type ParticleAudio, type ParticleParams } from '../../lib/particle/types'
+import {
+  DEFAULT_PARAMS,
+  CLOUD_FLOATS,
+  type CoverCloud,
+  type ParticleAudio,
+  type ParticleParams,
+} from '../../lib/particle/types'
+import { onReducedMotionChange, prefersReducedMotion } from '../../lib/a11y'
 
 /** 默认采样网格边长（high 档）。画质档位由调用方经 grid prop 传入 */
 const DEFAULT_GRID = 220
@@ -51,6 +58,8 @@ const DRAG_THRESHOLD = 4
  */
 interface StageHandle {
   reload(cover: string | undefined, primary: string, accent: string, grid: number): void
+  /** 减少动效时没有 rAF 循环：内容变化后手动补一帧（非减少动效时为空操作） */
+  renderOnce(): void
 }
 
 interface ParticleStageProps {
@@ -91,6 +100,8 @@ export default function ParticleStage({
   // 渲染期间不能写 ref，放到 effect 里同步（React 的规则）
   useEffect(() => {
     paramsRef.current = params
+    // 减少动效时没有循环：参数变了要手动补一帧，否则设置面板的改动要等下次换封面才生效
+    stageRef.current?.renderOnce()
   })
 
   useEffect(() => {
@@ -128,7 +139,15 @@ export default function ParticleStage({
     //  · free —— 拖拽中 / 松手后的惯性滑行，停在被甩到的地方
     let mode: 'idle' | 'free' = 'idle'
     const zoom = { cur: 1, target: 1 }
-    const drag = { active: false, moved: false, startX: 0, startY: 0, lastX: 0, lastY: 0, lastAt: 0 }
+    const drag = {
+      active: false,
+      moved: false,
+      startX: 0,
+      startY: 0,
+      lastX: 0,
+      lastY: 0,
+      lastAt: 0,
+    }
 
     // 拖拽旋转。用 pointer 事件 + setPointerCapture：拖出画布/窗口也不断线
     const onPointerDown = (e: PointerEvent) => {
@@ -179,6 +198,7 @@ export default function ParticleStage({
       dragPose(pose, dx, dy, paramsRef.current.yawMax, paramsRef.current.pitchMax)
       // 把这一帧的实际角变化记成角速度，松手后就是惯性
       trackFling(pose, pose.yaw - y0, pose.pitch - p0, dt)
+      renderOnce()
     }
 
     const onPointerUp = (e: PointerEvent) => {
@@ -191,6 +211,7 @@ export default function ParticleStage({
       } catch {
         /* ignore */
       }
+      renderOnce()
     }
 
     // 滚轮缩放：指数步进，手感比线性加减均匀（大 delta 时不会一步跳到底）
@@ -198,6 +219,7 @@ export default function ParticleStage({
       e.preventDefault()
       const next = zoom.target * Math.exp(-e.deltaY * 0.0015)
       zoom.target = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, next))
+      renderOnce()
     }
 
     // 双击回正：角度、速度、缩放一起复位，并回到 idle
@@ -205,6 +227,7 @@ export default function ParticleStage({
       resetPose(pose)
       zoom.target = 1
       mode = 'idle'
+      renderOnce()
     }
 
     window.addEventListener('pointermove', onPointerMove)
@@ -221,6 +244,28 @@ export default function ParticleStage({
     let visTime = 0
     let cancelled = false
     let token = 0
+    // 「减少动态效果」下不跑 rAF 循环：CSS 媒体查询管不到 JS 驱动的 WebGL 动效
+    // （实测 3s 内 180 次 rAF），必须由这里自己让位。
+    let reduced = prefersReducedMotion()
+
+    /** 参数同步：引用变了（设置面板）或缩放变了才重建对象，避免每帧 new */
+    const syncParams = () => {
+      if (!renderer) return
+      if (paramsRef.current !== lastParams || Math.abs(zoom.cur - lastZoom) > 0.0005) {
+        // 缩放是改相机距离，不是改 fov —— 改 fov 会让 --ps-persp 失效，
+        // 歌词和点云的透视就对不上了（persp 只跟视口高与 fov 有关）
+        renderer.setParams({ ...paramsRef.current, cameraZ: paramsRef.current.cameraZ / zoom.cur })
+        lastParams = paramsRef.current
+        lastZoom = zoom.cur
+      }
+    }
+
+    /** 减少动效：没有循环，内容变化时（换封面 / 改参数 / 改尺寸 / 拖拽）手动补一帧 */
+    const renderOnce = () => {
+      if (!reduced || cancelled) return
+      syncParams()
+      renderer.render(visTime, audio, pose.yaw, pose.pitch)
+    }
 
     const applySize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP)
@@ -233,6 +278,7 @@ export default function ParticleStage({
       // 用 **CSS 像素**（clientHeight），不能用 canvas.height（那是设备像素，DPR≠1 时差一倍）。
       const persp = cssH / (2 * Math.tan((paramsRef.current.fov * Math.PI) / 360))
       document.documentElement.style.setProperty('--ps-persp', persp.toFixed(1) + 'px')
+      renderOnce()
     }
     applySize()
     const ro = new ResizeObserver(applySize)
@@ -294,8 +340,13 @@ export default function ParticleStage({
           // 若之前停在 free（拖过），kick 会把角度卡在侧倾位、惯性又不会把它拉回；
           // 交回 idle 让弹簧弹回（正在拖拽时不打断）。
           if (!drag.active) mode = 'idle'
+          // 减少动效时没有循环：新点云上传后必须手动补一帧，否则画面停在旧封面
+          renderOnce()
         }
         void load()
+      },
+      renderOnce() {
+        renderOnce()
       },
     }
 
@@ -343,16 +394,7 @@ export default function ParticleStage({
       }
 
       // 参数同步：引用变了（设置面板）或缩放变了才重建对象，避免每帧 new
-      if (
-        renderer &&
-        (paramsRef.current !== lastParams || Math.abs(zoom.cur - lastZoom) > 0.0005)
-      ) {
-        // 缩放是改相机距离，不是改 fov —— 改 fov 会让 --ps-persp 失效，
-        // 歌词和点云的透视就对不上了（persp 只跟视口高与 fov 有关）
-        renderer.setParams({ ...paramsRef.current, cameraZ: paramsRef.current.cameraZ / zoom.cur })
-        lastParams = paramsRef.current
-        lastZoom = zoom.cur
-      }
+      syncParams()
 
       // 同一帧、同一个数，写给歌词容器（与下面的 uModel 矩阵零相位差）
       const lyricEl = lyricRef?.current
@@ -370,12 +412,26 @@ export default function ParticleStage({
       }
 
       renderer.render(visTime, audio, pose.yaw, pose.pitch)
-      raf = requestAnimationFrame(loop)
+      // 减少动效：这一帧画完就停，不再排下一帧
+      if (!reduced) raf = requestAnimationFrame(loop)
     }
-    raf = requestAnimationFrame(loop)
+    if (reduced) loop(performance.now())
+    else raf = requestAnimationFrame(loop)
+
+    // 系统开关随时可改：打开时停掉循环，关闭时重新起循环
+    const offReduced = onReducedMotionChange((v) => {
+      reduced = v
+      if (v) {
+        cancelAnimationFrame(raf)
+        raf = 0
+      } else if (!cancelled) {
+        raf = requestAnimationFrame(loop)
+      }
+    })
 
     return () => {
       cancelled = true
+      offReduced()
       // 先摘 reload 句柄再 dispose：卸载/重建期间小 effect 不会摸到旧 renderer
       stageRef.current = null
       cancelAnimationFrame(raf)

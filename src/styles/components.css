@@ -187,8 +187,10 @@
 /* 窄窗口降级：标题栏最小内容宽约 813px，且新增设置齿轮后又多了约 40px。
    实测 1024px 窗口（Web 预览带登录入口）会把「未在播放」挤成竖排，故把
    收起文字标签的断点从 900 提到 1100：更早让出宽度，曲目信息保持单行。
-   注意 .now-text 已有 min-width:0 + flex-shrink:1，会先被压到 0，故它不是瓶颈。 */
-@media (max-width: 1100px) {
+   注意 .now-text 已有 min-width:0 + flex-shrink:1，会先被压到 0，故它不是瓶颈。
+   1101–1240px 再提一档：这一段标签仍带文字，曲目信息被压到 1–130px、歌手行只剩
+   「5:19」（见下方 .now-text b/em 的截断规则）。1280（默认窗口）不受影响。 */
+@media (max-width: 1240px) {
   .titlebar {
     gap: 10px;
     padding: 0 14px;
@@ -264,6 +266,19 @@
   font-style: normal;
   font-size: 11.5px;
   color: var(--text-dim);
+}
+
+/* 曲名 / 歌手行必须**各自**截断：.truncate 挂在容器上只管得到容器本身，
+   而 b / em 是 flex 子项（各自成块），不设就会向左溢出、被容器裁掉左半且没有省略号 ——
+   标题栏拥挤时实测歌手行只剩「5:19」。 */
+.now-text b,
+.now-text em {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
 }
 
 .now-text.dim {
@@ -563,6 +578,47 @@
   padding: 20px 26px 22px;
   /* 面板不设玻璃时，控件区自己成为一块悬浮玻璃 */
   border-radius: 22px;
+}
+
+/* 矮窗口 + 单列布局：900×620 实测 .np-controls 落在视口之外，点播放键要先滚动。
+   纵向压缩唱片与留白，让控件回到首屏；高度 ≥721px 不受影响。
+   ⚠️ 两个坑：① 必须放在基础规则**之后**（同优先级后写者胜）；
+   ② `.np-controls` 在 ui.css 里还有一份定义，必须提高一级特异性（.np .np-controls）才压得住。 */
+@media (max-width: 1240px) and (max-height: 720px) {
+  .np {
+    gap: 12px;
+  }
+
+  .np-stage {
+    gap: 8px;
+  }
+
+  .np-disc-wrap {
+    padding: 8px;
+    gap: 10px;
+  }
+
+  .vinyl {
+    width: min(100%, 22vh, 260px);
+  }
+
+  /* 专辑行与下方的标签内容重复（都是「GUAQ 原声 · 播放模式」），矮窗口先收它 */
+  .np-album {
+    display: none;
+  }
+
+  .np-spectrum {
+    height: 36px;
+  }
+
+  .np-panel {
+    gap: 8px;
+  }
+
+  .np .np-controls {
+    padding: 14px 22px 16px;
+    gap: 10px;
+  }
 }
 
 .np-progress {

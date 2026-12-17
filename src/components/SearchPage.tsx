@@ -8,6 +8,7 @@ import PageHeader from './ui/PageHeader'
 import Notice from './ui/Notice'
 import EmptyState from './ui/EmptyState'
 import Button from './ui/Button'
+import { filterRelevantSongs } from '../lib/searchRelevance'
 
 type Status = 'idle' | 'loading' | 'done' | 'error'
 type SourceFilter = 'all' | Song['source']
@@ -255,7 +256,8 @@ export default function SearchPage() {
           setStatus('error')
           return
         }
-        setRawResults(batches.flat())
+        // 上游是模糊匹配：搜不到时也会返回一大批无关曲目，原样展示会让「没找到」永不出现
+        setRawResults(filterRelevantSongs(batches.flat(), kw))
         setStatus('done')
         commitHistory(kw)
       })

@@ -825,6 +825,43 @@ console.log('\n专项用例：取源中清空队列的状态复位')
   )
 }
 
+// ── 专项用例：全部无源时的文案必须区分「断网」与「确实没音源」──────────
+// 断网时每一首都取不到源，旧文案一律报「队列里的歌都找不到音源，换几首试试」——
+// 把人引向换歌，而用户真正该做的是查网络。
+console.log('\n专项用例：无源文案区分断网与缺源')
+// 取源失败后还有救援链（missing / preview-only 才会走）与多层 await，
+// 一次 flush 不够让 loadAndPlay 走到「全部试过」分支；多放行几轮再断言。
+const settle = async () => {
+  await flush(30)
+  advance(50)
+  await flush(30)
+}
+{
+  const e = await bootEngine('all-fail-network')
+  e.loadAndPlay(SONGS[0], [SONGS[0]], true).catch(() => {})
+  await flush()
+  fetchPending.shift().resolve({ url: null, reason: 'network' })
+  await settle()
+  check(
+    '断网时不再报「都找不到音源」',
+    e.playerState.error !== '队列里的歌都找不到音源，换几首试试',
+    e.playerState.error,
+  )
+  check('断网时给网络提示', e.playerState.error === '网络异常，检查连接', e.playerState.error)
+}
+{
+  const e = await bootEngine('all-fail-missing')
+  e.loadAndPlay(SONGS[0], [SONGS[0]], true).catch(() => {})
+  await flush()
+  fetchPending.shift().resolve({ url: null, reason: 'missing' })
+  await settle()
+  check(
+    '确实无源时保留原文案',
+    e.playerState.error === '队列里的歌都找不到音源，换几首试试',
+    e.playerState.error,
+  )
+}
+
 if (caseFailed === 0) console.log('  全部通过')
 
 for (let seed = 1; seed <= ROUNDS; seed++) {

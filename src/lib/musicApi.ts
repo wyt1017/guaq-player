@@ -140,7 +140,7 @@ export async function fetchPersonalizedNewsong(): Promise<Song[]> {
       duration?: number
       cover?: string
     }>
-  >({ server: 'netease', type: 'personalized' })
+  >({ server: 'netease', type: 'personalized', token: MUSIC_TOKEN })
   if (!Array.isArray(json)) throw new Error('personalized upstream error')
   return json.map((s) => ({
     id: s.id,
@@ -173,7 +173,7 @@ export async function fetchArtistSongs(id: string): Promise<ArtistSong[]> {
       cover?: string
       popularity?: number
     }>
-  >({ server: 'netease', type: 'artistSongs', id: String(id) })
+  >({ server: 'netease', type: 'artistSongs', id: String(id), token: MUSIC_TOKEN })
   if (!Array.isArray(json)) throw new Error('artistSongs upstream error')
   return json.map((s) => ({
     id: s.id,

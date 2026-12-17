@@ -350,11 +350,14 @@ try {
    * 只认 4 空格缩进的 `name: (`，避免把深层嵌套的字段也算进来。
    */
   function extractObjectMethods(source, key) {
-    const start = source.indexOf(`\n  ${key}: {\n`)
+    // 先把 CRLF 归一成 LF：src/electron-env.d.ts 是 CRLF，而下面的锚点写死 `\n  key: {\n`，
+    // 不归一化就一个都匹配不到 —— 契约断言会被整段跳过（实测 dts=null，mini:verify 报 1 项未通过）。
+    const text = source.replace(/\r\n/g, '\n')
+    const start = text.indexOf(`\n  ${key}: {\n`)
     if (start < 0) return null
-    const end = source.indexOf('\n  }', start)
+    const end = text.indexOf('\n  }', start)
     if (end < 0) return null
-    const body = source.slice(start, end)
+    const body = text.slice(start, end)
     return [...body.matchAll(/^\s{4}(\w+)\s*:/gm)].map((m) => m[1])
   }
 
