@@ -1,8 +1,11 @@
 // UI 令牌治理自检（零网络、零 Electron）。
 //
-//   node scripts/token-verify.mjs            检查本次改动新增/修改的 CSS 声明
-//   node scripts/token-verify.mjs --all      全量检查 src/styles/*.css（分阶段治理用，当前预期有遗留）
-//   npm run tokens:verify                    同第一行（已接入 npm run check）
+//   node scripts/token-verify.mjs               检查工作区相对 HEAD 的改动（干净时自动回退到基线，不再空转）
+//   node scripts/token-verify.mjs --base <ref>  检查相对指定 ref 的改动（含工作区未提交改动）
+//   node scripts/token-verify.mjs --base auto   自动选基准：优先与 main/origin/main 的 merge-base，其次 HEAD~1
+//   node scripts/token-verify.mjs --all         全量检查 src/styles/*.css
+//   npm run tokens:verify                       同第一行
+//   npm run check                               已接入（显式 --base auto）
 //
 // 卡住的东西：改动文件里的新增声明必须走令牌，避免「改样式时顺手又写回裸值」。
 // 检查范围：
@@ -11,6 +14,8 @@
 //   · z-index        必须 var(--z-*)
 //   · padding/margin/gap 不允许裸 px（0 与 1px 发丝线豁免）
 //   · 颜色类声明不允许裸 hex / rgb() / rgba()
+//   · 非法负值函数：CSS 不支持 `-calc(...)` / `-var(...)`（浏览器会丢弃整条声明），
+//     应写成 `calc(... * -1)` 或 `calc(var(--sp-1) * -2.5)`
 //   · max-width 断点只允许 1200 / 900 / 720；max-height（矮窗）与组件级阈值豁免
 //
 // 同时打印各样式文件的整体采用率，便于观察「分阶段提升」的进度。
@@ -63,12 +68,49 @@ function git(args) {
   })
 }
 
-/** 收集本次改动（相对 HEAD）在 src/styles 下的新增行；未跟踪的新 CSS 文件按整文件收集 */
-function changedLines() {
+/** 解析 git ref；不存在/非法返回空串（不抛） */
+function revParse(ref) {
+  try {
+    return git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).trim()
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 自动挑选检查基准，避免干净工作区（diff HEAD 为空）时门禁空转：
+ *  1. 分支落后于 main / origin/main → 用 merge-base（覆盖本分支全部提交）；
+ *  2. 否则用 HEAD~1（至少覆盖最近一次提交）；
+ *  3. 都没有（单提交仓库）返回 null，由调用方回退全量检查。
+ */
+function autoBase() {
+  const head = revParse('HEAD')
+  if (!head) return null
+  for (const cand of ['origin/main', 'main']) {
+    const ref = revParse(cand)
+    if (!ref || ref === head) continue
+    let mb = ''
+    try {
+      mb = git(['merge-base', ref, 'HEAD']).trim()
+    } catch {
+      mb = ''
+    }
+    // 浅克隆 / 无共同祖先时 merge-base 会失败：直接以 main 作为比对基准
+    return mb && mb !== head ? mb : ref
+  }
+  const prev = revParse('HEAD~1')
+  return prev || null
+}
+
+/** 收集相对 base 的改动在 src/styles 下的新增行；base 为空表示相对 HEAD（仅工作区改动）。未跟踪的新 CSS 按整文件收集 */
+function changedLines(base = null) {
   const map = new Map()
   let diff = ''
   try {
-    diff = git(['diff', '--unified=0', 'HEAD', '--', 'src/styles'])
+    const args = ['diff', '--unified=0']
+    if (base) args.push(base)
+    args.push('--', 'src/styles')
+    diff = git(args)
   } catch {
     diff = ''
   }
@@ -140,7 +182,11 @@ function checkLine(file, lineNo, raw) {
   if (decl) {
     const prop = decl[1].toLowerCase()
     const value = decl[2].trim()
-    if (prop === 'font-size' && !value.includes('var(--fs-')) {
+    // 非法负值函数：CSS 不允许在函数名前加一元负号，浏览器会丢弃整条声明。
+    // 合法写法是 calc(var(--sp-1) * -2.5) / calc(-1 * var(--sp-1))。
+    if (/-(?:calc|var|min|max|clamp)\(/.test(value)) {
+      fail(file, lineNo, '非法负值函数（应写 calc(... * -1)，不能写 -calc()/-var()）', raw)
+    } else if (prop === 'font-size' && !value.includes('var(--fs-')) {
       fail(file, lineNo, 'font-size 必须使用 var(--fs-*)', raw)
     } else if (prop === 'border-radius') {
       const ok = value.includes('var(--r-') || /^(0|50%|inherit|initial|unset)$/i.test(value)
@@ -173,12 +219,62 @@ function checkLine(file, lineNo, raw) {
   }
 }
 
-const all = process.argv.includes('--all')
-const targets = all ? allLines() : changedLines()
-
-if (!all && targets.size === 0) {
-  console.log('token-verify: 本次没有改动 src/styles 下的 CSS，跳过')
+const argv = process.argv.slice(2)
+const all = argv.includes('--all')
+let baseArg = null
+for (let i = 0; i < argv.length; i++) {
+  if (argv[i] === '--base') {
+    baseArg = argv[i + 1] ?? ''
+    if (!baseArg || baseArg.startsWith('--')) {
+      console.error('token-verify: --base 需要指定 git ref（例如 --base 4f753e9 或 --base auto）')
+      process.exit(2)
+    }
+    i++
+  } else if (argv[i].startsWith('--base=')) {
+    baseArg = argv[i].slice('--base='.length)
+    if (!baseArg) {
+      console.error('token-verify: --base 需要指定 git ref（例如 --base=auto）')
+      process.exit(2)
+    }
+  }
 }
+
+let targets
+let note = ''
+if (all) {
+  targets = allLines()
+} else if (baseArg === 'auto') {
+  const base = autoBase()
+  if (base) {
+    targets = changedLines(base)
+  } else {
+    targets = allLines()
+    note = '没有可用的自动基准，回退为全量检查'
+  }
+} else if (baseArg) {
+  const resolved = revParse(baseArg)
+  if (!resolved) {
+    console.error(`token-verify: 无法解析基准 ref「${baseArg}」`)
+    process.exit(2)
+  }
+  targets = changedLines(resolved)
+} else {
+  // 默认先看工作区相对 HEAD 的改动；干净工作区时自动回退到基线/全量，
+  // 避免「提交后再跑 check 实际检查 0 行」的门禁空转。
+  targets = changedLines()
+  if (targets.size === 0) {
+    const base = autoBase()
+    if (base) {
+      targets = changedLines(base)
+      note = '工作区无未提交 CSS 改动，自动回退到最近基线检查'
+    } else {
+      targets = allLines()
+      note = '没有可用的比对基线，回退为全量检查'
+    }
+  }
+}
+
+if (note) console.log(`token-verify: ${note}`)
 
 for (const [file, lines] of targets) {
   for (const { lineNo, text } of lines) checkLine(file, lineNo, text)
@@ -217,9 +313,12 @@ if (violations.length) {
   process.exit(1)
 }
 
+const lineCount = [...targets.values()].reduce((s, a) => s + a.length, 0)
 console.log(
   all
     ? '\n✓ 全量 UI 令牌自检通过'
-    : `✓ UI 令牌自检通过（检查 ${targets.size} 个改动样式文件、${[...targets.values()].reduce((s, a) => s + a.length, 0)} 行新增/修改声明）`,
+    : lineCount === 0
+      ? '✓ UI 令牌自检通过（基准内无 CSS 改动声明）'
+      : `✓ UI 令牌自检通过（检查 ${targets.size} 个改动样式文件、${lineCount} 行新增/修改声明）`,
 )
 adoption()

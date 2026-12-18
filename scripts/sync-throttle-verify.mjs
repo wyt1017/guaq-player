@@ -141,64 +141,71 @@ check('5 人月耗 < 1200 点（按 32 点/次）', () => {
 console.log('5) 资料行失败语义')
 
 const hookOutfile = path.join(dir, 'useCloudSync.mjs')
-await build({
-  entryPoints: [path.join(root, 'src/hooks/useCloudSync.ts')],
-  bundle: true,
-  format: 'esm',
-  platform: 'node',
-  target: 'node20',
-  outfile: hookOutfile,
-  logLevel: 'silent',
-  define: { 'import.meta.env.DEV': 'false' },
-  plugins: [
-    {
-      name: 'mock-deps',
-      setup(b) {
-        const mocks = {
-          react: `
-            export function useState(init) {
-              let v = typeof init === 'function' ? init() : init
-              globalThis.__hookState = v
-              const set = (n) => {
-                v = typeof n === 'function' ? n(v) : n
-                globalThis.__hookState = v
-              }
-              return [v, set]
-            }
-            export function useRef(v) { return { current: v } }
-            export function useCallback(fn) { return fn }
-            export function useEffect(fn) {
-              if (globalThis.__collectEffects) globalThis.__effects.push(fn)
-            }
-          `,
-          'lib/cloud': `export function cloudBridge() { return globalThis.__bridge }`,
-          'lib/playStats': `
-            export function getAllDailyRows(limit) {
-              globalThis.__lastWindow = limit
-              return (globalThis.__rows ?? []).slice(-limit)
-            }
-            export function getTodayRow() { return globalThis.__todayRow ?? { day: '2026-12-01', seconds: 0, plays: 0, songs: 0, hours: {} } }
-            export function mergeCloudDaily(rows) {
-              globalThis.__mergeCalls = (globalThis.__mergeCalls ?? 0) + 1
-              globalThis.__callOrder?.push('merge')
-              return { changed: rows.length > 0, addedDays: rows.length, updatedDays: 0 }
-            }
-          `,
-          'lib/accountScope': `export function scopedKey(k) { return k }`,
+const hookPlugin = {
+  name: 'mock-deps',
+  setup(b) {
+    const mocks = {
+      react: `
+        export function useState(init) {
+          let v = typeof init === 'function' ? init() : init
+          globalThis.__hookState = v
+          const set = (n) => {
+            v = typeof n === 'function' ? n(v) : n
+            globalThis.__hookState = v
+          }
+          return [v, set]
         }
-        b.onResolve({ filter: /^react$/ }, () => ({ path: 'react', namespace: 'mock' }))
-        b.onResolve({ filter: /^\.\.\/lib\/(cloud|playStats|accountScope)$/ }, (a) => ({
-          path: 'lib/' + a.path.split('/').pop(),
-          namespace: 'mock',
-        }))
-        b.onLoad({ filter: /.*/, namespace: 'mock' }, (a) => ({
-          contents: mocks[a.path],
-          loader: 'js',
-        }))
-      },
-    },
-  ],
-})
+        export function useRef(v) { return { current: v } }
+        export function useCallback(fn) { return fn }
+        export function useEffect(fn) {
+          if (globalThis.__collectEffects) globalThis.__effects.push(fn)
+        }
+      `,
+      'lib/cloud': `export function cloudBridge() { return globalThis.__bridge }`,
+      'lib/playStats': `
+        export function getAllDailyRows(limit) {
+          globalThis.__lastWindow = limit
+          return (globalThis.__rows ?? []).slice(-limit)
+        }
+        export function getTodayRow() { return globalThis.__todayRow ?? { day: '2026-12-01', seconds: 0, plays: 0, songs: 0, hours: {} } }
+        export function mergeCloudDaily(rows) {
+          globalThis.__mergeCalls = (globalThis.__mergeCalls ?? 0) + 1
+          globalThis.__callOrder?.push('merge')
+          return { changed: rows.length > 0, addedDays: rows.length, updatedDays: 0 }
+        }
+      `,
+      'lib/accountScope': `
+        export function scopedKey(k) { return k }
+        export function currentScope() { return globalThis.__scope ?? 'u1' }
+      `,
+    }
+    b.onResolve({ filter: /^react$/ }, () => ({ path: 'react', namespace: 'mock' }))
+    b.onResolve({ filter: /^\.\.\/lib\/(cloud|playStats|accountScope)$/ }, (a) => ({
+      path: 'lib/' + a.path.split('/').pop(),
+      namespace: 'mock',
+    }))
+    b.onLoad({ filter: /.*/, namespace: 'mock' }, (a) => ({
+      contents: mocks[a.path],
+      loader: 'js',
+    }))
+  },
+}
+
+async function buildHook(outfile, dev = false) {
+  await build({
+    entryPoints: [path.join(root, 'src/hooks/useCloudSync.ts')],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    target: 'node20',
+    outfile,
+    logLevel: 'silent',
+    define: { 'import.meta.env.DEV': dev ? 'true' : 'false' },
+    plugins: [hookPlugin],
+  })
+}
+
+await buildHook(hookOutfile)
 
 const { useCloudSync } = await import(pathToFileURL(hookOutfile).href)
 const LAST_SYNC_KEY = 'guaq.cloud.lastSync'
@@ -215,9 +222,10 @@ function installStorage() {
 }
 
 /** 跑一次真实 syncNow，收集返回值 / lastSync / 提示 / 日志 */
-async function runSync({ lastSync = null, bridge, rows }) {
+async function runSync({ lastSync = null, bridge, rows, watermark = null }) {
   const storage = installStorage()
   if (lastSync !== null) storage.set(LAST_SYNC_KEY, String(lastSync))
+  if (watermark !== null) storage.set(WATERMARK_KEY, JSON.stringify(watermark))
   globalThis.__bridge = bridge
   globalThis.__rows = rows
   globalThis.__lastWindow = null
@@ -254,6 +262,24 @@ async function checkAsync(name, fn) {
   } catch (e) {
     failures.push(`${name}: ${e.message}`)
   }
+}
+
+function deferred() {
+  let resolve
+  const promise = new Promise((r) => {
+    resolve = r
+  })
+  return { promise, resolve }
+}
+
+const PULL_DAILY = {
+  ok: true,
+  status: 200,
+  data: {
+    profile: null,
+    daily: [{ day: '2026-12-01', seconds: 60, plays: 1, songs: 1, hours: [] }],
+    blob: null,
+  },
 }
 
 await checkAsync('资料行抛错：日数据成功 → 写 lastSync、返回 ok、无错误提示', async () => {
@@ -380,7 +406,35 @@ await checkAsync('已上报水位线：sync 成功记录窗口与覆盖日期范
   assert.ok(r.watermark.at > 0)
 })
 
-await checkAsync('已上报水位线：无日数据时仍记录一次成功上报（范围为空）', async () => {
+await checkAsync('已上报水位线：无日数据时保留上次非空范围并标记 empty（不覆盖）', async () => {
+  const prev = {
+    at: 111,
+    via: 'sync',
+    windowDays: 31,
+    days: 2,
+    fromDay: '2026-12-01',
+    toDay: '2026-12-03',
+  }
+  const r = await runSync({
+    lastSync: NOW - 30 * DAY_MS,
+    rows: [],
+    watermark: prev,
+    bridge: {
+      backfill: okBackfill,
+      pushProfile: async () => ({ ok: true, status: 200 }),
+    },
+  })
+  assert.equal(r.res.ok, true)
+  assert.ok(r.watermark)
+  assert.equal(r.watermark.via, 'sync')
+  assert.equal(r.watermark.days, 0)
+  assert.equal(r.watermark.empty, true)
+  assert.equal(r.watermark.fromDay, '2026-12-01', '无日数据不应覆盖上次最早日期')
+  assert.equal(r.watermark.toDay, '2026-12-03', '无日数据不应覆盖上次最新日期')
+  assert.ok(r.watermark.at > prev.at, '记录时间应更新为本次成功上报时间')
+})
+
+await checkAsync('已上报水位线：无日数据且此前无记录 → empty 标记、范围为 null', async () => {
   const r = await runSync({
     lastSync: NOW - 30 * DAY_MS,
     rows: [],
@@ -391,8 +445,8 @@ await checkAsync('已上报水位线：无日数据时仍记录一次成功上�
   })
   assert.equal(r.res.ok, true)
   assert.ok(r.watermark)
-  assert.equal(r.watermark.via, 'sync')
   assert.equal(r.watermark.days, 0)
+  assert.equal(r.watermark.empty, true)
   assert.equal(r.watermark.fromDay, null)
   assert.equal(r.watermark.toDay, null)
 })
@@ -545,7 +599,180 @@ await checkAsync('自动同步 effect 重跑（收藏数变化）不会重复 pu
   assert.equal(localStorage.getItem(WATERMARK_KEY), wmAfterFirst)
 })
 
-// ── 6) 收尾 ──
+// ── 6) 恢复在途保护：上报入口必须等待 pull + 合并完成 ──
+console.log('6) 恢复在途保护')
+
+async function withGatedRestore(bridgeExtra, fn) {
+  installStorage()
+  globalThis.__scope = 'u1'
+  const gate = deferred()
+  const order = []
+  globalThis.__callOrder = order
+  globalThis.__bridge = {
+    pull: async () => {
+      order.push('pull')
+      await gate.promise
+      return PULL_DAILY
+    },
+    ...bridgeExtra(order),
+  }
+  globalThis.__mergeCalls = 0
+  globalThis.__collectEffects = true
+  globalThis.__effects = []
+  const origDebug = console.debug
+  console.debug = () => {}
+  try {
+    const hook = useCloudSync({ loggedIn: true })
+    globalThis.__effects[0]() // 只触发恢复 effect（模拟登录后恢复在途）
+    await fn({ hook, gate, order })
+  } finally {
+    console.debug = origDebug
+    globalThis.__collectEffects = false
+  }
+}
+
+await checkAsync('恢复在途：pushNow 等待 pull+合并后才上报（避免较小值覆盖云端）', async () => {
+  globalThis.__todayRow = { day: '2026-12-01', seconds: 30, plays: 1, songs: 1, hours: [] }
+  await withGatedRestore(
+    (order) => ({
+      pushDaily: async () => {
+        order.push('push')
+        return { ok: true, status: 200 }
+      },
+    }),
+    async ({ hook, gate, order }) => {
+      const p = hook.pushNow(true)
+      await new Promise((r) => setTimeout(r, 10))
+      assert.deepEqual(order, ['pull'], '恢复未完成前不应上报')
+      gate.resolve()
+      const res = await p
+      assert.equal(res.ok, true)
+      assert.deepEqual(order, ['pull', 'merge', 'push'])
+    },
+  )
+})
+
+await checkAsync('恢复在途：backfillNow 等待 pull+合并后才回填', async () => {
+  globalThis.__rows = ROWS
+  await withGatedRestore(
+    (order) => ({
+      backfill: async () => {
+        order.push('backfill')
+        return { ok: true, status: 201, data: { uploaded: 1 } }
+      },
+    }),
+    async ({ hook, gate, order }) => {
+      const p = hook.backfillNow()
+      await new Promise((r) => setTimeout(r, 10))
+      assert.deepEqual(order, ['pull'], '恢复未完成前不应回填')
+      gate.resolve()
+      const res = await p
+      assert.equal(res.ok, true)
+      assert.deepEqual(order, ['pull', 'merge', 'backfill'])
+    },
+  )
+})
+
+await checkAsync('恢复在途：syncNow 等待 pull+合并后才批量上报', async () => {
+  globalThis.__rows = ROWS
+  await withGatedRestore(
+    (order) => ({
+      backfill: async () => {
+        order.push('backfill')
+        return { ok: true, status: 201, data: { uploaded: 1 } }
+      },
+      pushProfile: async () => {
+        order.push('profile')
+        return { ok: true, status: 200 }
+      },
+    }),
+    async ({ hook, gate, order }) => {
+      const p = hook.syncNow(true)
+      await new Promise((r) => setTimeout(r, 10))
+      assert.deepEqual(order, ['pull'], '恢复未完成前不应同步')
+      gate.resolve()
+      const res = await p
+      assert.equal(res.ok, true)
+      assert.deepEqual(order, ['pull', 'merge', 'backfill', 'profile'])
+    },
+  )
+})
+
+await checkAsync('恢复在途切换账号作用域：放弃合并，不写错仓', async () => {
+  installStorage()
+  globalThis.__scope = 'u1'
+  const gate = deferred()
+  globalThis.__bridge = {
+    pull: async () => {
+      await gate.promise
+      return PULL_DAILY
+    },
+  }
+  globalThis.__mergeCalls = 0
+  globalThis.__callOrder = []
+  globalThis.__collectEffects = true
+  globalThis.__effects = []
+  const origDebug = console.debug
+  console.debug = () => {}
+  try {
+    useCloudSync({ loggedIn: true })
+    globalThis.__effects[0]()
+    globalThis.__scope = 'u2' // 模拟在途期间切账号（未来不 reload 的登出/切号）
+    gate.resolve()
+    await new Promise((r) => setTimeout(r, 20))
+  } finally {
+    console.debug = origDebug
+    globalThis.__collectEffects = false
+    globalThis.__scope = 'u1'
+  }
+  assert.equal(globalThis.__mergeCalls, 0, '作用域变化后不应合并')
+})
+
+// ── 7) 开发模式：恢复与 AUTO_PUSH 解耦 ──
+console.log('7) 开发模式恢复链路')
+const devOutfile = path.join(dir, 'useCloudSync.dev.mjs')
+await buildHook(devOutfile, true)
+installStorage() // 模块顶层读取 localStorage：先装好空存储（无 guaq.cloud.auto）
+const { useCloudSync: useCloudSyncDev } = await import(pathToFileURL(devOutfile).href)
+
+await checkAsync('开发模式（AUTO_PUSH 关闭）：登录恢复仍执行，自动上报不执行', async () => {
+  installStorage()
+  globalThis.__scope = 'u1'
+  globalThis.__callOrder = []
+  globalThis.__mergeCalls = 0
+  globalThis.__bridge = {
+    pull: async () => {
+      globalThis.__callOrder.push('pull')
+      return PULL_DAILY
+    },
+    backfill: async () => {
+      globalThis.__callOrder.push('backfill')
+      return { ok: true, status: 201, data: { uploaded: 1 } }
+    },
+    pushProfile: async () => {
+      globalThis.__callOrder.push('profile')
+      return { ok: true, status: 200 }
+    },
+  }
+  globalThis.__rows = ROWS
+  globalThis.__collectEffects = true
+  globalThis.__effects = []
+  const origDebug = console.debug
+  console.debug = () => {}
+  try {
+    useCloudSyncDev({ loggedIn: true })
+    assert.equal(globalThis.__effects.length, 2, '应注册恢复 + 自动同步两个 effect')
+    for (const fn of globalThis.__effects) fn()
+    await new Promise((r) => setTimeout(r, 30))
+  } finally {
+    console.debug = origDebug
+    globalThis.__collectEffects = false
+  }
+  assert.deepEqual(globalThis.__callOrder, ['pull', 'merge'], '开发期应只恢复，不自动上报')
+  assert.equal(globalThis.__mergeCalls, 1)
+})
+
+// ── 8) 收尾 ──
 await rm(dir, { recursive: true, force: true })
 
 console.log('\n' + '-'.repeat(70))

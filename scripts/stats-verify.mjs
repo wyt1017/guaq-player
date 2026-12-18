@@ -460,8 +460,12 @@ check('本地逐曲 days/total 未被云端聚合改写（不伪造曲目）', (
   const store = JSON.parse(mem.get(LS_STATS))
   assert.deepEqual(store.days, localStore.days)
   assert.deepEqual(store.total, localStore.total)
-  assert.deepEqual(Object.keys(store.cloudDays).sort(), [C_OVERLAP, C_CLOUD_ONLY].sort())
-  assert.deepEqual(store.cloudDays[C_OVERLAP], { seconds: 300, plays: 2, songs: 5 })
+  assert.equal(store.cloudDays, undefined, '旧字段 cloudDays 不应写入')
+  assert.deepEqual(Object.keys(store.cloudBase).sort(), [C_OVERLAP, C_CLOUD_ONLY].sort())
+  // 重叠天：本地 180/3/2，云端 300/2/5，24 桶之和 190 → 基线超出量 120/0/3
+  assert.deepEqual(store.cloudBase[C_OVERLAP], { seconds: 120, plays: 0, songs: 3 })
+  // 云端独有天：本地 0 → 基线即云端值
+  assert.deepEqual(store.cloudBase[C_CLOUD_ONLY], { seconds: 500, plays: 4, songs: 3 })
 })
 check('汇总口径一致：累计不少于各日有效值之和，且未减少', () => {
   const report = S.getStatsReport()
@@ -471,6 +475,8 @@ check('汇总口径一致：累计不少于各日有效值之和，且未减少'
   assert.equal(daySeconds, 890) // 300 + 90 + 500
   assert.equal(report.summary.totalSeconds, daySeconds)
   assert.equal(report.summary.totalPlayCount, dayPlays) // 3 + 1 + 4
+  // 云端没有 starts，云端超出部分（含云端独有天）的点开次数用 plays 兜底
+  assert.equal(report.summary.totalStartCount, dayPlays)
   assert.ok(report.summary.totalSeconds >= 270, '累计时长倒退了')
   assert.ok(report.summary.totalPlayCount >= 4, '累计次数倒退了')
   // 时段分布包含云端恢复的桶
@@ -516,6 +522,198 @@ check('云端旧值更小不会把本地更大的值改小（只增不减）', (
   assert.equal(store.hours[C_OVERLAP][2], 40)
   // 再合并同一批更小的值必须幂等
   const again = S.mergeCloudDaily(smallerRows)
+  assert.equal(again.changed, false)
+})
+
+console.log('\n[7] 恢复基线：新增累加 / 重复恢复幂等 / 累计只补一次')
+const D_TODAY = dk(0)
+const D_YESTERDAY = dk(1)
+const D_BEFORE = dk(2)
+
+// 本地今天已有 100s / 1 次 / 1 首；云端今天 300s / 3 次 / 4 首
+mem.set(
+  LS_STATS,
+  JSON.stringify({
+    days: { [D_TODAY]: { 'netease:1': { plays: 1, starts: 1, seconds: 100 } } },
+    total: {
+      'netease:1': {
+        key: 'netease:1',
+        name: '晴天',
+        artist: '周杰伦',
+        plays: 1,
+        starts: 1,
+        seconds: 100,
+      },
+    },
+    hours: { [D_TODAY]: hours([[9, 100]]) },
+  }),
+)
+const mergeToday = S.mergeCloudDaily([
+  {
+    day: D_TODAY,
+    seconds: 300,
+    plays: 3,
+    songs: 4,
+    hours: hours([
+      [9, 100],
+      [10, 80],
+    ]),
+  },
+])
+check('合并当时当日合计取三者最大值（本地 100 / 云端 300 / 桶和 180 → 300）', () => {
+  assert.equal(mergeToday.changed, true)
+  const row = S.getAllDailyRows(10).find((r) => r.day === D_TODAY)
+  assert.ok(row)
+  assert.equal(row.seconds, 300)
+  assert.equal(row.plays, 3)
+  assert.equal(row.songs, 4)
+  const report = S.getStatsReport()
+  assert.equal(report.summary.todaySeconds, 300)
+  assert.equal(report.summary.todayPlayCount, 3)
+  assert.equal(report.summary.todayStartCount, 3, '云端超出部分应用 plays 兜底点开次数')
+  assert.equal(report.summary.totalSeconds, 300)
+  assert.equal(report.summary.totalPlayCount, 3)
+})
+
+check('恢复后本机新增直接累加在基线之上（统计/上报/累计同步增长）', () => {
+  S.stopTrack()
+  S.trackPlay({ key: 'netease:2', name: '十年', artist: '陈奕迅', duration: 60 }, true)
+  S.noteProgress('netease:2', 0)
+  for (let t = 1; t <= 31; t++) S.noteProgress('netease:2', t)
+  S.stopTrack()
+  const row = S.getAllDailyRows(10).find((r) => r.day === D_TODAY)
+  assert.ok(row)
+  assert.equal(row.seconds, 331, '应为 云端基线 300 + 新增 31')
+  assert.equal(row.plays, 4, '应为 云端基线 3 + 新增 1 次有效播放')
+  assert.equal(row.songs, 5, '应为 云端基线 4 首 + 新增 1 首')
+  const report = S.getStatsReport()
+  assert.equal(report.summary.todaySeconds, 331)
+  assert.equal(report.summary.todayPlayCount, 4)
+  assert.equal(report.summary.todayStartCount, 4, '新增点开 1 次 + 云端 plays 兜底 3 次')
+  assert.equal(report.summary.totalSeconds, 331)
+  assert.equal(report.summary.totalPlayCount, 4)
+  assert.equal(report.summary.totalStartCount, 4)
+})
+
+check('重复恢复同一批云端数据：幂等、不重复计数、不写盘', () => {
+  const before = mem.get(LS_STATS)
+  const rowsBefore = S.getAllDailyRows(10)
+  const again = S.mergeCloudDaily([
+    {
+      day: D_TODAY,
+      seconds: 300,
+      plays: 3,
+      songs: 4,
+      hours: hours([
+        [9, 100],
+        [10, 80],
+      ]),
+    },
+  ])
+  assert.equal(again.changed, false, '重复恢复不应改写存档')
+  assert.equal(mem.get(LS_STATS), before)
+  assert.deepEqual(S.getAllDailyRows(10), rowsBefore)
+  const report = S.getStatsReport()
+  assert.equal(report.summary.totalSeconds, 331)
+  assert.equal(report.summary.totalPlayCount, 4)
+})
+
+check('云端再次变大：只补差额，不重复叠加已计入的云端部分', () => {
+  const res = S.mergeCloudDaily([
+    {
+      day: D_TODAY,
+      seconds: 500,
+      plays: 5,
+      songs: 5,
+      hours: hours([
+        [9, 100],
+        [10, 80],
+        [11, 100],
+      ]),
+    },
+  ])
+  assert.equal(res.changed, true)
+  const row = S.getAllDailyRows(10).find((r) => r.day === D_TODAY)
+  assert.equal(row.seconds, 500, '合并当时应为 max(本地 131, 云端 500, 桶和 311) = 500')
+  assert.equal(row.plays, 5)
+  assert.equal(row.songs, 5)
+  const report = S.getStatsReport()
+  assert.equal(report.summary.totalSeconds, 500, '累计 = 本地 131 + 基线 369，不能变成 131+500')
+  assert.equal(report.summary.totalPlayCount, 5)
+  assert.equal(report.summary.totalStartCount, 5)
+})
+
+console.log('\n[8] hours 与 seconds 一致性 / starts 兜底')
+check('云端桶和大于云端 seconds 时，当日 seconds 取桶和（避免桶和超过日总量）', () => {
+  mem.set(LS_STATS, JSON.stringify({ days: {}, total: {}, hours: {} }))
+  const r = S.mergeCloudDaily([
+    {
+      day: D_YESTERDAY,
+      seconds: 100,
+      plays: 2,
+      songs: 1,
+      hours: hours([
+        [0, 80],
+        [1, 80],
+      ]),
+    },
+  ])
+  assert.equal(r.changed, true)
+  const row = S.getAllDailyRows(10).find((x) => x.day === D_YESTERDAY)
+  assert.ok(row)
+  assert.equal(row.seconds, 160, '桶和 160 > 云端 seconds 100，应取 160')
+  assert.equal(row.hours[0], 80)
+  assert.equal(row.hours[1], 80)
+  const report = S.getStatsReport()
+  const point = report.digest.daily.find((x) => x.day === D_YESTERDAY)
+  assert.ok(point)
+  assert.equal(point.seconds, 160)
+  assert.equal(report.summary.totalSeconds, 160)
+  assert.equal(report.summary.totalPlayCount, 2)
+  assert.equal(report.summary.totalStartCount, 2, '云端独有天点开次数用 plays 兜底')
+})
+
+check('云端独有的今天：今日点开次数用 plays 兜底（不出现点开 0 次却有播放）', () => {
+  mem.set(LS_STATS, JSON.stringify({ days: {}, total: {}, hours: {} }))
+  S.mergeCloudDaily([{ day: D_TODAY, seconds: 60, plays: 3, songs: 2, hours: hours([[0, 60]]) }])
+  const report = S.getStatsReport()
+  assert.equal(report.summary.todayPlayCount, 3)
+  assert.equal(report.summary.todayStartCount, 3)
+  assert.equal(report.summary.todaySeconds, 60)
+  assert.equal(report.summary.totalPlayCount, 3)
+  assert.equal(report.summary.totalStartCount, 3)
+})
+
+console.log('\n[9] 旧版 cloudDays 存档迁移')
+check('旧版绝对 cloudDays 读取时迁移为基线超出量并落盘（旧字段移除）', () => {
+  const legacyStore = {
+    days: { [D_BEFORE]: { 'netease:1': { plays: 1, starts: 1, seconds: 100 } } },
+    total: {
+      'netease:1': {
+        key: 'netease:1',
+        name: '晴天',
+        artist: '周杰伦',
+        plays: 1,
+        starts: 1,
+        seconds: 100,
+      },
+    },
+    hours: { [D_BEFORE]: hours([[9, 100]]) },
+    cloudDays: { [D_BEFORE]: { seconds: 250, plays: 3, songs: 2 } },
+  }
+  mem.set(LS_STATS, JSON.stringify(legacyStore))
+  const row = S.getAllDailyRows(10).find((x) => x.day === D_BEFORE)
+  assert.ok(row)
+  assert.equal(row.seconds, 250)
+  assert.equal(row.plays, 3)
+  assert.equal(row.songs, 2)
+  const stored = JSON.parse(mem.get(LS_STATS))
+  assert.equal(stored.cloudDays, undefined, '迁移后应移除旧字段')
+  assert.deepEqual(stored.cloudBase[D_BEFORE], { seconds: 150, plays: 2, songs: 1 })
+  // 迁移后重复恢复同一批数据应幂等
+  const again = S.mergeCloudDaily([
+    { day: D_BEFORE, seconds: 250, plays: 3, songs: 2, hours: hours([[9, 100]]) },
+  ])
   assert.equal(again.changed, false)
 })
 

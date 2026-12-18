@@ -17,7 +17,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { cloudBridge } from '../lib/cloud'
 import { getAllDailyRows, getTodayRow, mergeCloudDaily } from '../lib/playStats'
 import { FIRST_SYNC_DAYS, shouldAutoSync, syncWindowDays } from '../lib/cloudSyncThrottle'
-import { scopedKey } from '../lib/accountScope'
+import { currentScope, scopedKey } from '../lib/accountScope'
 
 /**
  * 上报策略：**启动时按 7 天窗口批量上报，没有定时器**（2026-11 三次调整）。
@@ -88,6 +88,27 @@ const AUTO_PUSH = (() => {
 })()
 
 /**
+ * 登录后恢复听歌统计的开关（**独立于 AUTO_PUSH**）。
+ *
+ * 为什么必须解耦：恢复只是一次 pull（只读），开发期若跟着 AUTO_PUSH 一起关掉，
+ * 本地调试时恢复链路永远不执行、无法验证。因此开发期默认**开启**；
+ * 若改 bug 期间想省掉这次云实例唤醒，可在渲染进程控制台执行：
+ *     localStorage.setItem('guaq.cloud.restore', '0')
+ *     localStorage.removeItem('guaq.cloud.restore')   // 验完恢复
+ * 打包版恒为开启（每次登录态启动都拉，见恢复 effect）。
+ */
+const AUTO_RESTORE = (() => {
+  // 同 AUTO_PUSH：字面上必须保留 `import.meta.env.DEV`，Vite define 才能替换成常量。
+  const isDev = (import.meta as unknown as { env: { DEV: boolean } }).env.DEV
+  if (!isDev) return true
+  try {
+    return localStorage.getItem('guaq.cloud.restore') !== '0'
+  } catch {
+    return true
+  }
+})()
+
+/**
  * 上次成功上报的时间戳（按账号分仓）。一个键干两件事：
  * ① 判断要不要跳过本次上报；② 决定批量要带几天。
  * 分仓是必须的 —— 否则切账号会把上个账号的节流窗口带过来。
@@ -127,10 +148,15 @@ export interface SyncWatermark {
   windowDays: number
   /** 本次实际覆盖的活跃天数 */
   days: number
-  /** 覆盖到的最早日期（YYYY-MM-DD）；无日数据时为 null */
+  /** 覆盖到的最早日期（YYYY-MM-DD）；无日数据且无历史范围时为 null */
   fromDay: string | null
-  /** 覆盖到的最新日期（YYYY-MM-DD）；无日数据时为 null */
+  /** 覆盖到的最新日期（YYYY-MM-DD）；无日数据且无历史范围时为 null */
   toDay: string | null
+  /**
+   * 本次成功上报没有携带任何日数据（刚注册还没听歌）。
+   * 此时 days=0，fromDay/toDay 保留上次非空范围，不拿空范围覆盖诊断信息。
+   */
+  empty?: boolean
 }
 
 /** 读取本地已上报水位线（诊断用；不存在/脏值返回 null） */
@@ -148,6 +174,7 @@ export function readSyncWatermark(): SyncWatermark | null {
       days: Number.isFinite(wm.days) ? Number(wm.days) : 0,
       fromDay: typeof wm.fromDay === 'string' ? wm.fromDay : null,
       toDay: typeof wm.toDay === 'string' ? wm.toDay : null,
+      ...(wm.empty === true ? { empty: true } : {}),
     }
   } catch {
     return null
@@ -163,8 +190,11 @@ function writeWatermark(wm: SyncWatermark): void {
 }
 
 function fmtWatermark(wm: SyncWatermark): string {
-  const range = wm.days > 0 ? `${wm.fromDay}..${wm.toDay}` : '无日数据'
-  return `${wm.via} window=${wm.windowDays} days=${wm.days} range=${range}`
+  if (wm.days > 0) {
+    return `${wm.via} window=${wm.windowDays} days=${wm.days} range=${wm.fromDay}..${wm.toDay}`
+  }
+  const kept = wm.fromDay && wm.toDay ? `（保留上次范围 ${wm.fromDay}..${wm.toDay}）` : ''
+  return `${wm.via} window=${wm.windowDays} days=0 无日数据${kept}`
 }
 
 export interface CloudSyncState {
@@ -207,6 +237,8 @@ export function useCloudSync({
   // 登录后恢复听歌统计：本次运行只跑一次（收藏数变化会重跑自动同步 effect，不能连带重复拉取）
   const restored = useRef(false)
   const restorePromise = useRef<Promise<void>>(Promise.resolve())
+  // 恢复代次：登出/重新开始恢复时自增，作废在途 pull 的合并（避免写错账号仓）
+  const restoreGen = useRef(0)
 
   /**
    * 手动上报「今天」。
@@ -223,13 +255,16 @@ export function useCloudSync({
       // 同一时刻只允许一个上报在飞（手动按钮与启动上报可能撞在一起）
       if (busy.current) return { ok: false, error: '正在同步中，请稍候' }
 
-      const row = getTodayRow()
-      const sig = `${row.day}|${row.seconds}|${row.plays}|${row.songs}`
-      // 没变化就是已经在云端了：这算成功，不算失败
-      if (!force && sig === lastSig.current) return { ok: true, skipped: true }
-
       busy.current = true
       try {
+        // 恢复（pull + 合并）在途时先等它完成：否则这里会按恢复前的本地较小值
+        // 上报并覆盖云端同日的大值（云端是 upsert 覆盖写）。
+        await restorePromise.current
+        const row = getTodayRow()
+        const sig = `${row.day}|${row.seconds}|${row.plays}|${row.songs}`
+        // 没变化就是已经在云端了：这算成功，不算失败
+        if (!force && sig === lastSig.current) return { ok: true, skipped: true }
+
         const res = await bridge.pushDaily(row)
         if (res.ok) {
           lastSig.current = sig
@@ -286,6 +321,8 @@ export function useCloudSync({
 
       busy.current = true
       try {
+        // 同 pushNow：先等登录恢复合并完成，再计算要上报的行
+        await restorePromise.current
         // ① 日数据：首次补 180 天历史，之后按实际间隔扩窗（上限 180 天），一次 POST 带上
         const windowDays = syncWindowDays(last, now)
         const rows = getAllDailyRows(windowDays)
@@ -315,13 +352,17 @@ export function useCloudSync({
         // 否则下次启动又被当成「首次」，退化成每次开机都发一轮。
         const at = Date.now()
         writeLastSync(at)
+        // 无日数据时不要用空范围覆盖上次非空范围：保留上次 fromDay/toDay 并标记 empty，
+        // 便于诊断时仍能看到最近一次实际覆盖到的日期。
+        const prevWm = rows.length === 0 ? readSyncWatermark() : null
         const wm: SyncWatermark = {
           at,
           via: 'sync',
           windowDays,
           days: rows.length,
-          fromDay: rows[0]?.day ?? null,
-          toDay: rows[rows.length - 1]?.day ?? null,
+          fromDay: rows[0]?.day ?? prevWm?.fromDay ?? null,
+          toDay: rows[rows.length - 1]?.day ?? prevWm?.toDay ?? null,
+          ...(rows.length === 0 ? { empty: true } : {}),
         }
         writeWatermark(wm)
         lastSig.current = ''
@@ -350,10 +391,17 @@ export function useCloudSync({
     const bridge = cloudBridge()
     const pull = bridge?.pull
     if (!bridge || !pull) return
+    const gen = restoreGen.current
+    const scopeAtStart = currentScope()
     try {
       const res = await pull()
       if (!res.ok) {
         console.warn('[dbg] 云端听歌统计恢复失败：', res.error ?? '未知错误')
+        return
+      }
+      // 在途期间若已登出/切账号（或新一轮恢复开始），放弃合并，避免写错账号仓
+      if (gen !== restoreGen.current || currentScope() !== scopeAtStart) {
+        console.debug('[dbg] 云端听歌统计恢复已放弃：登录态/账号作用域已变化')
         return
       }
       const daily = res.data?.daily
@@ -378,12 +426,16 @@ export function useCloudSync({
   //    回来时云端的大值已经丢了。
   useEffect(() => {
     if (!loggedIn) {
+      // 作废在途恢复：未来即使出现「不 reload 的登出/切号」，也不会把云端数据合并到错误仓
+      restoreGen.current++
       restored.current = false
       restorePromise.current = Promise.resolve()
       return
     }
-    if (!AUTO_PUSH || restored.current) return
+    // 恢复与自动上报解耦：开发期默认也拉取（见 AUTO_RESTORE），便于验证恢复链路
+    if (!AUTO_RESTORE || restored.current) return
     restored.current = true
+    restoreGen.current++
     restorePromise.current = restoreStats()
   }, [loggedIn, restoreStats])
 
@@ -423,6 +475,8 @@ export function useCloudSync({
   const backfillNow = useCallback(async () => {
     const bridge = cloudBridge()
     if (!bridge?.backfill) return { ok: false as const, error: '当前环境不支持云端操作' }
+    // 等恢复合并完成再取本地行，避免恢复在途时用较小值覆盖云端历史
+    await restorePromise.current
     const rows = getAllDailyRows(FIRST_SYNC_DAYS)
     if (!rows.length) return { ok: true as const, uploaded: 0 }
     const res = await bridge.backfill(rows)

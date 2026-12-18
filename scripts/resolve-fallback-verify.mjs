@@ -50,20 +50,24 @@ const EAPI_KEY = Buffer.from('e82ckenh8dichen8', 'utf8')
  * 测试会随实现里的并发顺序漂移。eapi 的 body 是 `params=<hex>`，AES-128-ECB +
  * PKCS7，解出来是 `<path>-36cd479b6b5-<json>-36cd479b6b5-<sign>`。
  */
-function eapiSongId(init) {
+function eapiParams(init) {
   const body = typeof init?.body === 'string' ? init.body : ''
   const m = /params=([0-9A-Fa-f]+)/.exec(body)
-  if (!m) return ''
+  if (!m) return {}
   try {
     const d = createDecipheriv('aes-128-ecb', EAPI_KEY, null)
     const text = Buffer.concat([d.update(Buffer.from(m[1], 'hex')), d.final()]).toString('utf8')
     const json = text.split('-36cd479b6b5-')[1]
-    const ids = JSON.parse(json)?.ids
-    const one = Array.isArray(ids) ? ids[0] : ids
-    return one === undefined || one === null ? '' : String(one)
+    return JSON.parse(json) ?? {}
   } catch {
-    return ''
+    return {}
   }
+}
+
+function eapiSongId(init) {
+  const ids = eapiParams(init)?.ids
+  const one = Array.isArray(ids) ? ids[0] : ids
+  return one === undefined || one === null ? '' : String(one)
 }
 
 // 只装一次 stub：测试里会有「赛跑落败后仍在后台跑」的任务，逐条恢复 fetch 会让它们
@@ -420,6 +424,59 @@ try {
     )
     ok(!b.body.url, '时长未知时的内网直链不被采用', JSON.stringify(b.body))
     ok(countCalls((c) => c.url.includes('127.0.0.1')) === 0, '未对本机地址发起任何请求')
+  }
+
+  section('⑧ eapi 兜底通道：无损档请求更高码率，高音质档保持 128k')
+  {
+    const seen = []
+    useRoute((url, method, init) => {
+      if (url.includes('/eapi/song/enhance/player/url')) {
+        const p = eapiParams(init)
+        seen.push({ id: String(p?.ids), br: Number(p?.br) })
+        if (String(p?.ids) === '7001') {
+          return jsonRes({
+            data: [{ url: `${CDN}/t7-lossless.flac`, size: 60_000_000, br: 1_600_000 }],
+          })
+        }
+        return jsonRes({ data: [{ url: `${CDN}/t7-high.mp3`, size: 5_000_000, br: 128000 }] })
+      }
+      if (url.includes('/eapi/cloudsearch/pc')) return jsonRes({ result: { songs: [] } })
+      if (url.includes('gdstudio')) return jsonRes({})
+      if (method === 'HEAD') {
+        return headRes(url.includes('t7-lossless.flac') ? 60_000_000 : 5_000_000)
+      }
+      return statusRes(404)
+    })
+    const lossless = await requestUrl({ id: '7001', ...SONG, quality: 'lossless' })
+    ok(
+      lossless.body.via === 'netease-meting' &&
+        String(lossless.body.url || '').includes('t7-lossless.flac'),
+      '无损档 eapi 兜底返回上游高码率直链',
+      JSON.stringify(lossless.body),
+    )
+    ok(
+      lossless.body.rejected === 0,
+      '无损档高码率样本通过体检（rejected=0）',
+      String(lossless.body.rejected),
+    )
+    ok(
+      seen.some((x) => x.id === '7001' && x.br === 999000),
+      '无损档 eapi 请求 br=999k（请求体按 bps 传 999000）',
+      JSON.stringify(seen),
+    )
+
+    seen.length = 0
+    const high = await requestUrl({ id: '7002', ...SONG, quality: 'high' })
+    ok(
+      high.body.via === 'netease-meting' && String(high.body.url || '').includes('t7-high.mp3'),
+      '高音质档 eapi 兜底仍可用',
+      JSON.stringify(high.body),
+    )
+    ok(
+      seen.some((x) => x.id === '7002' && x.br === 128000),
+      '高音质档 eapi 请求仍为 128k（请求体 128000）',
+      JSON.stringify(seen),
+    )
   }
 } finally {
   rmSync(tmp, { recursive: true, force: true })
