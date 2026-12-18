@@ -43,3 +43,15 @@ public/bg-presets/
 
 # 编辑器/托管平台生成的分享包（zip，产物非源码）
 .trae-html-share-packages/
+
+# 以下资料只保留在本机，不再纳入 GitHub 仓库（需随仓库分发的源码/说明除外）
+.attachments/
+/AGENTS.md
+/CLAUDE.md
+/BUG审查提示词.md
+/UX体验审查提示词.md
+docs/*.md
+!docs/版本号.md
+!docs/取源失败修复说明.md
+tools/*.zip
+deploy/site/public/*.zip
