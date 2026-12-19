@@ -1,14 +1,16 @@
 import type { ReactNode } from 'react'
 
 interface PageHeaderProps {
-  /** 标题左侧的小图标（用 lucide，尺寸 18） */
+  /** 眉题（英文小字，如 NOW PLAYING），位于标题上方 */
+  eyebrow?: ReactNode
+  /** 标题左侧的小图标（可选；新版页面默认不传，保留兼容） */
   icon?: ReactNode
   title: ReactNode
-  /** 标题下方一行说明，统一 12.5px / text-low */
+  /** 标题下方一行说明 */
   subtitle?: ReactNode
   /** 标题右侧的轻量元信息（日期、批次、数量） */
   meta?: ReactNode
-  /** 右侧动作区（按钮组） */
+  /** 右侧动作区（按钮组、分段页签） */
   actions?: ReactNode
   /** 返回按钮等前置控件 */
   back?: ReactNode
@@ -16,13 +18,13 @@ interface PageHeaderProps {
 }
 
 /**
- * 页面头（7 个页面共用）。
+ * 页面头（全部一级页面共用）。
  *
- * 统一前：日推 20px/600、统计 19px/600、设置 22px/700、收藏用左栏标题、
- * 搜索没有页头。统一后只保留这一种层级：标题 20px/600 + 副标题 12.5px，
- * 动作区永远靠右、与标题同一基线。
+ * 结构：眉题 + 标题 + 副标题 + 右侧操作。标题层级统一交给结构令牌，
+ * 页面只传文案与动作，不再各自拼一套 header 样式。
  */
 export default function PageHeader({
+  eyebrow,
   icon,
   title,
   subtitle,
@@ -33,16 +35,21 @@ export default function PageHeader({
 }: PageHeaderProps) {
   return (
     <header className={className ? `ui-page-head ${className}` : 'ui-page-head'}>
-      <div className="ui-page-head-row">
+      <div className="ui-page-head-main">
         {back}
-        <h1 className="ui-page-title">
-          {icon && <span className="ui-page-icon">{icon}</span>}
-          {title}
-        </h1>
-        {meta && <div className="ui-page-meta">{meta}</div>}
+        <div className="ui-page-head-left">
+          {eyebrow && <span className="ui-page-eyebrow">{eyebrow}</span>}
+          <div className="ui-page-head-row">
+            <h1 className="ui-page-title">
+              {icon && <span className="ui-page-icon">{icon}</span>}
+              {title}
+            </h1>
+            {meta && <div className="ui-page-meta">{meta}</div>}
+          </div>
+          {subtitle && <p className="ui-page-sub">{subtitle}</p>}
+        </div>
         {actions && <div className="ui-page-actions">{actions}</div>}
       </div>
-      {subtitle && <p className="ui-page-sub">{subtitle}</p>}
     </header>
   )
 }

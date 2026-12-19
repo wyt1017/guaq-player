@@ -190,6 +190,12 @@ let active: {
   start: number
   playedMs: number
   lastPos: number | null
+  /**
+   * 上一次 noteProgress 的墙钟（performance.now 毫秒）。用于区分「拖动进度条」
+   * 与「后台节流/主线程卡顿导致的 timeupdate 漏拍」：后者位置增量≈真实经过时间，
+   * 属于真实播放，不能因为增量超过 3 秒就被当成 seek 丢掉。
+   */
+  lastWall: number | null
   counted: boolean
   paused: boolean
 } | null = null
@@ -252,13 +258,55 @@ function sanitizeCloudBase(raw: unknown): Record<string, CloudDayTotals> {
   return out
 }
 
+/**
+ * 损坏原始存档的兜底副本后缀（`guaq.stats.corrupt` / `guaq.stats@uid.corrupt`）。
+ *
+ * 为什么必须有它：这份存档是用户几个月的听歌资产，而 `load()` 解析失败时只能
+ * 返回空存档；若下一次 `save()` 直接把空壳写回同一个 key，原始内容就被**不可逆
+ * 覆盖**了。先把原样字符串另存一份，再让程序以空壳继续工作，至少给人工/后续
+ * 修复留一条后路（配额告急时也允许优先删除这份副本腾位置）。
+ */
+const CORRUPT_SUFFIX = '.corrupt'
+
+/**
+ * 配额失败时暂存在内存里的「最新未落盘存档」。
+ *
+ * 为什么不能只是 warn 一下就算了：一次写失败后，下一次 `load()` 会读回旧盘，
+ * 之后每一首歌都在**旧盘**上做「读-改-写」，每次都失败，等于整个会话的新增
+ * 收听全部静默丢失。记住失败的那份（含本次新增），让后续 load 以它为准继续
+ * 累加，等配额恢复（或下一次 save）时把整份最新数据补写回去。
+ */
+let unsaved: StatsStore | null = null
+let unsavedKey = ''
+
+/** 把解析失败的原始存档另存一份（尽力而为，不抛错、不覆盖已有内容） */
+function backupCorrupt(storageKey: string, raw: string | null, reason: unknown): void {
+  if (!raw) return
+  try {
+    localStorage.setItem(storageKey + CORRUPT_SUFFIX, raw)
+    console.warn(
+      `[dbg] 听歌统计存档无法解析，已原样备份到 ${storageKey}${CORRUPT_SUFFIX}：`,
+      reason,
+    )
+  } catch (e) {
+    console.warn('[dbg] 听歌统计存档无法解析，且备份失败:', e)
+  }
+}
+
 function load(): StatsStore {
+  const storageKey = scopedKey(LS_STATS)
+  // 上次写入因配额失败：内存里的那份才是最新数据，直接以它为准（后续 save 会重试落盘）
+  if (unsaved && unsavedKey === storageKey) return unsaved
+  let raw: string | null = null
   try {
     // 账号分仓：不同账号的听歌历史互不可见，也不会互相污染上报
-    const raw = localStorage.getItem(scopedKey(LS_STATS))
+    raw = localStorage.getItem(storageKey)
     if (!raw) return emptyStore()
     const parsed = JSON.parse(raw) as Partial<StatsStore> & { cloudDays?: unknown }
-    if (!parsed || typeof parsed !== 'object') return emptyStore()
+    if (!parsed || typeof parsed !== 'object') {
+      backupCorrupt(storageKey, raw, '存档不是对象')
+      return emptyStore()
+    }
     const store: StatsStore = {
       days: parsed.days ?? {},
       total: parsed.total ?? {},
@@ -292,7 +340,9 @@ function load(): StatsStore {
       save(store)
     }
     return store
-  } catch {
+  } catch (e) {
+    // 解析/清洗异常：先留一份原始副本再退回空存档，绝不静默把原数据弄丢
+    backupCorrupt(storageKey, raw, e)
     return emptyStore()
   }
 }
@@ -307,13 +357,45 @@ function load(): StatsStore {
 let quotaWarned = false
 
 function save(store: StatsStore): void {
+  const storageKey = scopedKey(LS_STATS)
+  let body: string
   try {
-    localStorage.setItem(scopedKey(LS_STATS), JSON.stringify(store))
+    body = JSON.stringify(store)
   } catch (e) {
-    if (!quotaWarned) {
-      quotaWarned = true
-      console.warn('[dbg] 听歌统计写入失败（可能是 localStorage 配额已满），本次记录未落盘:', e)
+    console.warn('[dbg] 听歌统计序列化失败，本次记录未落盘:', e)
+    return
+  }
+  try {
+    localStorage.setItem(storageKey, body)
+    unsaved = null
+    unsavedKey = ''
+    quotaWarned = false
+    return
+  } catch {
+    // 第一次失败：先牺牲我们自己的「损坏备份副本」腾位置再试一次（不动任何统计记录）
+    try {
+      if (localStorage.getItem(storageKey + CORRUPT_SUFFIX) !== null) {
+        localStorage.removeItem(storageKey + CORRUPT_SUFFIX)
+        localStorage.setItem(storageKey, body)
+        unsaved = null
+        unsavedKey = ''
+        quotaWarned = false
+        return
+      }
+    } catch {
+      /* 重试仍失败：走下面的内存暂存 */
     }
+  }
+  // 仍写不进去：把最新存档留在内存里，后续 load 都以它为准，下次 save 再重试。
+  // 这样「一次配额写满」不会连锁吞掉整个会话后续的所有收听记录。
+  unsaved = store
+  unsavedKey = storageKey
+  if (!quotaWarned) {
+    quotaWarned = true
+    console.warn(
+      '[dbg] 听歌统计写入失败（可能是 localStorage 配额已满），最新记录暂存在内存:',
+      store,
+    )
   }
 }
 
@@ -409,7 +491,13 @@ function addSeconds(store: StatsStore, dayKey: string, key: string, seconds: num
   const days = store.days[dayKey]
   const d = days?.[key]
   // 只改数字，保持精简结构；用展开保留旧存档可能残留的字段，便于 hydrate 时优先取用
-  if (d) days[key] = { ...d, seconds: d.seconds + seconds }
+  if (d && days) days[key] = { ...d, seconds: d.seconds + seconds }
+  // 跨午夜/整点进入新的一天时该天还没有这条曲目：补一条只含秒数的精简记录
+  // （plays/starts 为 0），否则这段真实收听在「某天某歌」明细里会消失。
+  else if (store.total[key]) {
+    const map = days ?? (store.days[dayKey] = {})
+    map[key] = { plays: 0, starts: 0, seconds }
+  }
   const t = store.total[key]
   if (t) store.total[key] = { ...t, seconds: t.seconds + seconds }
 }
@@ -431,6 +519,7 @@ export function trackPlay(song: TrackIdentity, force = false): void {
       // 恢复时把位置基准清掉：暂停期间 currentTime 没动，但保险起见让下一拍重新对齐，
       // 避免「暂停前拖过进度条」留下的旧基准算出一次巨量增量。
       active.lastPos = null
+      active.lastWall = null
     }
     return
   }
@@ -443,6 +532,7 @@ export function trackPlay(song: TrackIdentity, force = false): void {
     start: Date.now(),
     playedMs: 0,
     lastPos: null,
+    lastWall: null,
     counted: false,
     paused: false,
   }
@@ -466,13 +556,23 @@ export function trackPlay(song: TrackIdentity, force = false): void {
 export function noteProgress(key: string, position: number): void {
   if (!active || active.song.key !== key || active.paused) return
   if (!Number.isFinite(position) || position < 0) return
-  if (active.lastPos === null) {
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  if (active.lastPos === null || active.lastWall === null) {
     active.lastPos = position
+    active.lastWall = now
     return
   }
   const delta = position - active.lastPos
+  const wall = Math.max(0, (now - active.lastWall) / 1000)
   active.lastPos = position
-  if (delta <= 0 || delta > SEEK_TOLERANCE_SECONDS) return
+  active.lastWall = now
+  // 允许的上限 = 固定余量 3s，或「两次回调真实经过的墙钟 + 3s」取大者。
+  //  - 正常 0.25s 一拍：上限仍是 3s，行为与旧版一致；
+  //  - 窗口最小化/被遮挡时 Chromium 会节流 timeupdate，可能几秒甚至十几秒才来一拍，
+  //    此时位置增量≈墙钟经过时间，是真实播放，若按固定 3s 一刀切会被误判成 seek；
+  //  - 拖动进度条：位置增量远大于墙钟经过时间 → 仍会被判成 seek 丢弃。
+  const allowed = Math.max(SEEK_TOLERANCE_SECONDS, wall + SEEK_TOLERANCE_SECONDS)
+  if (delta <= 0 || delta > allowed) return
   active.playedMs += delta * 1000
   if (active.counted) return
   if (active.playedMs / 1000 < playThresholdSeconds(active.song.duration)) return
@@ -480,6 +580,49 @@ export function noteProgress(key: string, position: number): void {
   const store = load()
   countPlay(store, dayKey(), active.song)
   save(store)
+}
+
+/**
+ * 把当前活跃收听段已经攒下的秒数立刻结算落盘，但**不结束也不暂停**这段收听。
+ *
+ * 为什么必须有它：`settleActive` 此前只在暂停/切歌/出错时调用，用户一路听到
+ * 关窗口（或整页 reload、进程被结束）时，上一段已累计的 playedMs 只活在内存里
+ * —— 点开次数因为起播即落盘还在，秒数却少了一截。现在由 `installStatsLifecycleFlush`
+ * 在 pagehide / beforeunload / 页面隐藏 / 周期定时器里调用它，把丢数据的窗口
+ * 压到最小，同时不改变「同一段不重复计 plays」等既有口径。
+ */
+export function flushActiveTrack(): void {
+  if (!active || active.paused) return
+  settleActive()
+  // 注意：**不能**在这里把 lastPos / lastWall 清空。
+  // 清空后下一次 timeupdate 只会重新对齐基准、却不把「flush 到这一拍之间」的
+  // 位置增量补回来：正常每 0.25s 一拍时只是每次少 0.25s；一旦窗口最小化到托盘
+  // 后 Chromium 把 timeupdate 节流到 1s 甚至更久，切后台那一刻的 flush 会把
+  // 整段后台收听吞掉（实测后台听 10 分钟回来只多记 0 秒就是这条路径）。
+  // 保留基准时，下一拍 delta = 当前位置 - 上次回调位置，恰好把 flush 之后
+  // 尚未结算的那一段补上，既不重复也不丢；期间真正的拖动仍由 allowed 上限拦住。
+}
+
+/**
+ * 安装听歌统计的退出保护（幂等，可在渲染层入口安全调用）。
+ *
+ * 覆盖四条路径：关闭窗口/刷新（pagehide、beforeunload）、最小化到后台
+ * （visibilitychange → hidden）、以及进程被强杀/崩溃前的周期兜底（30 秒一拍）。
+ * 非浏览器环境（如 Node 自检脚本）直接跳过，不依赖 window/document。
+ */
+let flushInstalled = false
+export function installStatsLifecycleFlush(): void {
+  if (flushInstalled) return
+  if (typeof window === 'undefined' || typeof document === 'undefined') return
+  flushInstalled = true
+  const flush = (): void => flushActiveTrack()
+  window.addEventListener('pagehide', flush)
+  window.addEventListener('beforeunload', flush)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flush()
+  })
+  // 崩溃/任务管理器强杀不会触发上面任何一个事件：周期结算把最坏丢失压到 ~30 秒
+  window.setInterval(flush, 30_000)
 }
 
 /**
@@ -497,11 +640,11 @@ function settleActive(): void {
   active.start = Date.now()
   if (played < 0.5) return // 忽略 <0.5s 的瞬断
   const store = load()
-  addSeconds(store, dayKey(), active.song.key, played)
-  // 时段桶用**收听段真实起点**拆分，而不是当天整体归属：
-  // 23:50 听到 00:10 的一段必须分别落进「昨天 23 点」和「今天 0 点」，
-  // 整段记进当日会让地图在整点/午夜处明显错位（这正是「深夜」结论的依据）。
-  addHours(store, startMs, played)
+  // 时段桶与按天明细共用同一套整点切分：23:50 听到 00:10 的一段会分别落进
+  // 「昨天 23 点」和「今天 0 点」，再各自记到对应当天的曲目明细里
+  // （旧实现在此把整段都记到 settle 时刻的 dayKey()，跨午夜时昨天的秒数全跑到今天）。
+  // addListening 内部按整点逐段调用 addSeconds，因此 days 与 hours 始终能对上。
+  addListening(store, startMs, played, active.song.key)
   save(store)
 }
 
@@ -531,7 +674,7 @@ export function stopTrack(): void {
  * 一段 90 分钟的收听会被整块塞进起始那一个小时，地图上会凭空出现一堆竖条。
  * 逐小时桶累加后，每格的含义就是「这一小时里实际听了多少秒」，可加可汇总。
  */
-function addHours(store: StatsStore, startMs: number, seconds: number): void {
+function addListening(store: StatsStore, startMs: number, seconds: number, songKey: string): void {
   let t = startMs
   let remain = seconds
   // 循环步长至少一次跨一个整点，正常收听最多几十次；上限只为兜住
@@ -550,9 +693,13 @@ function addHours(store: StatsStore, startMs: number, seconds: number): void {
     const arr = store.hours[day] ?? new Array<number>(24).fill(0)
     arr[hour] = (arr[hour] ?? 0) + take
     store.hours[day] = arr
+    // 同一步把这段秒数记进**这一天**的曲目明细与累计，days 与 hours 永不打架
+    addSeconds(store, day, songKey, take)
     t += take * 1000
     remain -= take
   }
+  // 循环按 >0.5s 才走一步，最后不足 0.5s 的余量并入起始日，不白白丢掉
+  if (remain > 0) addSeconds(store, dayKey(new Date(startMs)), songKey, remain)
 }
 
 /** 汇总到概览（秒数向上取整）。 */
@@ -566,6 +713,8 @@ export interface StatsSummary {
   totalPlayCount: number
   totalStartCount: number
   totalSeconds: number
+  /** 今天有记录（点开或听过）的曲目总数——topToday 只截前 20，计数不能用它的长度 */
+  todaySongCount: number
   topToday: PlayStatsEntry[]
   topAll: PlayStatsEntry[]
 }
@@ -642,8 +791,14 @@ function dayTotals(store: StatsStore, day: string): CloudDayTotals {
 export function summarize(store: StatsStore): StatsSummary {
   const todayKey = dayKey()
   // 「今日」必须走 dayEntriesOf：天记录只有 plays/seconds，
-  // 曲目名与封面要从 total 补齐，否则统计页今日榜首会变成空白行
-  const todayEntries = dayEntriesOf(store, todayKey).filter((e) => e.seconds > 0 || e.plays > 0)
+  // 曲目名与封面要从 total 补齐，否则统计页今日榜首会变成空白行。
+  const todayAll = dayEntriesOf(store, todayKey)
+  const todayEntries = todayAll.filter((e) => e.seconds > 0 || e.plays > 0)
+  // 今天有记录的曲目：点开即算（starts>0）。之前只数 seconds/plays，刚点开还没结算的
+  // 那首歌（starts=1、seconds=0）会被整个过滤掉，表现为「点了歌但今日点开 0 次 / 今日曲目 0」。
+  const todaySongCount = todayAll.filter(
+    (e) => e.seconds > 0 || e.plays > 0 || (e.starts ?? 0) > 0,
+  ).length
   const today = dayTotals(store, todayKey)
   const todayBase = store.cloudBase?.[todayKey]
   const excess = cloudExcess(store)
@@ -660,15 +815,17 @@ export function summarize(store: StatsStore): StatsSummary {
     todaySong: topToday[0] ?? null,
     // 今日/累计口径统一：本地逐曲 + 云端基线（合并后本机新增会继续累加）
     todayPlayCount: today.plays,
-    // 点开次数用 starts；云端没有 starts，基线里的 plays 兜底为点开次数
+    // 点开次数用 starts；云端没有 starts，基线里的 plays 兜底为点开次数。
+    // 这里用 todayAll（不过滤 seconds/plays）：点开即计数，刚起播的歌也应当算进去。
     todayStartCount:
-      todayEntries.reduce((s, e) => s + (e.starts ?? e.plays), 0) + (todayBase?.plays ?? 0),
+      todayAll.reduce((s, e) => s + (e.starts ?? e.plays ?? 0), 0) + (todayBase?.plays ?? 0),
     todaySeconds: today.seconds,
     totalPlayCount: Object.values(store.total).reduce((s, e) => s + e.plays, 0) + excess.plays,
     totalStartCount:
       Object.values(store.total).reduce((s, e) => s + (e.starts ?? e.plays ?? 0), 0) +
       excess.starts,
     totalSeconds: Object.values(store.total).reduce((s, e) => s + e.seconds, 0) + excess.seconds,
+    todaySongCount,
     topToday,
     topAll,
   }

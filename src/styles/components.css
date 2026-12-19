@@ -766,17 +766,10 @@
   color: var(--text-dim);
 }
 
-/* ── 桌面歌词设置菜单（右键桌面歌词开关弹出） ───────────────────── */
-.np-lyric-btn {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-
-/* 菜单关闭不用遮罩层：本组件的祖先 .np-controls 是 .glass（带 backdrop-filter），
-   按规范它会成为 position:fixed 后代的**包含块**，遮罩被压缩到控制条内部
-   （实测 739×160 而非整个视口），点窗口其它地方落不到遮罩上、菜单关不掉。
-   现改为组件内 window 级 mousedown + Esc 监听（见 LyricPrefsMenu / AppearanceMenu）。 */
+/* ── 菜单浮层通用样式（外观菜单等复用） ─────────────────────────────
+   菜单关闭不用遮罩层：祖先 .glass（带 backdrop-filter）会成为 position:fixed
+   后代的包含块，遮罩被压缩到控制条内部，点窗口其它地方落不到遮罩上、菜单关不掉；
+   现改为组件内 window 级 mousedown + Esc 监听（见 AppearanceMenu）。 */
 
 .lyric-menu {
   position: absolute;
@@ -835,7 +828,7 @@
   gap: calc(var(--sp-1) * 1.5);
 }
 
-/* 外观设置按钮：与 .np-lyric-btn 同构——都作为 .lyric-menu 的定位祖先。
+/* 外观设置按钮：作为 .lyric-menu 的定位祖先。
    少了 position:relative，.lyric-menu 会向上找到 .np-controls 定位，
    菜单跑到控制条左上角而不是按钮上方。 */
 .appearance-btn {

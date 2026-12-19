@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { X } from 'lucide-react'
+import type { MouseEvent as ReactMouseEvent } from 'react'
+import { Headphones, X } from 'lucide-react'
 import { usePlayer } from './hooks/usePlayer'
 import { useCoverPalette } from './hooks/useCoverPalette'
 import { useGlobalShortcuts } from './hooks/useGlobalShortcuts'
@@ -12,8 +13,10 @@ import ErrorBoundary from './components/ErrorBoundary'
 import GuaqBackground from './components/GuaqBackground'
 import PlaybackStatus from './components/PlaybackStatus'
 import UpdateBanner from './components/UpdateBanner'
-import TitleBar from './components/TitleBar'
-import type { View } from './components/TitleBar'
+import AppNav from './components/AppNav'
+import PlayerBar from './components/PlayerBar'
+import WindowControls from './components/WindowControls'
+import type { View } from './components/View'
 import NowPlaying from './components/NowPlaying'
 import SearchPage from './components/SearchPage'
 import RankingPage from './components/RankingPage'
@@ -52,10 +55,13 @@ function loadView(): View {
 }
 
 /**
- * 应用骨架：视图路由 + 全局光影驱动 + 系统集成。
+ * 应用外壳：左导航 + 主内容区 + 底部常驻播放条（粒子空间为整窗沉浸模式）。
  *
- * 光影（--guaq-primary 等）随当前歌曲封面取色变化；--guaq-pulse 改为读真实
+ * 光影（--guaq-primary 等）随当前歌曲封面取色变化；--guaq-pulse 读真实
  * 频谱能量，播放时整页光影随鼓点呼吸，停止播放时自然回落。
+ *
+ * 登录门禁（gateActive）下仍保留品牌与窗口控件顶栏，其余主界面不挂载：
+ * 取源、每日推荐、统计巡检这些副作用一个都不会跑，也不会把用户困成无法关窗。
  */
 export default function App() {
   const [view, setView] = useState<View>(loadView)
@@ -78,13 +84,12 @@ export default function App() {
     toggleFavorite,
     favorites,
     playlists,
+    queue,
   } = usePlayer()
 
   // ── 云账号 + 听歌时长上报 ──
   // 上报只在登录后启动（useCloudSync 内部判断），未登录时整个播放器行为与之前完全一致。
   const account = useAccount()
-  // 收藏/歌单数量随资料行上报，后台因此能直接看到「谁收藏了多少」，
-  // 不必去解析那份可能从没备份过的 guaq_blobs
   const sync = useCloudSync({
     loggedIn: account.state.loggedIn,
     favoritesCount: favorites.length,
@@ -92,13 +97,11 @@ export default function App() {
   })
 
   // 版本检查：启动 3 秒后查一次静态站点上的 version.json（不碰云开发、不计资源点）。
-  // 没有新版或查不到都返回空，横幅自己决定要不要露出来。
   const update = useUpdate()
 
   /**
    * 本次运行临时放行标记（不持久化）。
-   * 只在云端不可达、用户主动选择「先离线使用」时置位，进程重启后自动失效 ——
-   * 它解决的是「断网别把人锁在门外」，不是给登录留后门。
+   * 只在云端不可达、用户主动选择「先离线使用」时置位，进程重启后自动失效。
    */
   const [offlineBypass, setOfflineBypass] = useState(false)
 
@@ -133,13 +136,11 @@ export default function App() {
   }, [view])
 
   // 记录「进入设置前在哪」：设置页的返回按钮按它回退。
-  // 不把 settings 本身记进去，否则在设置页里点返回会原地不动。
   useEffect(() => {
     if (view !== 'settings') lastViewRef.current = view
   }, [view])
 
   // ── 系统托盘状态同步：切歌/暂停时刷新托盘菜单和 tooltip ──
-  // Web 预览无主进程，window.guaq 不存在，直接跳过。
   useEffect(() => {
     if (!window.guaq?.trayUpdate) return
     window.guaq.trayUpdate({
@@ -166,11 +167,9 @@ export default function App() {
   // ── 光影呼吸：--guaq-pulse 由真实频谱能量驱动（实现见 usePulse） ──
   usePulse()
 
-  // ── 外观偏好：歌词主题 + 背景模式（实现见 useAppearance）。
-  // 状态放在 App：背景是整页层级，播放页浮层与设置页都要读写同一份状态。 ──
+  // ── 外观偏好：歌词主题 + 背景模式（实现见 useAppearance） ──
   const { appearance, setLyricTheme, setBgMode, setCustomBg, setBgGlass } = useAppearance()
 
-  const openSettings = useCallback(() => setView('settings'), [])
   const closeSettings = useCallback(() => setView(lastViewRef.current), [])
   /** Ctrl+, 在设置页时回到进入前的页面（与返回按钮同语义） */
   const toggleSettings = useCallback(() => {
@@ -182,13 +181,21 @@ export default function App() {
     setView('settings')
   }, [])
 
+  /** 侧栏账号卡片：已登录进设置「账号与数据」，未登录打开登录弹层 */
+  const handleAccountEntry = useCallback(() => {
+    if (account.state.loggedIn) openAccountSettings()
+    else setAccountOpen(true)
+  }, [account.state.loggedIn, openAccountSettings])
+
   const total = duration || currentSong?.duration || 0
 
   // ── 快捷键：输入框聚焦时全部让位，避免打字触发切歌（实现见 useGlobalShortcuts） ──
-  // 用 useCallback 包一层（依赖空数组）：否则每次播放状态变化都会让
-  // useGlobalShortcuts 重挂 keydown 监听
   const toggleParticle = useCallback(() => {
     setView((v) => (v === 'particle' ? 'now' : 'particle'))
+  }, [])
+  /** 底部队列按钮：展开队列，再次点击回到正在播放 */
+  const toggleQueue = useCallback(() => {
+    setView((v) => (v === 'queue' ? 'now' : 'queue'))
   }, [])
 
   useGlobalShortcuts({
@@ -206,49 +213,87 @@ export default function App() {
     enabled: !gateActive,
   })
 
-  // ── Media Session：把封面/歌名/上一曲/下一曲交给系统媒体控制（实现见 useMediaSession） ──
+  // ── Media Session：把封面/歌名/上一曲/下一曲交给系统媒体控制 ──
   useMediaSession({ currentSong, playing, play, pause, prev, next })
 
-  // ── 桌面歌词浮窗推送在 DesktopLyricBridge 内：桥组件单独订阅 250ms 高频进度，
-  // App 主体不跟随进度重渲染。 ──
+  /**
+   * 双击空白区域最大化/还原（Windows 习惯）。自绘标题栏没有原生系统行为；
+   * 交互控件、列表行、歌词面板与登录卡片上的双击不触发，避免误操作。
+   */
+  const handleShellDoubleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null
+    if (!target) return
+    if (
+      target.closest(
+        'button, a, input, textarea, select, [role="button"], [role="slider"], [role="tab"], [contenteditable="true"], .ui-song-row, .gate-card, .hero-lyric, .daily-hero',
+      )
+    )
+      return
+    void window.guaq?.toggleMaximize?.()
+  }
+
+  // 桌面端才有原生窗口控件（网页端不渲染 .app-topbar，布局保持两行）
+  const isDesktop = typeof window !== 'undefined' && !!window.guaq?.isDesktop
+
   return (
-    // data-view 供 CSS 判断「当前是不是全窗沉浸视图」（粒子空间）：
-    // 背景层是 fixed 铺满整窗的，而粒子空间只在 .app-main 内铺黑底，
-    // 页眉（.titlebar）本身没有背景 —— 没有这个标记时，标题栏会直接透出
-    // 自定义/封面背景，与下方的黑底舞台形成断层（详见 particle.css）。
-    <div className="app" data-view={gateActive ? 'now' : view}>
+    <div
+      className={`app app-shell${isDesktop ? ' is-desktop' : ''}${
+        gateActive ? ' gate-shell' : ''
+      }${!gateActive && playing ? ' is-playing' : ''}`}
+      data-view={gateActive ? 'now' : view}
+      onDoubleClick={handleShellDoubleClick}
+    >
       <GuaqBackground mode={appearance.bgMode} customBg={appearance.customBg} />
-      <TitleBar
-        view={view}
-        onView={setView}
-        onSettings={openSettings}
-        gate={gateActive}
-        accountReady={account.state.ready}
-        loggedIn={account.state.loggedIn}
-        onAccount={() => setAccountOpen(true)}
-      />
       <DesktopLyricBridge />
       {/* 任务栏快捷播控：把歌名/歌词/播控态推给常驻小窗，并接收其指令 */}
       <MiniTaskbarBridge />
-      {/* 全局播放状态条：起播进度 / 取消 / 失败 / 已跳过。
-          挂在 TitleBar 之外、所有页面之上 —— 它要能在搜索页、日推页起播失败时
-          被看见（历史问题：提示只在「正在播放」页渲染，其它页等于没反馈）。 */}
+      {/* 全局播放状态条：起播进度 / 取消 / 失败 / 已跳过（所有页面可见） */}
       <PlaybackStatus />
-      {/* 新版本提示：底部浮层，不进文档流（与 PlaybackStatus 同一套定位策略） */}
+      {/* 新版本提示：底部浮层，不进文档流 */}
       <UpdateBanner update={update} />
-      <main className="app-main">
-        {/* 视图内容包在 ErrorBoundary 内：单个页面渲染异常只降级该区域，
-            不再让整棵树卸载成白屏。TitleBar / 背景 / 歌词桥留在外层，
-            保证出错时导航仍可用（用户能切走或重载）。 */}
-        <ErrorBoundary>
-          {/* 门禁：未登录时整块主界面都不挂载。这不只是「挡住入口」——
-              不挂载意味着取源、每日推荐、统计巡检这些副作用一个都不会跑，
-              未登录状态下不会白耗流量和免费额度。 */}
-          {gateActive ? (
-            <LoginGate account={account} onOffline={() => setOfflineBypass(true)} />
-          ) : (
-            <>
-              {/* 粒子空间是「正在播放」的子模式：只在 .app-main 内铺满，不覆盖 TitleBar */}
+
+      {gateActive ? (
+        <>
+          <header className="gate-topbar">
+            <div className="gate-topbar-brand">
+              <span className="app-brand-mark" aria-hidden="true">
+                <Headphones size={18} strokeWidth={2} />
+              </span>
+              <span className="app-brand-name">GUAQ</span>
+            </div>
+            <WindowControls className="gate-topbar-wins" />
+          </header>
+          <main className="app-main gate-main">
+            {/* 门禁：未登录时整块主界面都不挂载，只保留品牌与窗口控件顶栏。 */}
+            <ErrorBoundary>
+              <LoginGate account={account} onOffline={() => setOfflineBypass(true)} />
+            </ErrorBoundary>
+          </main>
+        </>
+      ) : (
+        <>
+          {/* 桌面端顶部标题条：把最小化/最大化/关闭放回窗口右上角（Windows 习惯），
+              整条留作窗口拖拽区（-webkit-app-region: drag），按钮自身 no-drag */}
+          <header className="app-topbar">
+            <WindowControls className="app-wins" />
+          </header>
+          {view !== 'particle' && (
+            <AppNav
+              view={view}
+              onView={setView}
+              queueCount={queue.length}
+              favCount={favorites.length}
+              account={account.state}
+              sync={sync}
+              onAccount={handleAccountEntry}
+            />
+          )}
+
+          <main className="app-main">
+            {/* 视图内容包在 ErrorBoundary 内：单个页面渲染异常只降级该区域，
+                不再让整棵树卸载成白屏；导航与底部播放条仍留在外层。 */}
+            <ErrorBoundary>
+              {/* 粒子空间是「正在播放」的子模式：整窗沉浸，由它自己的返回按钮退出 */}
               {view === 'particle' && <ParticleSpace onExit={() => setView('now')} />}
               {view === 'now' && (
                 <NowPlaying
@@ -290,13 +335,20 @@ export default function App() {
                   onOpenAccount={() => setAccountOpen(true)}
                 />
               )}
-            </>
-          )}
-        </ErrorBoundary>
-      </main>
+            </ErrorBoundary>
+          </main>
 
-      {/* 网页端登录/注册弹窗：复用启动门禁的同一套表单与校验，避免两处规则漂移。
-          桌面端由 gateActive 覆盖整块主界面，永远不会走到这里。 */}
+          {view !== 'particle' && (
+            <PlayerBar
+              onView={setView}
+              queueActive={view === 'queue'}
+              onToggleQueue={toggleQueue}
+            />
+          )}
+        </>
+      )}
+
+      {/* 网页端登录/注册弹窗：复用启动门禁的同一套表单与校验，避免两处规则漂移。 */}
       {accountOpen && !gateActive && (
         <div className="gate-modal" role="dialog" aria-modal="true" aria-label="登录或注册">
           <div className="gate-modal-backdrop" onClick={() => setAccountOpen(false)} />

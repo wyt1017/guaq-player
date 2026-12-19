@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { FolderPlus, ListMusic } from 'lucide-react'
+import { ListMusic, ListPlus } from 'lucide-react'
 import { keyOf, usePlayer } from '../hooks/usePlayer'
 import type { Song } from '../hooks/usePlayer'
+import IconButton from './ui/IconButton'
 
 /**
  * 「添加到歌单」按钮 + 弹出菜单：列出所有自建歌单，
@@ -38,16 +39,16 @@ export default function PlaylistMenu({ song }: { song: Song }) {
       // 行点击是「播放」：菜单内的点击一律拦截冒泡，不触发切歌
       onClick={(e) => e.stopPropagation()}
     >
-      <button
-        type="button"
-        className="icon-btn ghost"
+      <IconButton
+        label="添加到歌单"
         title="添加到歌单"
-        aria-label="添加到歌单"
+        size="sm"
+        className="row-act"
         aria-expanded={open}
         onClick={toggle}
       >
-        <FolderPlus size={16} strokeWidth={2} />
-      </button>
+        <ListPlus size={15} strokeWidth={2} />
+      </IconButton>
       {open && (
         <div className={`pl-pop glass-float${up ? ' up' : ''}`} role="menu">
           {playlists.length === 0 ? (

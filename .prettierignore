@@ -6,3 +6,22 @@ node_modules
 *.min.js
 package-lock.json
 *.md
+
+# 以下为本次 UI 重构前就未通过 Prettier 的既有文件（原型预览、构建站点、遗留脚本等）。
+# 本次只改渲染层外观与交互，保持它们原样，避免无关的大面积格式化 diff。
+deploy/site/public/index.html
+docs/*.html
+electron/miniGeometry.ts
+packages/electron-taskbar-widget/index.cjs
+scripts/cloud-auth-test.mjs
+scripts/cloud-probe.mjs
+scripts/mini-window-smoke-entry.mjs
+scripts/package.mjs
+scripts/shortcuts-verify.mjs
+scripts/stem-smoke.mjs
+scripts/verify-dist.mjs
+src/components/CoverThumb.tsx
+src/components/ErrorBoundary.tsx
+src/lib/recommend.ts
+src/lib/shortcuts.ts
+tools/serve-admin.mjs

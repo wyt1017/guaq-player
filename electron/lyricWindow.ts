@@ -4,6 +4,13 @@ import { BrowserWindow, globalShortcut, ipcMain, screen } from 'electron'
 import { PRELOAD, getMainWindow } from './window'
 
 let lyricWindow: BrowserWindow | null = null
+// 浮窗开关的显式状态（唯一真源）：不能用 `!isVisible()` 反推切换——Windows 上
+// transparent + focusable:false 的置顶窗 isVisible() 返回值不可靠，会出现
+// 「第一次能打开、第二次关不掉」。显隐动作都由这里记录，窗口销毁时同步复位。
+let lyricShown = false
+// 最近一次歌词快照：关闭即销毁浮窗，重新打开时要回放当前句，
+// 否则 DesktopLyricBridge 的文本去重不会重发，新浮窗会停在占位文案上。
+let lastLyricPayload: LyricPayload | null = null
 
 // 歌词浮窗当前样式偏好（可持久化、可拖动、可改色改字号）。
 interface LyricPrefs {
@@ -237,7 +244,7 @@ function createLyricWindow(): void {
   // 上一次 close 后引用可能尚未被 closed 回调清掉；先判销毁，避免直接 return 出空窗
   if (lyricWindow && lyricWindow.isDestroyed()) lyricWindow = null
   if (lyricWindow) return
-  lyricWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     width: 560,
     height: 120,
     frame: false,
@@ -254,28 +261,37 @@ function createLyricWindow(): void {
       nodeIntegration: false,
     },
   })
-  lyricWindow.setAlwaysOnTop(true, 'screen-saver')
+  lyricWindow = win
+  win.setAlwaysOnTop(true, 'screen-saver')
   // 默认锁定穿透（可选拖动态由预置/设置决定）
-  lyricWindow.setIgnoreMouseEvents(lyricPrefs.locked, { forward: true })
+  win.setIgnoreMouseEvents(lyricPrefs.locked, { forward: true })
   // 横条落在主屏底部居中，避免与主界面重叠
   const { width: screenW, height: screenH } = screen.getPrimaryDisplay().workAreaSize
-  const [w, h] = lyricWindow.getSize()
-  lyricWindow.setPosition(Math.round((screenW - w) / 2), screenH - h - 40)
+  const [w, h] = win.getSize()
+  win.setPosition(Math.round((screenW - w) / 2), screenH - h - 40)
 
   const url = 'data:text/html;charset=utf-8,' + encodeURIComponent(lyricHtml(lyricPrefs))
-  void lyricWindow.loadURL(url)
+  void win.loadURL(url)
 
-  lyricWindow.webContents.on('did-finish-load', () => sendLyricPrefs())
+  win.webContents.on('did-finish-load', () => {
+    if (lyricWindow !== win) return
+    sendLyricPrefs()
+    sendLyricData()
+  })
 
-  lyricWindow.on('closed', () => {
-    lyricWindow = null
-    notifyMainVisible()
+  // 身份判定：旧窗 destroy 的 closed 若晚于新窗创建才到，不能把新窗引用清掉
+  win.on('closed', () => {
+    if (lyricWindow === win) {
+      lyricWindow = null
+      lyricShown = false
+      notifyMainVisible()
+    }
   })
 }
 
-/** 浮窗此刻是否可见（设置页开关以它为准，而不是前端自己记的布尔值） */
+/** 浮窗此刻是否可见（以显式状态为准，不用 isVisible() 反推，原因见 lyricShown 注释） */
 export function isLyricVisible(): boolean {
-  return !!lyricWindow && !lyricWindow.isDestroyed() && lyricWindow.isVisible()
+  return lyricShown && !!lyricWindow && !lyricWindow.isDestroyed()
 }
 
 /** 把可见性推给主窗渲染层：L / Ctrl+Shift+L / 播放页按钮切换后都能同步设置页 */
@@ -288,12 +304,23 @@ function notifyMainVisible(): void {
 /** 显式显示/隐藏浮窗（不存在时按需创建）。 */
 export function setLyricVisible(open: boolean): void {
   if (open) {
+    lyricShown = true
     if (!lyricWindow || lyricWindow.isDestroyed()) createLyricWindow()
     else lyricWindow.showInactive()
-  } else if (lyricWindow && !lyricWindow.isDestroyed()) {
-    lyricWindow.hide()
+  } else {
+    lyricShown = false
+    // 关闭直接销毁浮窗：不依赖 hide()/isVisible()，彻底堵住「只能开不能关」；
+    // 样式偏好仍在 lyricPrefs 里、当前句在 lastLyricPayload 里，下次打开即刻恢复。
+    if (lyricWindow && !lyricWindow.isDestroyed()) lyricWindow.destroy()
   }
   notifyMainVisible()
+}
+
+/** 最近一次歌词快照（上一句/当前句/下一句 + 播放态） */
+function sendLyricData(): void {
+  if (!lyricWindow || lyricWindow.isDestroyed() || !lyricWindow.webContents) return
+  if (!lyricShown || !lastLyricPayload) return
+  lyricWindow.webContents.send('lyric:data', lastLyricPayload)
 }
 
 /** 桌面歌词载荷：上一句/当前句/下一句，由主窗渲染进程算好下推 */
@@ -304,14 +331,16 @@ interface LyricPayload {
   playing: boolean
 }
 
-// 显示/隐藏浮窗；不存在则先创建
+// 显示/隐藏浮窗；不存在则先创建。切换看显式状态，不看 isVisible()
 function toggleLyric(): void {
-  setLyricVisible(!isLyricVisible())
+  setLyricVisible(!lyricShown)
 }
 
 /** 关闭浮窗（主窗关闭时调用，避免只剩置顶浮窗导致 window-all-closed 不触发） */
 export function closeLyricWindow(): void {
-  if (lyricWindow && !lyricWindow.isDestroyed()) lyricWindow.close()
+  lyricShown = false
+  if (lyricWindow && !lyricWindow.isDestroyed()) lyricWindow.destroy()
+  lyricWindow = null
 }
 
 /** 注册桌面歌词相关的全局热键与退出清理 */
@@ -334,15 +363,17 @@ ipcMain.handle('lyric:set-visible', (_e, open: unknown) => {
 
 // 主窗按行（上一/当前/下一）下发当前歌词快照给浮窗
 ipcMain.on('lyric:set', (_e, payload: Partial<LyricPayload>) => {
-  // 同 sendLyricPrefs：先判 isDestroyed() 再碰 webContents
-  if (!lyricWindow || lyricWindow.isDestroyed() || !lyricWindow.webContents) return
-  if (!lyricWindow.isVisible()) return
-  lyricWindow.webContents.send('lyric:data', {
+  // 先记快照（含未显示时的推送），浮窗重建后由 sendLyricData() 回放
+  lastLyricPayload = {
     prev: payload.prev,
     line: payload.line,
     next: payload.next,
     playing: !!payload.playing,
-  })
+  }
+  // 同 sendLyricPrefs：先判 isDestroyed() 再碰 webContents
+  if (!lyricWindow || lyricWindow.isDestroyed() || !lyricWindow.webContents) return
+  if (!lyricShown) return
+  lyricWindow.webContents.send('lyric:data', lastLyricPayload)
 })
 
 // 主窗渲染层（右键按钮弹出的设置）推来歌词偏好：改颜色/字号/单双行/锁定。

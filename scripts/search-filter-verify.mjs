@@ -1,13 +1,15 @@
 // 搜索相关性过滤自检（离线、零网络）。
 //
+//   node scripts/search-filter-verify.mjs     或    npm run search:filter
+//   （与 search-relevance-verify.mjs 的 npm run search:verify 区分开，避免 package.json 重复键）
+//
 // 覆盖已确认口径：
 //   · 关键词按空白拆 token，忽略大小写与首尾空格；
 //   · 所有 token 都必须在「标题 + 歌手名」组合中命中；
 //   · 过滤基准是已提交的搜索词（组件接线静态核对：不随输入框实时变化重滤旧结果）；
 //   · 无匹配返回空结果（由 SearchPage 的空态提示承接）。
 import { build } from 'esbuild'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -39,7 +41,9 @@ function deepEq(actual, expected, msg) {
   if (a !== b) throw new Error(`${msg ?? '结构不相等'}：实际 ${a}，期望 ${b}`)
 }
 
-const dir = mkdtempSync(join(tmpdir(), 'guaq-search-'))
+// 产物放项目内的 logs/：部分受限环境禁止写系统临时目录（与 search-relevance-verify 同口径）
+const dir = join(root, 'logs', '.search-filter-verify')
+mkdirSync(dir, { recursive: true })
 try {
   const outfile = join(dir, 'searchFilter.mjs')
   await build({
@@ -116,7 +120,8 @@ try {
       '清空输入时应重置 submittedKeyword',
     )
     // onChange 主体中不应出现 setSubmittedKeyword(kw) 之类的实时提交
-    const onChangeBlock = /onChange=\{\(e\) => \{([\s\S]*?)\n\s*\}\}/.exec(src)?.[1] ?? ''
+    // （v1.14.0 起输入框收敛为 SearchBox 基础件，回调参数为值 v 而非事件 e）
+    const onChangeBlock = /onChange=\{\((?:e|v)\) => \{([\s\S]*?)\n\s*\}\}/.exec(src)?.[1] ?? ''
     assert(onChangeBlock.includes('setKeyword(v)'), '输入框 onChange 应更新 keyword')
     assert(
       !/setSubmittedKeyword\((?!'')/.test(onChangeBlock),
@@ -137,6 +142,7 @@ try {
   } else {
     console.log(`✓ 搜索过滤自检通过（${pass} 项）`)
   }
-} finally {
-  rmSync(dir, { recursive: true, force: true })
+} catch (err) {
+  console.error('✗ 搜索过滤自检异常：', err)
+  process.exitCode = 1
 }

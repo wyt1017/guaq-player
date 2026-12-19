@@ -42,10 +42,17 @@ function cellLabel(weekday: number, hour: number, seconds: number): string {
  * 图表本体用 `role="img"` + `aria-label`：168 个格子逐个报读只会变成噪音，
  * 而「哪个时段听得最多 / 深夜听了多久」这两条结论已写在 aria-label 与下方摘要里。
  */
-export default function ListeningMap({ data }: { data: ListeningMapData }) {
+export default function ListeningMap({
+  data,
+  compact = false,
+}: {
+  data: ListeningMapData
+  /** 紧凑模式：嵌进统计页底部卡片的页签里，不再套一层玻璃卡片与完整页脚 */
+  compact?: boolean
+}) {
   const { matrix, maxSeconds, activeDays, lateNightSeconds, peak } = data
 
-  if (maxSeconds <= 0) {
+  if (!compact && maxSeconds <= 0) {
     return (
       <section className="lmap glass-soft">
         <header className="lmap-head">
@@ -59,6 +66,14 @@ export default function ListeningMap({ data }: { data: ListeningMapData }) {
           × 7 天」的分布图就会自己长出来。
         </p>
       </section>
+    )
+  }
+
+  if (compact && maxSeconds <= 0) {
+    return (
+      <p className="lmap-empty lmap-empty-compact">
+        再听几首，这里会长出你的「24 小时 × 7 天」收听时段地图。
+      </p>
     )
   }
 
@@ -87,6 +102,42 @@ export default function ListeningMap({ data }: { data: ListeningMapData }) {
     : ''
   const ariaLabel = `收听时间地图：覆盖 ${activeDays} 天；${peakText}；深夜 0 到 6 点累计收听 ${fmtDuration(lateNightSeconds)}。`
 
+  const grid = (
+    <div className="lmap-chart" role="img" aria-label={ariaLabel}>
+      <div className="lmap-grid">
+        <span className="lmap-corner" aria-hidden="true" />
+        {HOURS.map((h) => (
+          <span key={`h-${h}`} className="lmap-hlabel" aria-hidden="true">
+            {h % 3 === 0 ? h : ''}
+          </span>
+        ))}
+        {cells}
+      </div>
+    </div>
+  )
+
+  // 紧凑模式嵌进统计页底部卡片的「时段」页签：只保留方格图与一行摘要
+  if (compact) {
+    return (
+      <div className="lmap lmap-compact">
+        {grid}
+        <div className="lmap-mini-foot">
+          {peak ? (
+            <span>
+              峰值 <b>{`${WEEKDAYS[peak.weekday]} ${peak.hour}:00`}</b>
+            </span>
+          ) : null}
+          <span>
+            深夜 0–6 点 <b>{lateNightSeconds > 0 ? fmtDuration(lateNightSeconds) : '还没有'}</b>
+          </span>
+          <span>
+            覆盖 <b>{activeDays}</b> 天
+          </span>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <section className="lmap glass-soft">
       <header className="lmap-head">
@@ -99,17 +150,7 @@ export default function ListeningMap({ data }: { data: ListeningMapData }) {
         </p>
       </header>
 
-      <div className="lmap-chart" role="img" aria-label={ariaLabel}>
-        <div className="lmap-grid">
-          <span className="lmap-corner" aria-hidden="true" />
-          {HOURS.map((h) => (
-            <span key={`h-${h}`} className="lmap-hlabel" aria-hidden="true">
-              {h % 3 === 0 ? h : ''}
-            </span>
-          ))}
-          {cells}
-        </div>
-      </div>
+      {grid}
 
       <div className="lmap-foot">
         <div className="lmap-stats">

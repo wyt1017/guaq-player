@@ -34,9 +34,12 @@ await build({
 
 // ── mock localStorage（模块内只在函数体里访问它，所以顺序不是最严格，仍先装好）
 const mem = new Map()
+// 模拟 localStorage 配额写满：置 true 后 setItem 抛异常（用于验证配额失败不连锁丢数据）
+let quotaFull = false
 globalThis.localStorage = {
   getItem: (k) => (mem.has(k) ? mem.get(k) : null),
   setItem: (k, v) => {
+    if (quotaFull) throw new Error('QuotaExceededError (mock)')
     mem.set(k, String(v))
   },
   removeItem: (k) => {
@@ -45,6 +48,13 @@ globalThis.localStorage = {
 }
 
 const LS_STATS = 'guaq.stats'
+// 可控的墙钟（performance.now）：用于模拟窗口隐藏后 timeupdate 被节流 60s 才来一拍
+let perfMs = 0
+Object.defineProperty(globalThis.performance, 'now', {
+  value: () => perfMs,
+  configurable: true,
+  writable: true,
+})
 // 加 query 让每次 import 都是全新模块实例（compacted 标志是模块级的）
 const S = await import(pathToFileURL(outfile).href + '?v=1')
 
@@ -715,6 +725,109 @@ check('旧版绝对 cloudDays 读取时迁移为基线超出量并落盘（旧�
     { day: D_BEFORE, seconds: 250, plays: 3, songs: 2, hours: hours([[9, 100]]) },
   ])
   assert.equal(again.changed, false)
+})
+
+console.log('\n[10] 防丢：退出结算 / 损坏备份 / 配额内存兜底')
+check('flushActiveTrack：未暂停直接关窗也不丢已听秒数，且不重复计', () => {
+  S.stopTrack()
+  mem.set(LS_STATS, JSON.stringify({ days: {}, total: {}, hours: {} }))
+  S.trackPlay({ key: 'netease:20', name: '退出曲', artist: '歌手', duration: 200 }, true)
+  S.noteProgress('netease:20', 0)
+  for (let t = 1; t <= 20; t++) S.noteProgress('netease:20', t)
+  // 还没暂停/切歌：此刻盘上秒数应为 0（旧实现关窗就会丢掉这 20 秒）
+  let stored = JSON.parse(mem.get(LS_STATS))
+  assert.equal(stored.days[D0]['netease:20'].seconds, 0)
+  S.flushActiveTrack()
+  stored = JSON.parse(mem.get(LS_STATS))
+  assert.ok(
+    stored.days[D0]['netease:20'].seconds >= 19.5 && stored.days[D0]['netease:20'].seconds <= 20.5,
+    `flush 后秒数=${stored.days[D0]['netease:20'].seconds}`,
+  )
+  assert.equal(stored.days[D0]['netease:20'].plays, 0, '仅 flush 不应计有效播放')
+  // 继续播到 40 秒再结束：总和 ≈ 39（1..20 共 20？起播基准 0→1..20 共 20；flush 后 21 重对齐，22..40 共 19）
+  S.noteProgress('netease:20', 21)
+  for (let t = 22; t <= 40; t++) S.noteProgress('netease:20', t)
+  S.stopTrack()
+  stored = JSON.parse(mem.get(LS_STATS))
+  const sec = stored.days[D0]['netease:20'].seconds
+  assert.ok(sec >= 38 && sec <= 41, `继续播放后总秒数=${sec}，不应重复/丢失`)
+})
+
+check('flush 后保留基准：后台 timeupdate 被节流 60s 也不吞秒数', () => {
+  S.stopTrack()
+  mem.set(LS_STATS, JSON.stringify({ days: {}, total: {}, hours: {} }))
+  perfMs = 0
+  S.trackPlay({ key: 'netease:25', name: '后台曲', artist: '歌手', duration: 300 }, true)
+  S.noteProgress('netease:25', 0)
+  for (let t = 1; t <= 20; t++) {
+    perfMs += 1000
+    S.noteProgress('netease:25', t)
+  }
+  // 窗口隐藏到托盘：visibilitychange 触发 flush
+  S.flushActiveTrack()
+  // 之后 Chromium 把 timeupdate 节流到 60s 才来一拍，位置正好推进 60s
+  perfMs += 60000
+  S.noteProgress('netease:25', 80)
+  S.stopTrack()
+  const stored = JSON.parse(mem.get(LS_STATS))
+  const sec = stored.days[D0]['netease:25'].seconds
+  assert.ok(sec >= 79.5 && sec <= 80.5, `后台 60 秒被吞了: seconds=${sec}`)
+})
+
+check('今日口径：刚点开还没结算的歌也计入点开次数 / 今日曲目', () => {
+  S.stopTrack()
+  mem.set(LS_STATS, JSON.stringify({ days: {}, total: {}, hours: {} }))
+  perfMs = 0
+  S.trackPlay({ key: 'netease:26', name: '刚点开', artist: '歌手', duration: 200 }, true)
+  const report = S.getStatsReport()
+  assert.equal(report.summary.todayStartCount, 1, '起播即记点开，不应被 seconds/plays 过滤掉')
+  assert.equal(report.summary.todaySongCount, 1, '今日曲目数应包含刚点开的歌')
+})
+
+check('损坏存档：读取失败先备份原档，后续写入不会抹掉可恢复内容', () => {
+  S.stopTrack()
+  const broken = '{"days":{"' + D0 + '":' // 截断的 JSON
+  mem.set(LS_STATS, broken)
+  mem.delete('guaq.stats.corrupt')
+  S.getStatsReport() // 触发 load()
+  assert.equal(mem.get('guaq.stats.corrupt'), broken, '损坏原档没有备份')
+  // 之后有新的写入：主 key 换成新存档，备份仍然是原来的损坏内容
+  S.trackPlay({ key: 'netease:21', name: '新曲', artist: '歌手', duration: 200 }, true)
+  assert.equal(mem.get('guaq.stats.corrupt'), broken, '备份被覆盖了')
+  const stored = JSON.parse(mem.get(LS_STATS))
+  assert.equal(stored.days[D0]['netease:21'].starts, 1)
+})
+
+check('配额写满：最新存档暂存内存，配额恢复后整份补写（不连锁丢整段会话）', () => {
+  S.stopTrack()
+  mem.set(LS_STATS, JSON.stringify({ days: {}, total: {}, hours: {} }))
+  S.trackPlay({ key: 'netease:22', name: '配额曲', artist: '歌手', duration: 200 }, true)
+  S.noteProgress('netease:22', 0)
+  for (let t = 1; t <= 30; t++) S.noteProgress('netease:22', t)
+  quotaFull = true
+  try {
+    S.stopTrack() // 写盘失败：应暂存内存
+    const before = JSON.parse(mem.get(LS_STATS))
+    // 起播记录（starts=1）在配额满之前已落盘；配额满期间的 30 秒不应写进去
+    assert.equal(before.days[D0]['netease:22'].seconds, 0, 'mock 期间不应写进磁盘')
+    // 配额仍满时再起一首：load 必须读到内存里那份（含 30 秒），而不是磁盘旧空档
+    S.trackPlay({ key: 'netease:23', name: '配额曲2', artist: '歌手', duration: 200 }, true)
+    S.noteProgress('netease:23', 0)
+    for (let t = 1; t <= 5; t++) S.noteProgress('netease:23', t)
+    S.stopTrack()
+  } finally {
+    quotaFull = false
+  }
+  // 配额恢复后再写一次：之前暂存的 30 秒与后续 5 秒都应整份落盘
+  S.trackPlay({ key: 'netease:24', name: '配额曲3', artist: '歌手', duration: 200 }, true)
+  const stored = JSON.parse(mem.get(LS_STATS))
+  const s22 = stored.days[D0]['netease:22']
+  const s23 = stored.days[D0]['netease:23']
+  assert.ok(s22 && s22.seconds >= 29.5, `暂停暂存的 30 秒丢了: ${JSON.stringify(s22)}`)
+  assert.ok(
+    s23 && s23.seconds >= 4.5 && s23.seconds <= 5.5,
+    `配额期间新增的 5 秒丢了: ${JSON.stringify(s23)}`,
+  )
 })
 
 console.log('')

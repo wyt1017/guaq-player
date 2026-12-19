@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { cloudBridge } from '../lib/cloud'
 import { claimLocalData, currentScope, hasAccountScope, setScope } from '../lib/accountScope'
+import { flushActiveTrack } from '../lib/playStats'
 
 /**
  * 切换账号作用域并整页重载。
@@ -18,6 +19,10 @@ import { claimLocalData, currentScope, hasAccountScope, setScope } from '../lib/
  * 登录时顺带把「未登录期间」产生的本地数据认领到账号仓（复制，不删除）。
  */
 function enterScope(uid: string | null): void {
+  // 先结算当前活跃收听段（写入**当前**数据仓），再认领本地数据 ——
+  // 顺序反了的话，刚结算的秒数会落在认领之后才写的本地桶里，错过这次认领。
+  // 切仓会整页 reload，这一步也避免 reload 丢掉尚未落盘的那一段。
+  flushActiveTrack()
   if (uid) claimLocalData(uid)
   setScope(uid)
   window.location.reload()
@@ -66,10 +71,32 @@ export function useAccount() {
     // Web 预览时 bridge 为空，如果写成「没有 bridge 就立刻 setState」，
     // 就成了 effect 体内的同步状态更新，会触发 react-hooks/set-state-in-effect
     // 并造成挂载期级联渲染。统一先 await 一次，让所有分支都在微任务之后落状态。
-    const session = bridge ? await bridge.session().catch(() => null) : null
+    let session: { loggedIn: boolean; uid?: string; username?: string; expiresAt?: number } | null =
+      null
+    let sessionFailed = false
+    if (bridge) {
+      try {
+        session = await bridge.session()
+      } catch (e) {
+        // IPC 瞬时失败不能当成「已登出」：那样 wantUid 会变 null 并切回本地数据仓，
+        // 用户看到的就是听歌统计/收藏突然「被清空」（数据其实还在 @uid 仓里）。
+        // 保持当前作用域不变，只如实报告这次的登录态读取失败。
+        sessionFailed = true
+        console.warn('[dbg] 读取会话失败（保留当前数据仓，不切换作用域）:', e)
+      }
+    }
     if (!alive.current) return
     if (!bridge) {
       setState({ available: false, enforced: false, ready: true, loggedIn: false })
+      return
+    }
+    if (sessionFailed) {
+      setState({
+        available: true,
+        enforced: Boolean(window.guaq?.isDesktop),
+        ready: true,
+        loggedIn: false,
+      })
       return
     }
     // 校正作用域：会话里的账号必须和本地数据仓一致。
@@ -79,6 +106,8 @@ export function useAccount() {
     const wantUid = session?.loggedIn && session.uid ? session.uid : null
     const haveScope = hasAccountScope() ? currentScope() : null
     if (wantUid !== haveScope) {
+      // 同 enterScope：先把当前仓的活跃收听段结算，再认领并切仓
+      flushActiveTrack()
       if (wantUid) claimLocalData(wantUid)
       setScope(wantUid)
       window.location.reload()
@@ -115,6 +144,8 @@ export function useAccount() {
     const bridge = cloudBridge()
     if (!bridge?.onSignedOut) return
     bridge.onSignedOut(() => {
+      // 会话失效会整页 reload 回未登录仓：先结算当前活跃收听段，避免这一段的秒数丢失
+      flushActiveTrack()
       setScope(null)
       window.location.reload()
     })

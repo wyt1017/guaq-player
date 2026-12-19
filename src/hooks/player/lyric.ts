@@ -16,7 +16,27 @@ const OFFSET_TAG = /\[offset:\s*(-?\d+)\s*\]/i
  * 只匹配「字段名 + 分隔符」这种固定形态，避免误杀真正以这些词开头的歌词。
  */
 const CREDIT_LINE =
-  /^(作词|作曲|编曲|制作人|出品|监制|混音|母带|录音|吉他|贝斯|鼓|键盘|和声|弦乐|发行|策划|统筹|封面|OP|SP|词|曲)\s*[:：]/i
+  /^(作词|作曲|编曲|制作人|出品|监制|混音工程|混音|母带|录音工程|录音助理|录音|吉他|贝斯|鼓|键盘|和声编写|和声|合声编写|合声|弦乐|发行|策划|统筹|封面|OP|SP|词|曲)\s*[:：]/i
+
+/** 网易 v1 部分曲目 / 制作信息行返回 JSON 句子格式：`{"t": 毫秒, "c": [{"tx": "文本"}, ...]}`。
+    这类行没有 `[mm:ss]` 标签，按 LRC 标签解析会整行丢掉 —— 个别曲目正文恰好是这个格式，
+    表现就是「歌词缺段」。这里单独识别并把 `c.tx` 拼成整句。 */
+function tryParseJsonLine(raw: string): { time: number; text: string } | null {
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('{')) return null
+  try {
+    const obj = JSON.parse(trimmed) as { t?: unknown; c?: unknown }
+    if (typeof obj.t !== 'number' || !Array.isArray(obj.c)) return null
+    const text = obj.c
+      .map((x) => String((x as { tx?: unknown } | null)?.tx ?? ''))
+      .join('')
+      .trim()
+    if (!text) return null
+    return { time: obj.t / 1000, text }
+  } catch {
+    return null
+  }
+}
 
 /**
  * 解析 LRC 文本，返回**未套用 offset 的原始时间轴**与检测到的 offset（秒）。
@@ -29,13 +49,21 @@ function parseRaw(lrc: string): { lines: LyricLine[]; offset: number } {
   const lines: LyricLine[] = []
   let offset = 0
   let offsetMatched = false
-  for (const raw of lrc.split('\n')) {
+  for (const raw of lrc.split(/\r?\n/)) {
     if (!offsetMatched) {
       const om = raw.match(OFFSET_TAG)
       if (om) {
         offset = Number(om[1]) / 1000
         offsetMatched = true
       }
+    }
+    // JSON 句子行先于 LRC 标签解析：同样走制作信息行过滤，不把 credits 当歌词
+    const jsonLine = tryParseJsonLine(raw)
+    if (jsonLine) {
+      if (jsonLine.text && !CREDIT_LINE.test(jsonLine.text)) {
+        lines.push({ time: jsonLine.time, text: jsonLine.text })
+      }
+      continue
     }
     const times: number[] = []
     TIME_TAG.lastIndex = 0

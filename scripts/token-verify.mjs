@@ -16,7 +16,7 @@
 //   · 颜色类声明不允许裸 hex / rgb() / rgba()
 //   · 非法负值函数：CSS 不支持 `-calc(...)` / `-var(...)`（浏览器会丢弃整条声明），
 //     应写成 `calc(... * -1)` 或 `calc(var(--sp-1) * -2.5)`
-//   · max-width 断点只允许 1200 / 900 / 720；max-height（矮窗）与组件级阈值豁免
+//   · max-width 断点收敛为 1460 / 1180 / 1024（旧样式里的 1200 / 900 / 720 作为兼容遗留暂留白名单）
 //
 // 同时打印各样式文件的整体采用率，便于观察「分阶段提升」的进度。
 import { execFileSync } from 'node:child_process'
@@ -25,7 +25,9 @@ import path from 'node:path'
 
 const root = process.cwd()
 const stylesDir = path.join(root, 'src/styles')
-const ALLOWED_BREAKPOINTS = new Set([1200, 900, 720])
+// v2 重构断点收敛为三档：1460 / 1180 / 1024；旧断点保留在集合里，
+// 避免尚未迁移的旧规则在改动相邻行时被误报，新增断点只允许前三档。
+const ALLOWED_BREAKPOINTS = new Set([1460, 1180, 1024, 1200, 900, 720])
 /** 组件级阈值豁免（用户已确认不参与断点收敛） */
 const EXEMPT_WIDTHS = new Set([404, 440])
 const SPACING_PROPS = new Set([

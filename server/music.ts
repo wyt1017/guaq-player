@@ -229,15 +229,36 @@ const GDSTUDIO_BR_LOSSLESS = 999
 const GDSTUDIO_RETRY = 2
 const GDSTUDIO_RETRY_DELAY_MS = 500
 
+// ── 备用实例 / 熔断（方案 C） ──
+// 真实故障形态（2026-12-18~19 实测）：gdstudio 整站 521 / 连接超时持续数小时，
+// 旧的「每次请求都重试 2 次」会在每首受限曲上白等 6~8s，且同名重搜里的每个候选
+// 又会各自再打一轮。所以：
+//   · 可用环境变量 GUAQ_GDSTUDIO_URLS 配置多个「GDStudio 同协议」实例（逗号分隔，
+//     例：https://music-api.gdstudio.xyz/api.php,http://127.0.0.1:3000/api.php），
+//     按顺序故障转移；不配则只用官方实例；
+//   · 某个实例遇到 5xx / 超时 / 非 JSON（Cloudflare 错误页）即标记「不可用 60s」，
+//     冷却期内直接跳过（不发请求），避免故障期每首歌都付一遍重试时间。
+// 只对 5xx 做短重试（见下），4xx 属于请求本身的问题，不重试也不熔断。
+function gdstudioBases(): string[] {
+  const env = (process.env.GUAQ_GDSTUDIO_URLS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  return env.length ? env : [GDSTUDIO]
+}
+const GD_COOLDOWN_MS = 60_000
+/** 实例不可用截止时间戳（ms）；无记录 = 健康 */
+const gdDownUntil = new Map<string, number>()
+
 /**
  * gdstudio 单次请求（不含重试）。
- * @returns 成功返回 JSON；4xx / 响应非 JSON 返回 null；5xx **抛出**（交由 gdJson 决定重试）
+ * @returns 成功返回 JSON；4xx 返回 null（请求本身的问题，不重试）；5xx / 超时 / 非 JSON **抛出**
  */
-async function gdJsonOnce(path: string): Promise<Json | null> {
+async function gdJsonOnce(base: string, path: string): Promise<Json | null> {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), 8000)
   try {
-    const res = await fetch(`${GDSTUDIO}${path}`, {
+    const res = await fetch(`${base}${path}`, {
       headers: {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
@@ -249,6 +270,7 @@ async function gdJsonOnce(path: string): Promise<Json | null> {
     // 5xx 抛出以便上层重试；4xx 是请求本身的问题（参数/曲库），重试无益
     if (res.status >= 500) throw new Error(`gdstudio HTTP ${res.status}`)
     if (!res.ok) return null
+    // Cloudflare 错误页有时以 200 + HTML 返回：res.json() 抛出，由 gdJson 判定为实例不可用
     return (await res.json()) as Json
   } finally {
     clearTimeout(timer)
@@ -256,7 +278,7 @@ async function gdJsonOnce(path: string): Promise<Json | null> {
 }
 
 /**
- * gdstudio 请求（对 5xx 做一次短退避重试）。
+ * gdstudio 请求：按配置的实例顺序故障转移，对 5xx 做短退避重试并带实例级熔断。
  *
  * 为什么必须重试：gdstudio 走 Cloudflare，实测会间歇性返回 503（同一请求立刻重发
  * 即成功，实测约 1/9 的概率）。而 gdstudio 是**当前唯一能给出版权受限曲完整音频
@@ -268,18 +290,37 @@ async function gdJsonOnce(path: string): Promise<Json | null> {
  * 「取源中…」更久，且并不提高成功率。
  */
 async function gdJson(path: string): Promise<Json | null> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await gdJsonOnce(path)
-    } catch (e) {
-      // 只有 5xx 值得重试。此前这里 catch 了所有异常，于是**超时**（AbortError）
-      // 也被当成 5xx 退了 3 次 —— 8s×3 白等 24 秒，而注释写着「不对超时重试」。
-      // 5xx 由 gdJsonOnce 抛 `gdstudio HTTP 5xx`，按这条唯一特征区分。
-      if (!/gdstudio HTTP 5\d\d/.test(String(e))) return null
-      if (attempt >= GDSTUDIO_RETRY) return null
-      await new Promise((r) => setTimeout(r, GDSTUDIO_RETRY_DELAY_MS * (attempt + 1)))
+  for (const base of gdstudioBases()) {
+    if (Date.now() < (gdDownUntil.get(base) ?? 0)) continue
+    let down = false
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const j = await gdJsonOnce(base, path)
+        if (j) {
+          gdDownUntil.delete(base)
+          return j
+        }
+        break // 4xx：本曲在该实例无源，不重试、也不熔断
+      } catch (e) {
+        const msg = String(e)
+        // 只有 5xx 值得重试。此前这里 catch 了所有异常，于是**超时**（AbortError）
+        // 也被当成 5xx 退了 3 次 —— 8s×3 白等 24 秒，而注释写着「不对超时重试」。
+        // 5xx 由 gdJsonOnce 抛 `gdstudio HTTP 5xx`，按这条唯一特征区分。
+        if (!/gdstudio HTTP 5\d\d/.test(msg)) {
+          down = true
+          break
+        }
+        if (attempt >= GDSTUDIO_RETRY) {
+          down = true
+          break
+        }
+        await new Promise((r) => setTimeout(r, GDSTUDIO_RETRY_DELAY_MS * (attempt + 1)))
+      }
     }
+    // 该实例故障：冷却期内跳过，换下一个实例
+    if (down) gdDownUntil.set(base, Date.now() + GD_COOLDOWN_MS)
   }
+  return null
 }
 
 // gdstudio 取源：官方 eapi 失败后的第一道回退。
@@ -309,6 +350,133 @@ async function gdstudioUrl(
     br: Number.isFinite(real) && real > 0 ? real : br,
     size: Number.isFinite(size) && size > 0 ? size : 0,
   }
+}
+
+// ── 网易云补充中继（方案 C） ──
+// gdstudio 单点故障期间（2026-12-19 实测整站超时/521）需要不依赖它的补充通道：
+//   1. 自定义中继：GUAQ_NETEASE_RELAYS = 逗号分隔的 URL 模板，支持 {id} / {br} 占位符，
+//      响应可以是 JSON（url / data.url / data[0].url / items[].url）或纯文本直链，
+//      用于接入自建解灰服务（UnblockNeteaseMusic 风格网关）或第三方镜像；
+//   2. CHKSZ：配置 GUAQ_CHKSZ_KEY 后启用 api.chksz.com（实测无 key 返回 401，需自行免费申请）；
+//   3. OIAPI：免密钥公共源，实测对免费曲返回直链、对版权受限曲返回 url=null，失败静默。
+// 全部并发竞速、失败静默；命中后仍走统一的 acceptCandidate 体检（含 SSRF 复检）。
+// 注：公共中继是非官方接口，随时可能失效；失效时只是这一条 lane 落空，不影响主链。
+type RelayHit = { url: string; br: number; size?: number; via: string }
+
+const RELAY_TIMEOUT_MS = 6000
+
+/** 从任意 JSON 形状里找第一个 http(s) 直链（各家中继返回结构不统一：url / data.url / data[0].url / items[].url） */
+function relayUrlFromJson(j: unknown): string {
+  if (!j || typeof j !== 'object') return ''
+  const o = j as Record<string, unknown>
+  const asUrl = (v: unknown) =>
+    typeof v === 'string' && /^https?:\/\//.test(v.trim()) ? v.trim() : ''
+  const direct = asUrl(o.url) || asUrl(o.link)
+  if (direct) return direct
+  for (const key of ['data', 'items']) {
+    const v = o[key]
+    if (typeof v === 'string') {
+      const u = asUrl(v)
+      if (u) return u
+      continue
+    }
+    if (Array.isArray(v)) {
+      for (const it of v) {
+        const u = relayUrlFromJson(it)
+        if (u) return u
+      }
+    } else if (v && typeof v === 'object') {
+      const u = relayUrlFromJson(v)
+      if (u) return u
+    }
+  }
+  return ''
+}
+
+/** 中继响应文本 → 直链（JSON 或纯文本 / 内嵌 URL 的文本；401/500 等错误体里没有直链时返回空串） */
+function parseRelayResponse(text: string): string {
+  const s = text.trim()
+  if (!s) return ''
+  if (/^https?:\/\//.test(s)) return s
+  try {
+    return relayUrlFromJson(JSON.parse(s))
+  } catch {
+    const m = s.match(/https?:\/\/[^\s"'<>]+/)
+    return m ? m[0] : ''
+  }
+}
+
+async function fetchRelayUrl(url: string, headers: Record<string, string> = {}): Promise<string> {
+  try {
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json, text/plain, */*', ...headers },
+      signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
+    })
+    if (!res.ok) return ''
+    return parseRelayResponse(await res.text())
+  } catch {
+    return ''
+  }
+}
+
+async function resolveExtraNeteaseRelay(id: string, quality: string): Promise<RelayHit | null> {
+  const tasks: Array<Promise<RelayHit | null>> = []
+
+  // 1) 自定义中继模板（自建解灰服务 / 镜像）
+  for (const tpl of (process.env.GUAQ_NETEASE_RELAYS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)) {
+    const targetBr = quality === 'lossless' ? GDSTUDIO_BR_LOSSLESS : GDSTUDIO_BR
+    const url = tpl.replace(/\{id\}/g, encodeURIComponent(id)).replace(/\{br\}/g, String(targetBr))
+    tasks.push(fetchRelayUrl(url).then((u) => (u ? { url: u, br: 0, via: 'relay' } : null)))
+  }
+
+  // 2) CHKSZ（可选，需要自己的 apikey）
+  const chkszKey = (process.env.GUAQ_CHKSZ_KEY || '').trim()
+  if (chkszKey) {
+    const level = quality === 'lossless' ? 'lossless' : quality === 'high' ? 'exhigh' : 'standard'
+    const url = `https://api.chksz.com/api/163_music?id=${encodeURIComponent(id)}&level=${level}&apikey=${encodeURIComponent(chkszKey)}`
+    tasks.push(
+      fetchRelayUrl(url).then((u) =>
+        u
+          ? {
+              url: u,
+              br: level === 'lossless' ? 999 : level === 'exhigh' ? 320 : 128,
+              via: 'chksz',
+            }
+          : null,
+      ),
+    )
+  }
+
+  // 3) OIAPI（免密钥公共源，低优先级补充）
+  tasks.push(
+    fetchRelayUrl(`https://oiapi.net/api/Music_163?id=${encodeURIComponent(id)}`).then((u) =>
+      u ? { url: u, br: 0, via: 'oiapi' } : null,
+    ),
+  )
+
+  if (!tasks.length) return null
+  // 并发竞速：谁先给出非空直链就用谁；全部落空返回 null
+  return await new Promise((resolve) => {
+    let left = tasks.length
+    let done = false
+    for (const t of tasks) {
+      void t.then((hit) => {
+        left -= 1
+        if (!done && hit) {
+          done = true
+          resolve(hit)
+          return
+        }
+        if (left === 0 && !done) {
+          done = true
+          resolve(null)
+        }
+      })
+    }
+  })
 }
 
 // 候选源描述：url 为直链，br 为该直链的**实际码率**（kbps，0 = 未知），
@@ -417,6 +585,47 @@ async function injahowUrl(id: string): Promise<string> {
 }
 
 /**
+ * 星海音乐源 API（免密钥公共源，2026-12-19 实测）：
+ *   GET https://yy.kxwa.top/lx/api/?source=netease&songmid=<id>&quality=<128k|320k|flac>
+ *   返回 `{ code: 200, url: 'http://m7xx.music.126.net/....mp3|.flac?vuutv=...' }`，
+ *   失败为 `{ code: 502, msg: '统一上游请求失败…' }`（如网易云本身无版权的灰歌）。
+ *
+ * 为什么要加这条 lane：gdstudio 单点故障（2026-12-19 实测整站 503/超时）期间，
+ * eapi / injahow / oiapi 对 VIP 曲只给 ~0.46MB 试听片段（会被体检拦下），
+ * 实测这条能拿到完整音频：10/10 首 fee=1 曲目 128k 3~5MB、320k 9.8MB、FLAC 27.7MB
+ * （fLaC 头已核验），取链 0.2~0.7s；连官方只给试听的「我好想你(苏打绿版)」也能给全曲。
+ *
+ * 不依赖 token：虽然音源脚本会先取 token.php 再带 X-Token，实测裸 GET 同样返回 200。
+ * 只对网易云 id 有效；quality 参数名与该接口的取值直接对应（不是 {br} 数值）。
+ * 返回结构里没有响应级 br，码率按请求档位上报——如果曲库实际只给低一档，
+ * 体检（isPreviewSize）会按 0.5 阈值把它拦下，再落回后面的 128k 候选，不会误播。
+ */
+async function xinghaiUrl(id: string, quality = 'standard'): Promise<{ url: string; br: number }> {
+  const q = quality === 'lossless' ? 'flac' : quality === 'high' ? '320k' : '128k'
+  const br = q === 'flac' ? GDSTUDIO_BR_LOSSLESS : q === '320k' ? GDSTUDIO_BR : 128
+  const miss = { url: '', br: 0 }
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), RELAY_TIMEOUT_MS)
+  try {
+    const res = await fetch(
+      `https://yy.kxwa.top/lx/api/?source=netease&songmid=${encodeURIComponent(id)}&quality=${q}`,
+      {
+        headers: { 'User-Agent': 'lx-music', Accept: 'application/json' },
+        signal: ctrl.signal,
+      },
+    )
+    if (!res.ok) return miss
+    const j = (await res.json()) as { code?: number; url?: string }
+    if (Number(j?.code) !== 200 || !j?.url) return miss
+    return { url: String(j.url), br }
+  } catch {
+    return miss
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
  * 网易云官方 eapi 直链（指定 id）。
  *
  * 用于「同名重搜」的候选：候选 id 本来就是网易云 id，没有理由只走 gdstudio。
@@ -454,26 +663,32 @@ function tencentUrl(mid: string): Promise<string> {
 }
 
 async function tencentVkey(
-  songmid: string,
-  type: string,
+  songMid: string,
+  mediaMid: string,
+  songType: string | number,
   codec: string,
   ext: string,
   headers: Record<string, string>,
   signal: AbortSignal,
 ): Promise<string> {
   const guid = String(Math.floor(1e10 * Math.random()))
-  const filename = `${codec}${songmid}.${ext}`
+  const filename = `${codec}${mediaMid}.${ext}`
+  // 2026-12-19 复测：缺少 comm 块时 CgiGetVkey 一律返回 code=10006（参数错误），
+  // 带上 comm（uin/format/ct/cv）后 code=0，免费曲正常返回 purl，VIP 曲 purl 为空。
+  // 另外 songmid 必须传歌曲 mid、filename 里的编码后 mid 用 file.media_mid，
+  // 两者混用同样 10006（旧实现把 media_mid 同时塞进了 songmid）。
   const req = {
+    comm: { uin: 0, format: 'json', ct: 24, cv: 0 },
     req_0: {
       module: 'vkey.GetVkeyServer',
       method: 'CgiGetVkey',
       param: {
         guid,
-        songmid: [songmid],
+        songmid: [songMid],
         filename: [filename],
-        songtype: [type],
-        uin: 0,
-        loginflag: 0,
+        songtype: [songType],
+        uin: '0',
+        loginflag: 1,
         platform: '20',
       },
     },
@@ -524,7 +739,15 @@ async function _qqJson(mid: string, _br: number): Promise<string> {
     ]
     for (const [sizeKey, codec, ext] of tries) {
       if (typeof song.file[sizeKey] !== 'number' || (song.file[sizeKey] as number) <= 0) continue
-      const uri = await tencentVkey(mediaMid, String(song.type), codec, ext, qqHeaders, ctrl.signal)
+      const uri = await tencentVkey(
+        song.mid,
+        mediaMid,
+        song.type ?? 0,
+        codec,
+        ext,
+        qqHeaders,
+        ctrl.signal,
+      )
       if (uri) return uri
     }
   } catch {
@@ -536,23 +759,29 @@ async function _qqJson(mid: string, _br: number): Promise<string> {
 }
 
 async function _kugou(hash: string): Promise<string> {
+  // 2026-12-19 复测：get_res_privilege 只接受 JSON 请求体。旧实现按表单
+  // （application/x-www-form-urlencoded）提交，上游固定返回 20010
+  // 「param error, unmarshal failed,Value looks like object…」，于是 kugou-self 恒为空。
+  // 改成 application/json 后免费曲（pay_type=0）能拿到 tracker 直链，VIP 曲 status=2 无 url。
   const pr = await fetch('http://media.store.kugou.com/v1/get_res_privilege', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      relate: '1',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      relate: 1,
       userid: '0',
-      vip: '0',
-      appid: '1000',
+      vip: 0,
+      appid: 1000,
       token: '',
       behavior: 'download',
       area_code: '1',
       clientver: '8990',
-      resource: JSON.stringify([{ id: 0, type: 'audio', hash }]),
-    }).toString(),
+      resource: [{ id: 0, type: 'audio', hash }],
+    }),
+    signal: AbortSignal.timeout(8000),
   }).then(
     (r) =>
       r.json() as Promise<{
+        status?: number
         data?: Array<{
           url?: string
           hash?: string
@@ -560,6 +789,7 @@ async function _kugou(hash: string): Promise<string> {
         }>
       }>,
   )
+  if (pr?.status !== 1) return ''
   const data = pr?.data?.[0]
   if (!data) return ''
   if (data.url) return data.url
@@ -571,8 +801,9 @@ async function _kugou(hash: string): Promise<string> {
       `http://trackercdn.kugou.com/i/v2/?hash=${encodeURIComponent(h)}&key=${createHash('md5')
         .update(h + 'kgcloudv2')
         .digest('hex')}&pid=3&behavior=play&cmd=25&version=8990`,
-    ).then((r) => r.json() as Promise<{ url?: string | string[] }>)
-    const u = track?.url
+      { signal: AbortSignal.timeout(8000) },
+    ).then((r) => r.json() as Promise<{ status?: number; url?: string | string[] }>)
+    const u = track?.status === 1 ? track?.url : ''
     if (u) return Array.isArray(u) ? u[0] : u
   }
   return ''
@@ -1319,6 +1550,11 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
     const gdBr = quality === 'lossless' ? GDSTUDIO_BR_LOSSLESS : GDSTUDIO_BR
     const gdPromise = server === 'netease' ? gdstudioUrl(id, gdBr) : Promise.resolve(EMPTY_GD)
     const injahowPromise = server === 'netease' ? injahowUrl(id) : Promise.resolve('')
+    // 星海音乐源 API（免密钥公共源）：与其它候选同时发起；仅网易云 id 可用
+    const xinghaiPromise =
+      server === 'netease'
+        ? xinghaiUrl(id, quality).catch(() => ({ url: '', br: 0 }))
+        : Promise.resolve({ url: '', br: 0 })
 
     // duration 缺失时补取（体检必需）：与候选直链**同时**发起，避免串行叠加
     const durationPromise = durationSec
@@ -1355,6 +1591,12 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
       { name, artist, duration: durationSec },
       { assertPublic: assertPublicTarget, isPreview: isPreviewSize },
     ).catch(() => null)
+    // 网易云补充中继（方案 C）：与其它候选同时发起、排在 gdstudio/injahow 之后 await；
+    // 仅网易云 id 可用（各家均按网易云 id 解析），非 netease 不发无效请求。
+    const relayPromise =
+      server === 'netease'
+        ? resolveExtraNeteaseRelay(id, quality).catch(() => null)
+        : Promise.resolve(null)
 
     const lanes: Array<{
       promise: Promise<Omit<Candidate, 'via'> & { via?: string }>
@@ -1384,8 +1626,18 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
         }),
         via: `${server}-meting`,
       },
+      // 星海音乐源 API（免密钥公共源）：紧跟官方 eapi —— VIP 曲 eapi 只给试听片段被拦下后，
+      // 它能在 0.2~0.7s 内给出完整 128k/320k/FLAC；排在 gdstudio 之前，避免被其故障拖慢。
+      { promise: xinghaiPromise, via: 'xinghai' },
       { promise: gdPromise, via: 'gdstudio' },
       { promise: injahowPromise.then((url) => ({ url, br: 128 })), via: 'injahow' },
+      // 补充中继（方案 C）：gdstudio 挂掉时的替代通道；via 由命中源自报（relay / chksz / oiapi）
+      {
+        promise: relayPromise.then((h) =>
+          h ? { url: h.url, br: h.br, size: h.size, via: h.via } : { url: '', br: 0, size: 0 },
+        ),
+        via: 'relay',
+      },
       // 酷我：跨平台兜底（按歌名+歌手搜索，与 server 无关），严格匹配通过才会命中。
       // 排在 netease-alt 之前 —— 它匹配的是**原曲**（标题/歌手/时长三重把关），
       // 而 netease-alt 拿到的是同名异传（翻唱/重传/现场），原曲优先。
@@ -1398,13 +1650,18 @@ export async function handleMusicRequest(query: URLSearchParams): Promise<Respon
       },
     ]
 
-    // 音质档位重排：high / lossless 时把 gdstudio 提到**最前**。
-    // 它是链上唯一能给 320k/无损的通道；官方 eapi 与酷我的 128k 降为兜底——
-    // 「顺序语义」从先到先得变成音质优先，这正是音质档位存在的意义。
-    // gdstudio 失败（503/无源）时后面的 128k 候选照常兜底，不会比标准档更差。
+    // 音质档位重排：high / lossless 时把能给出 320k/无损的通道提到最前。
+    // 顺序为 [xinghai, gdstudio]：星海实测 0.2~0.7s 且当前可用；gdstudio 仍是重要来源但
+    // 2026-12-19 起整站故障（503/超时，另有熔断冷却），排在星海之后避免拖慢高档取源。
+    // 两条都失败时后面的 128k 候选照常兜底，不会比标准档更差。
     if (quality !== 'standard' && server === 'netease') {
-      const idx = lanes.findIndex((l) => l.via === 'gdstudio')
-      if (idx > 0) lanes.unshift(...lanes.splice(idx, 1))
+      const front = ['xinghai', 'gdstudio']
+        .map((via) => {
+          const idx = lanes.findIndex((l) => l.via === via)
+          return idx >= 0 ? lanes.splice(idx, 1)[0] : null
+        })
+        .filter((l): l is (typeof lanes)[number] => l !== null)
+      lanes.unshift(...front)
     }
 
     // 第一轮：用已到手的候选体检。命中即返回——绝大多数正常曲目到此结束，

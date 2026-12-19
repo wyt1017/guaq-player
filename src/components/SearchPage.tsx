@@ -1,16 +1,18 @@
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
-import { Loader2, Play, Search, SearchX, X } from 'lucide-react'
+import { Play, Search, SearchX, X } from 'lucide-react'
 import { isNonVocalTitle, keyOf, normalizeTitle, SOURCE_LIST, usePlayer } from '../hooks/usePlayer'
 import type { Song } from '../hooks/usePlayer'
 import { filterSongsByKeyword } from '../lib/searchFilter'
+import { filterRelevantSongs } from '../lib/searchRelevance'
+import { useScrollMask } from '../hooks/useScrollMask'
 import SongRow from './SongRow'
 import ListSkeleton from './ListSkeleton'
 import PageHeader from './ui/PageHeader'
 import Notice from './ui/Notice'
 import EmptyState from './ui/EmptyState'
 import Button from './ui/Button'
-import { filterRelevantSongs } from '../lib/searchRelevance'
-import Segmented from './ui/Segmented'
+import Chip from './ui/Chip'
+import SearchBox from './ui/SearchBox'
 
 type Status = 'idle' | 'loading' | 'done' | 'error'
 type SourceFilter = 'all' | NonNullable<Song['source']>
@@ -20,13 +22,7 @@ const HISTORY_MAX = 12
 
 /**
  * 搜索页的「离开再回来」状态缓存（仅本次进程内有效）。
- *
- * 为什么需要：App 按 view 条件渲染页面，切到日推/队列再切回来时 SearchPage 会被
- * 卸载重建，关键词、结果、平台筛选全部归零——用户只是去队列删了首歌，回来就得
- * 重新输入关键词再搜一次（体验审查遗留项「切 tab 丢页面状态」）。
- *
- * 不做成 localStorage：搜索结果是几百条带封面的对象，落盘既占空间又可能长期过期，
- * 进程重启后回到空态更符合预期（只有「本次使用中别丢」这一条诉求）。
+ * 切到日推/队列再切回来时不必重新输入关键词、重新搜索；进程重启后回到空态。
  */
 interface SearchCache {
   keyword: string
@@ -52,7 +48,7 @@ function readSearchCache(): SearchCache | null {
 /** 平台中文名（筛选用），与 SongRow 的徽章文案保持一致口径 */
 function filterLabel(f: SourceFilter): string {
   if (f === 'netease') return '网易云'
-  if (f === 'tencent') return 'QQ音乐'
+  if (f === 'tencent') return 'QQ 音乐'
   if (f === 'kugou') return '酷狗'
   return '全部'
 }
@@ -69,27 +65,20 @@ function loadHistory(): string[] {
   }
 }
 
-/** 按「归一化曲名 + 歌手」跨平台去重：同歌在各平台出现多次时只保留一份，
- *  并把各平台来源收集到 `sources` 上，列表不再出现一堆重复行。
- *
- *  重要：`sources` 只保留**每个平台一条**（该平台的一个代表 id）。
- *  同一平台对同一首歌常返回多条（不同 id 的翻唱/现场/伴奏），若全都塞进
- *  `sources`，它就不再是「这首歌在哪些平台有」，而变成「上游返回了多少条」，
- *  既让来源徽章的「N平台」虚高，也会让平台角标数字与实际列表条数对不上。
+/**
+ * 按「归一化曲名 + 歌手」跨平台去重：同歌在各平台出现多次时只保留一份，
+ * 并把各平台来源收集到 `sources` 上，列表不再出现一堆重复行。
  */
 function dedupeSongs(songs: Song[]): Song[] {
   const byTitle = new Map<string, Song>()
   for (const s of songs) {
     const t = normalizeTitle(s.name)
-    // 歌手：拆成集合后**排序**再拼，消除「李玟,周杰伦」与「周杰伦,李玟」这类
-    // 仅顺序不同的写法（实测同一首《刀马旦》因此被拆成两行）。
     const artist = (s.artists ?? '')
       .split(/[,，、/&]/)
       .map((x) => x.replace(/\s+/g, '').toLowerCase())
       .filter(Boolean)
       .sort()
       .join(',')
-    // 主键同时含歌手：不同歌手的同名歌不能合并（如各种《默》翻唱）
     const titleKey = `${t}\u0000${artist}`
     const src = s.source ?? 'netease'
     const existing = byTitle.get(titleKey)
@@ -97,19 +86,14 @@ function dedupeSongs(songs: Song[]): Song[] {
       byTitle.set(titleKey, { ...s, sources: [{ id: s.id, source: src }] })
     } else {
       const list = existing.sources ?? [{ id: existing.id, source: existing.source ?? 'netease' }]
-      // 每个平台只记一条：已有该平台就不再追加
       const merged = list.some((x) => x.source === src)
         ? list
         : [...list, { id: s.id, source: src }]
-      // 主体取舍：同一首歌的「伴奏/纯器乐版」不得顶掉「演唱版」。
-      // 上游常常同时返回「晴天」与「晴天 (伴奏)」（同歌手，归一化后同键），旧逻辑一律
-      // 保留先到的那条 —— 上游把伴奏排在前面时，用户点开听到的就是纯伴奏、没有歌词。
-      // 只在「老的没人声、新的有人声」时换血，其余情况保持先到先得（不改变原有顺序语义）。
+      // 伴奏/纯器乐版不得顶掉演唱版（与旧逻辑一致，只在「老的没人声、新的有人声」时换血）
       if (isNonVocalTitle(existing.name) && !isNonVocalTitle(s.name)) {
         byTitle.set(titleKey, { ...s, cover: existing.cover || s.cover, sources: merged })
       } else {
         existing.sources = merged
-        // 优先保留带封面的版本，列表更整齐
         if (!existing.cover && s.cover) existing.cover = s.cover
       }
     }
@@ -118,13 +102,8 @@ function dedupeSongs(songs: Song[]): Song[] {
 }
 
 /**
- * 轻量虚拟滚动：结果可能上百行，全部挂载会拖慢首屏与滚动。
- * 只渲染可视区 + 上下 overscan 缓冲，用顶部/底部占位撑出真实滚动高度。
- * 结果少于一屏时直接全量渲染，避免无意义占位。
- *
- * ROW_STEP 必须取「真实步进」而非行高：`.search-results` 是 flex 列且 `gap:2px`，
- * 相邻行间距 = 行高 + gap。实测行高 56px、gap 2px → 步进 58px。
- * 若按 56 计算，每行累积 2px 误差，几十行后可视窗口会整体偏移、甚至滚不到末尾。
+ * 轻量虚拟滚动：结果可能上百行，只渲染可视区 + 上下 overscan 缓冲。
+ * ROW_STEP 必须等于真实步进：`.search-list` 无 gap，`.ui-song-row` 固定 58px。
  */
 const ROW_STEP = 58
 const OVERSCAN = 6
@@ -147,13 +126,7 @@ function useWindowed(items: Song[], scrollRef: RefObject<HTMLElement>, initialSc
   }, [scrollRef])
 
   // 列表「换了一批」（切换平台筛选 / 换关键词）时把滚动位置归零。
-  // 否则残留的 scrollTop 会算出一个超出新列表长度的 start，
-  // 导致只渲染出末尾一小截、且没有占位——表现为「角标写 50 条，却只看到 20 条」。
-  // 用首元素主键做身份标识：同一批结果重排不会触发，真正换列表才归零。
   const listKey = items.length > 0 ? `${items.length}:${keyOf(items[0])}` : '0'
-  // 记住「挂载时那批列表」的主键：只有这一批才恢复缓存里的滚动位置。
-  // 不能用「消费一次」的 ref —— StrictMode 下 effect 会挂载后立刻再跑一遍，
-  // 第一次消费完就把值清成 0，第二次会把刚恢复的位置又拽回顶部（实测 dev 恒为 0）。
   const initialListKey = useRef(listKey)
   useEffect(() => {
     const el = scrollRef.current
@@ -166,8 +139,6 @@ function useWindowed(items: Song[], scrollRef: RefObject<HTMLElement>, initialSc
   if (items.length * ROW_STEP <= viewport || viewport === 0) {
     return { start: 0, end: items.length, padTop: 0, padBottom: 0, windowed: false }
   }
-  // 上限必须夹到「最后满屏的起点」：scrollTop 在列表变短的那一帧可能仍是旧值，
-  // 不夹会让 start 越界、渲染出空窗
   const maxStart = Math.max(0, items.length - Math.ceil(viewport / ROW_STEP) - OVERSCAN)
   const start = Math.min(maxStart, Math.max(0, Math.floor(scrollTop / ROW_STEP) - OVERSCAN))
   const visible = Math.ceil(viewport / ROW_STEP) + OVERSCAN * 2
@@ -181,25 +152,21 @@ function useWindowed(items: Song[], scrollRef: RefObject<HTMLElement>, initialSc
   }
 }
 
-/** 搜索页：输入 → 回车/按钮触发 → 三平台并行搜索并去重合并，每项提供「收藏 / 歌单 / 下一首 / 播放」 */
+/**
+ * 搜索页：大搜索框（聚焦高亮）→ 平台筛选 chips → 结果计数 → 列表/空态。
+ * 输入 → 回车/按钮触发 → 三平台并行搜索并去重合并，每项提供「收藏 / 歌单 / 下一首 / 播放」。
+ */
 export default function SearchPage() {
   const { searchSongs, playSong, playList, favorites, toggleFavorite } = usePlayer()
-  // 初始值来自上次离开时的缓存：切 tab 回来不用重新输入关键词、不用重搜。
   const [keyword, setKeyword] = useState(() => readSearchCache()?.keyword ?? '')
-  // 已提交搜索词：runSearch 成功发起时写入；过滤结果只认它，不跟输入框实时同步。
-  // 旧缓存没有该字段时回退到 keyword（与迁移前行为一致）。
   const [submittedKeyword, setSubmittedKeyword] = useState(
     () => readSearchCache()?.submittedKeyword ?? readSearchCache()?.keyword ?? '',
   )
   const [rawResults, setRawResults] = useState<Song[]>(() => readSearchCache()?.rawResults ?? [])
   const [status, setStatus] = useState<Status>(() => readSearchCache()?.status ?? 'idle')
-  // 平台筛选：默认「全部」展示去重合并结果；切到单平台时回退该平台原始结果
   const [filter, setFilter] = useState<SourceFilter>(() => readSearchCache()?.filter ?? 'all')
-  // 搜索历史：最新在前、去重、上限 HISTORY_MAX，持久化 localStorage
   const [history, setHistory] = useState<string[]>(loadHistory)
-  // 只认最后一次请求的结果，避免慢返回的旧结果覆盖新结果
   const seq = useRef(0)
-  // 滚动位置与输入框：前者用于跨 tab 恢复列表位置，后者用于空态「换个关键词」聚焦
   const initialScrollTop = useMemo(() => readSearchCache()?.scrollTop ?? 0, [])
   const scrollPos = useRef(initialScrollTop)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -208,10 +175,8 @@ export default function SearchPage() {
   const merged = useMemo(() => dedupeSongs(rawResults), [rawResults])
 
   /**
-   * 相关性过滤：上游搜索**永不返回空**（酷我/网易对不存在的歌名照样返回几十上百首
-   * 无关曲目），所以必须按关键词过滤掉不相关结果，而不是全部展示。
-   * 口径：关键词按空白拆 token，所有 token 都要在「标题 + 歌手名」组合中命中
-   * （忽略大小写与首尾空格）；基准是**已提交的搜索词**，输入框实时变化不会重滤旧结果。
+   * 相关性过滤：上游搜索永不返回空（模糊匹配会返回大量无关曲目），
+   * 必须按已提交搜索词过滤；输入框实时变化不会重滤旧结果。
    */
   const matched = useMemo(
     () => filterSongsByKeyword(merged, submittedKeyword),
@@ -251,18 +216,26 @@ export default function SearchPage() {
     }
   }
 
-  // 手动搜索：点击「搜索」按钮或按回车触发；seq 只认最后一次请求，防慢返回覆盖
+  /** 清空输入并回到空闲态（丢弃在途请求，展示搜索历史） */
+  const clearInput = () => {
+    seq.current++
+    setKeyword('')
+    setSubmittedKeyword('')
+    setRawResults([])
+    setFilter('all')
+    setStatus('idle')
+    inputRef.current?.focus()
+  }
+
+  // 手动搜索：点击「搜索」按钮或按回车触发；seq 只认最后一次请求
   const runSearch = (raw: string) => {
     const kw = raw.trim()
     if (!kw) return
     setKeyword(kw)
-    // 提交时才更新过滤基准：输入框后续再改字，不会重滤这批旧结果
     setSubmittedKeyword(kw)
     setFilter('all')
     setStatus('loading')
     const my = ++seq.current
-    // 任一平台搜索失败只丢弃该平台的结果，不拖垮整体，其余平台照常展示；
-    // 三个平台全失败说明是网络/上游异常，按「搜索失败」提示而非「没找到相关歌曲」
     let failed = 0
     Promise.all(
       SOURCE_LIST.map((s) =>
@@ -278,7 +251,6 @@ export default function SearchPage() {
           setStatus('error')
           return
         }
-        // 上游是模糊匹配：搜不到时也会返回一大批无关曲目，原样展示会让「没找到」永不出现
         setRawResults(filterRelevantSongs(batches.flat(), kw))
         setStatus('done')
         commitHistory(kw)
@@ -297,7 +269,7 @@ export default function SearchPage() {
     )
   }, [matched, filter])
 
-  // 各平台命中数（用于筛选 tab 角标；与展示列表一致，只统计匹配项）
+  // 各平台命中数（用于筛选 chips 角标；与展示列表一致，只统计匹配项）
   const counts = useMemo(() => {
     const c: Record<string, number> = { netease: 0, tencent: 0, kugou: 0 }
     for (const s of matched) {
@@ -308,9 +280,13 @@ export default function SearchPage() {
     return c
   }, [matched])
 
-  // 搜索结果虚拟滚动：results 可能上百行，只挂载可视区，滚动更顺、首屏更快
+  // 搜索结果虚拟滚动：results 可能上百行，只挂载可视区
   const resultsRef = useRef<HTMLDivElement>(null)
   const { start, end, padTop, padBottom } = useWindowed(results, resultsRef, initialScrollTop)
+  const { isScroll } = useScrollMask<HTMLDivElement>(
+    `${results.length}|${status}|${filter}|${padTop > 0 ? 1 : 0}`,
+    resultsRef,
+  )
 
   // 每次状态变化都把当前快照写入模块缓存（进程内），供切回本页时恢复。
   useEffect(() => {
@@ -324,51 +300,100 @@ export default function SearchPage() {
     }
   }, [keyword, submittedKeyword, rawResults, filter, status])
 
-  // 卸载时补记最后一次滚动位置：滚动本身不触发重渲染，不能只靠上面的 effect。
+  // 卸载时补记最后一次滚动位置
   useEffect(() => {
     return () => {
       if (searchCache) searchCache.scrollTop = scrollPos.current
     }
   }, [])
 
+  const showCount = status === 'done'
+  const filterCount = (f: SourceFilter): number | undefined => {
+    if (status !== 'done') return undefined
+    return f === 'all' ? matched.length : (counts[f] ?? 0)
+  }
+
   return (
-    <section className="search-page">
-      <PageHeader icon={<Search size={18} strokeWidth={2} />} title="搜索" />
-      <div className="search-box glass">
-        <Search size={17} strokeWidth={2} aria-hidden="true" />
-        <input
-          ref={inputRef}
-          className="search-input"
-          value={keyword}
-          onChange={(e) => {
-            const v = e.target.value
-            setKeyword(v)
-            // 清空输入时回到空闲态并丢弃在途请求，展示搜索历史
-            if (!v.trim()) {
-              seq.current++
-              setSubmittedKeyword('')
-              setRawResults([])
-              setFilter('all')
-              setStatus('idle')
-            }
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') runSearch(keyword)
-          }}
-          placeholder="搜索歌曲、歌手"
-          aria-label="搜索歌曲"
-        />
-        {status === 'loading' && (
-          <Loader2 size={16} strokeWidth={2} className="search-spin" aria-hidden="true" />
+    <section className="view-page search-view" aria-label="搜索">
+      <PageHeader eyebrow="SEARCH" title="搜索" subtitle="跨平台搜索歌曲，点一下直接播放" />
+
+      <SearchBox
+        ref={inputRef}
+        value={keyword}
+        busy={status === 'loading'}
+        placeholder="搜索歌曲、歌手"
+        onChange={(v) => {
+          setKeyword(v)
+          if (!v.trim()) {
+            seq.current++
+            setSubmittedKeyword('')
+            setRawResults([])
+            setFilter('all')
+            setStatus('idle')
+          }
+        }}
+        onSubmit={() => runSearch(keyword)}
+        onClear={clearInput}
+      />
+
+      <div className="search-toolbar">
+        <div className="chips" role="group" aria-label="按平台筛选">
+          <Chip
+            active={filter === 'all'}
+            count={filterCount('all')}
+            onClick={() => setFilter('all')}
+          >
+            全部
+          </Chip>
+          {SOURCE_LIST.map((src) => (
+            <Chip
+              key={src}
+              active={filter === src}
+              count={filterCount(src)}
+              onClick={() => setFilter(src)}
+            >
+              {filterLabel(src)}
+            </Chip>
+          ))}
+        </div>
+        {showCount && results.length > 0 && (
+          <Button
+            variant="primary"
+            size="sm"
+            icon={<Play size={14} strokeWidth={2} fill="currentColor" />}
+            title={`播放当前列表全部 ${results.length} 首`}
+            aria-label={`播放当前列表全部 ${results.length} 首`}
+            onClick={() => playList(results)}
+          >
+            播放全部
+          </Button>
         )}
-        <button
-          type="button"
-          className="search-go"
-          disabled={!keyword.trim() || status === 'loading'}
-          onClick={() => runSearch(keyword)}
-        >
-          搜索
-        </button>
+      </div>
+
+      <div className="search-meta">
+        <span>
+          {showCount ? (
+            filter === 'all' ? (
+              <>
+                找到 <b>{matched.length}</b> 首相关歌曲
+                {submittedKeyword.trim() ? ` · 关键词「${submittedKeyword.trim()}」` : ''}
+              </>
+            ) : (
+              <>
+                <b>{filterLabel(filter)}</b> {results.length} 首 / 全部 {matched.length} 首
+              </>
+            )
+          ) : status === 'loading' ? (
+            '正在跨平台搜索…'
+          ) : (
+            '支持歌曲名与歌手，跨网易云 / QQ 音乐 / 酷狗'
+          )}
+        </span>
+        <span className="search-meta-sub">
+          {showCount
+            ? `各平台覆盖：${counts.netease} 网易云 · ${counts.tencent} QQ · ${counts.kugou} 酷狗`
+            : '点击任意歌曲立即播放'}
+        </span>
       </div>
 
       {status === 'idle' && history.length > 0 && (
@@ -404,66 +429,14 @@ export default function SearchPage() {
         </div>
       )}
 
-      {status === 'done' && (
-        <div className="search-filterbar">
-          <Segmented<SourceFilter>
-            className="ui-segmented--pill"
-            ariaLabel="按平台筛选"
-            value={filter}
-            onChange={setFilter}
-            options={[
-              { value: 'all', label: '全部', count: matched.length },
-              ...SOURCE_LIST.map((src) => ({
-                value: src,
-                label: filterLabel(src),
-                count: counts[src] ?? 0,
-              })),
-            ]}
-          />
-          {/* 播放全部：队列 = 当前展示的这批结果（切了平台筛选就只播该平台那些），
-              口径与列表、角标保持一致——用 merged 播会让人以为「筛选没生效」。
-              零结果时不渲染（此时给个灰按钮只是噪音）。 */}
-          {results.length > 0 && (
-            <button
-              type="button"
-              className="icon-btn solid play-all"
-              title={`播放当前列表全部 ${results.length} 首`}
-              aria-label={`播放当前列表全部 ${results.length} 首`}
-              onClick={() => playList(results)}
-            >
-              <Play size={15} strokeWidth={2} fill="currentColor" />
-              <span>播放全部</span>
-            </button>
-          )}
-        </div>
-      )}
-
-      {status === 'done' && results.length > 0 && (
-        <p className="search-count">
-          {filter === 'all'
-            ? `共 ${matched.length} 首`
-            : `${filterLabel(filter)} ${results.length} 首 / 全部 ${matched.length} 首`}
-          {/* 各平台覆盖数：一首歌可能同时在多个平台，故三项之和会大于总数，
-              文案写成「覆盖」而非分项拆解，避免读成 20+50+30≠72 的算术错误 */}
-          <span className="search-count-sub">
-            各平台覆盖：{counts.netease} 网易云 · {counts.tencent} QQ · {counts.kugou} 酷狗
-          </span>
-        </p>
-      )}
-
       <div
-        className="search-results"
+        className={`song-list search-list${isScroll ? ' is-scroll' : ''}`}
         ref={resultsRef}
         onScroll={(e) => {
           scrollPos.current = e.currentTarget.scrollTop
-          // 同步写进缓存，而不是只在卸载时补记：切 tab 时新页面在挂载阶段就会
-          // readSearchCache()，而旧组件的卸载回调要等到同一次 commit 的稍后阶段，
-          // 只靠卸载写会让新页面读到上一次状态变化时的旧滚动值（实测恒为 0）。
           if (searchCache) searchCache.scrollTop = scrollPos.current
         }}
       >
-        {/* 加载中只给骨架，不继续展示上一批结果：
-            否则用户搜了新词，看到的是旧列表 + 旧角标，会以为「词没生效」。 */}
         {status === 'loading' && <ListSkeleton rows={7} label="正在搜索…" />}
 
         {status === 'error' && (
@@ -480,12 +453,10 @@ export default function SearchPage() {
           </Notice>
         )}
 
-        {/* 空结果分两种：整体无结果 vs 只是当前平台没收录。
-            后者若也说「没找到该歌曲」会让人误判这首歌不存在——其他平台其实有。
-            两种都给可点的下一步，而不是让用户自己回顶部改词。 */}
+        {/* 空结果分两种：整体无结果 vs 只是当前平台没收录；各给可点的下一步 */}
         {status === 'done' && results.length === 0 && (
           <EmptyState
-            icon={<SearchX size={22} strokeWidth={2} />}
+            icon={<SearchX size={34} strokeWidth={1.7} />}
             title={
               filter === 'all'
                 ? `没找到「${submittedKeyword.trim() || keyword.trim()}」相关的歌曲`
@@ -494,20 +465,7 @@ export default function SearchPage() {
             desc={filter === 'all' ? '换个关键词，或去其他平台看看' : '其他平台可能有这首歌'}
             action={
               filter === 'all' ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    // 清空输入并聚焦，用户不用再找输入框
-                    seq.current++
-                    setKeyword('')
-                    setSubmittedKeyword('')
-                    setRawResults([])
-                    setFilter('all')
-                    setStatus('idle')
-                    inputRef.current?.focus()
-                  }}
-                >
+                <Button size="sm" variant="secondary" onClick={clearInput}>
                   换个关键词
                 </Button>
               ) : (
@@ -521,18 +479,15 @@ export default function SearchPage() {
 
         {status === 'idle' && (
           <EmptyState
-            icon={<Search size={22} strokeWidth={2} />}
+            icon={<Search size={34} strokeWidth={1.7} />}
             title={keyword.trim() ? '按回车或点「搜索」继续' : '输入关键词开始搜索'}
-            desc="支持歌曲名与歌手，跨网易云 / QQ / 酷狗"
+            desc="支持歌曲名与歌手，跨网易云 / QQ 音乐 / 酷狗"
           />
         )}
 
         {/* 只在「已完成」时渲染结果行：加载/失败期间不能把旧结果继续排在下面 */}
         {status === 'done' && (
           <>
-            {/* 虚拟滚动占位。必须加 .vs-spacer（flex:none）：
-                .search-results 是 flex 列，裸 div 默认 flex-shrink:1，会被压成 0 高，
-                总滚动高度随之塌缩 → 只能滚到前二十来条，后面的条目永远看不到。 */}
             {padTop > 0 && (
               <div className="vs-spacer" style={{ height: padTop }} aria-hidden="true" />
             )}
@@ -540,6 +495,7 @@ export default function SearchPage() {
               <SongRow
                 key={`${s.id}-${start + i}`}
                 song={s}
+                index={start + i + 1}
                 liked={favorites.some((f) => keyOf(f) === keyOf(s))}
                 onToggleLike={(song) => toggleFavorite(song)}
                 onPlay={(song) => playSong(song)}

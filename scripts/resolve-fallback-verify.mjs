@@ -478,6 +478,142 @@ try {
       JSON.stringify(seen),
     )
   }
+  section('⑨ 方案 C：补充中继命中 + gdstudio 故障熔断（冷却期内不再空打）')
+  {
+    const CUR = '8001'
+    const NEXT = '8002'
+    let gdCur = 0
+    process.env.GUAQ_NETEASE_RELAYS = 'https://relay.test/api?id={id}&br={br}'
+    useRoute((url, method) => {
+      if (url.includes('/eapi/song/enhance/player/url')) {
+        // eapi 只给试听片段，迫使走回退链
+        return jsonRes({ data: [{ url: `${CDN}/t8-preview.mp3`, size: 300_000, br: 128000 }] })
+      }
+      if (url.includes('/eapi/cloudsearch/pc')) return jsonRes({ result: { songs: [] } })
+      // gdstudio 整站 521（故障期）：应重试 3 次后熔断
+      if (url.includes('gdstudio')) {
+        gdCur += 1
+        return statusRes(521)
+      }
+      if (url.includes('relay.test')) {
+        return jsonRes({ data: { items: [{ url: `${CDN}/t8-relay-full.mp3` }] } })
+      }
+      if (method === 'HEAD') {
+        return headRes(url.includes('t8-relay-full.mp3') ? 5_000_000 : 300_000)
+      }
+      return statusRes(404)
+    })
+    const r = await requestUrl({ id: CUR, ...SONG })
+    ok(r.body.via === 'relay', 'via=relay（补充中继命中）', JSON.stringify(r.body))
+    ok(
+      String(r.body.url || '').includes('t8-relay-full.mp3') &&
+        countCalls((c) => c.url.includes(`id=${CUR}`) && c.url.includes('br=320')) > 0,
+      '自定义中继模板的 {id}/{br} 占位符被正确替换',
+      JSON.stringify(r.body),
+    )
+    ok(gdCur === 3, '故障实例 5xx 共请求 3 次（1 + 2 次重试）', `实际 ${gdCur}`)
+
+    // 第二次请求：gdstudio 处于 60s 冷却期，直接跳过（0 次请求），不再为每首歌白等重试
+    gdCur = 0
+    useRoute((url, method) => {
+      if (url.includes('/eapi/song/enhance/player/url')) {
+        return jsonRes({ data: [{ url: `${CDN}/t8-next-full.mp3`, size: 5_000_000, br: 128000 }] })
+      }
+      if (url.includes('/eapi/cloudsearch/pc')) return jsonRes({ result: { songs: [] } })
+      if (url.includes('gdstudio')) {
+        gdCur += 1
+        return statusRes(521)
+      }
+      if (method === 'HEAD') return headRes(5_000_000)
+      return statusRes(404)
+    })
+    const r2 = await requestUrl({ id: NEXT, ...SONG })
+    ok(r2.body.via === 'netease-meting', '冷却期不影响其它通道命中', JSON.stringify(r2.body))
+    ok(gdCur === 0, '熔断后冷却期内不再请求故障 gdstudio 实例', `实际 ${gdCur}`)
+    delete process.env.GUAQ_NETEASE_RELAYS
+  }
+  section('⑩ 星海音乐源：VIP 试听被拦后补全 + 音质档位映射 + high/lossless 排序')
+  {
+    // 10a：standard —— eapi 只给试听、其余候选全空 → 星海命中补全
+    useRoute((url, method) => {
+      if (url.includes('/eapi/song/enhance/player/url'))
+        return jsonRes({ data: [{ url: `${CDN}/t10-preview.mp3`, size: 300_000, br: 128000 }] })
+      if (url.includes('/eapi/cloudsearch/pc')) return jsonRes({ result: { songs: [] } })
+      if (url.includes('yy.kxwa.top'))
+        return jsonRes({ code: 200, url: 'http://1.1.1.1/t10-xinghai-full.mp3' })
+      if (method === 'HEAD')
+        return headRes(url.includes('t10-xinghai-full.mp3') ? 5_000_000 : 300_000)
+      return statusRes(404)
+    })
+    const a = await requestUrl({ id: '9001', ...SONG })
+    ok(a.body.via === 'xinghai', 'via=xinghai（公共音源补全）', JSON.stringify(a.body))
+    ok(
+      countCalls(
+        (c) =>
+          c.url.includes('yy.kxwa.top') &&
+          c.url.includes('songmid=9001') &&
+          c.url.includes('quality=128k'),
+      ) > 0,
+      'standard 档以 quality=128k 请求星海',
+    )
+    ok(a.body.rejected === 1, 'rejected=1（eapi 试听片段被体检拦下）', String(a.body.rejected))
+    ok(
+      String(a.body.url || '').includes('t10-xinghai-full.mp3'),
+      '采用星海直链',
+      String(a.body.url),
+    )
+  }
+  {
+    // 10b：high —— 星海与 gdstudio 同时可用时星海排在前面（quality=320k）
+    useRoute((url, method) => {
+      if (url.includes('/eapi/song/enhance/player/url')) return jsonRes({ data: [{ url: '' }] })
+      if (url.includes('/eapi/cloudsearch/pc')) return jsonRes({ result: { songs: [] } })
+      if (url.includes('yy.kxwa.top'))
+        return jsonRes({ code: 200, url: 'http://1.1.1.1/t10-xinghai-320.mp3' })
+      if (url.includes('gdstudio'))
+        return jsonRes({ url: `${CDN}/t10-gd-320.mp3`, br: 320, size: 11_000_000 })
+      if (method === 'HEAD') return headRes(11_000_000)
+      return statusRes(404)
+    })
+    const b = await requestUrl({ id: '9002', ...SONG, quality: 'high' })
+    ok(b.body.via === 'xinghai', 'high 档星海优先于 gdstudio', JSON.stringify(b.body))
+    ok(
+      countCalls((c) => c.url.includes('yy.kxwa.top') && c.url.includes('quality=320k')) > 0,
+      'high 档以 quality=320k 请求星海',
+    )
+    ok(
+      String(b.body.url || '').includes('t10-xinghai-320.mp3'),
+      '采用星海 320k 直链',
+      String(b.body.url),
+    )
+  }
+  {
+    // 10c：lossless —— 星海 502 落空后，后面的无损候选照常兜底，且星海请求用 quality=flac。
+    // 注意：上面 ⑨ 已把 gdstudio 实例打进 60s 熔断冷却，这里兜底命中会落到 eapi 无损。
+    useRoute((url, method) => {
+      if (url.includes('/eapi/song/enhance/player/url'))
+        return jsonRes({
+          data: [{ url: `${CDN}/t10-lossless.flac`, size: 60_000_000, br: 1_600_000 }],
+        })
+      if (url.includes('/eapi/cloudsearch/pc')) return jsonRes({ result: { songs: [] } })
+      if (url.includes('yy.kxwa.top'))
+        return jsonRes({ code: 502, msg: '统一上游请求失败：upstream HTTP 404' })
+      if (url.includes('gdstudio'))
+        return jsonRes({ url: `${CDN}/t10-gd-lossless.flac`, br: 999, size: 30_000_000 })
+      if (method === 'HEAD') return headRes(60_000_000)
+      return statusRes(404)
+    })
+    const c = await requestUrl({ id: '9003', ...SONG, quality: 'lossless' })
+    ok(
+      c.body.via === 'netease-meting',
+      'lossless 档星海失败后 eapi 无损兜底',
+      JSON.stringify(c.body),
+    )
+    ok(
+      countCalls((c2) => c2.url.includes('yy.kxwa.top') && c2.url.includes('quality=flac')) > 0,
+      'lossless 档以 quality=flac 请求星海',
+    )
+  }
 } finally {
   rmSync(tmp, { recursive: true, force: true })
 }

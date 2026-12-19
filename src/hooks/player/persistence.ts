@@ -35,27 +35,68 @@ function isSong(item: unknown): item is Song {
   )
 }
 
-/** 读取一个数组存档；非 JSON / 非数组 / 隐私模式一律回退空数组 */
+/** 损坏/含非法元素原始存档的兜底副本后缀（`guaq.favorites.corrupt` 等） */
+const CORRUPT_SUFFIX = '.corrupt'
+
+/**
+ * 读取异常或过滤掉非法元素前，把原始字符串原样另存一份。
+ *
+ * 为什么需要：以前 `loadList` 解析失败直接返回 `[]`，下一次收藏/删队列就会把
+ * 空数组（或只剩新加的一条）写回原 key，原始存档被**不可逆覆盖**。先留副本
+ * 再继续工作，至少给人工恢复留一条后路；备份写失败不影响主流程。
+ */
+function backupCorrupt(storageKey: string, raw: string | null, reason: unknown): void {
+  if (!raw) return
+  try {
+    localStorage.setItem(storageKey + CORRUPT_SUFFIX, raw)
+    console.warn(`[dbg] 本地存档 ${storageKey} 读取异常，已原样备份到 .corrupt：`, reason)
+  } catch {
+    /* 配额不足等场景：放弃备份，不影响本次读取回退 */
+  }
+}
+
+/**
+ * 读取一个数组存档；非 JSON / 非数组 / 隐私模式一律回退空数组。
+ * 解析失败或有元素被过滤时先把原始内容备份，避免后续 save 覆盖掉可恢复的数据。
+ */
 function loadList<T>(key: string, isValid?: (item: unknown) => boolean): T[] {
+  const storageKey = scopedKey(key)
+  let raw: string | null = null
   try {
     // 账号分仓：同一台机器上 A 的收藏不会出现在 B 的账号里（见 lib/accountScope）
-    const raw = localStorage.getItem(scopedKey(key))
+    raw = localStorage.getItem(storageKey)
     if (!raw) return []
     const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    const list = isValid ? parsed.filter(isValid) : parsed
+    if (!Array.isArray(parsed)) {
+      backupCorrupt(storageKey, raw, '存档不是数组')
+      return []
+    }
+    if (!isValid) return parsed as T[]
+    const list = parsed.filter(isValid)
+    if (list.length !== parsed.length) {
+      backupCorrupt(storageKey, raw, `过滤了 ${parsed.length - list.length} 个结构非法的元素`)
+    }
     return list as T[]
-  } catch {
+  } catch (e) {
+    backupCorrupt(storageKey, raw, e)
     return []
   }
 }
 
-/** 写入一个存档；JSON.stringify 失败 / 隐私模式静默忽略 */
+/** 写失败过的 key（只告警一次，避免每次收藏都刷屏） */
+const saveWarned = new Set<string>()
+
+/** 写入一个存档；配额/隐私模式失败只告警一次（旧值原样保留，新变更不落盘） */
 function save(key: string, value: unknown): void {
+  const storageKey = scopedKey(key)
   try {
-    localStorage.setItem(scopedKey(key), JSON.stringify(value))
-  } catch {
-    /* 隐私模式等场景忽略 */
+    localStorage.setItem(storageKey, JSON.stringify(value))
+    saveWarned.delete(storageKey)
+  } catch (e) {
+    if (!saveWarned.has(storageKey)) {
+      saveWarned.add(storageKey)
+      console.warn(`[dbg] 本地存档 ${storageKey} 写入失败（可能是配额已满），本次变更未落盘:`, e)
+    }
   }
 }
 
@@ -68,18 +109,42 @@ export function loadFavorites(): Song[] {
 }
 
 export function loadPlaylists(): Playlist[] {
-  return loadList<Playlist>(LS_PLAYLISTS, (p) => {
+  // 校验粒度从「整张歌单」收细到「歌单骨架 + 内部单曲」：
+  // 旧实现用 songs.every(isSong)，只要歌单里混进一条坏数据，整张歌单会被静默丢弃，
+  // 之后任何一次保存都会把它永久删掉。现在保留歌单本身、只剔除坏单曲并备份原档。
+  const rawList = loadList<unknown>(LS_PLAYLISTS)
+  const out: Playlist[] = []
+  let droppedSongs = 0
+  let droppedLists = 0
+  for (const p of rawList) {
     const it = p as Partial<Playlist> | null
-    return (
-      !!it &&
-      typeof it.id === 'string' &&
-      typeof it.name === 'string' &&
-      Array.isArray(it.songs) &&
-      // songs 元素同样要过 Song 校验：此前只校验到 Array.isArray，
-      // 歌单里的 null/缺字段元素照样会让渲染层抛错白屏。
-      it.songs.every(isSong)
-    )
-  })
+    if (
+      !it ||
+      typeof it !== 'object' ||
+      typeof it.id !== 'string' ||
+      typeof it.name !== 'string' ||
+      !Array.isArray(it.songs)
+    ) {
+      droppedLists++
+      continue
+    }
+    const songs = it.songs.filter(isSong)
+    droppedSongs += it.songs.length - songs.length
+    out.push({ ...(it as Playlist), songs })
+  }
+  if (droppedSongs > 0 || droppedLists > 0) {
+    try {
+      const storageKey = scopedKey(LS_PLAYLISTS)
+      backupCorrupt(
+        storageKey,
+        localStorage.getItem(storageKey),
+        `丢弃 ${droppedLists} 张非法歌单、${droppedSongs} 条非法单曲`,
+      )
+    } catch {
+      /* 备份失败不影响读取结果 */
+    }
+  }
+  return out
 }
 
 export function loadVolume(): number {

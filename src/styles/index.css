@@ -65,6 +65,11 @@
   --danger: #e94560;
   --danger-text: #ffb3c0;
   --glass-blur: 28px;
+  /* 三档玻璃统一模糊半径：soft（内嵌/列表） / standard（卡片/面板） / float（导航/播放条/浮层）。
+     页面不再各自写 blur 与透明度，自定义背景保护也只改填充变量与 brightness。 */
+  --glass-soft-blur: 14px;
+  --glass-standard-blur: 28px;
+  --glass-float-blur: 30px;
   /* 轻玻璃 / 悬浮玻璃的填充色单独变量化：默认值与原先写死的白色半透明一致，
      自定义背景时整套换成深色（见「自定义背景 · 可读性保护」）——
      白 2.8% 的填充压在亮图上等于没有底板，文字会「浮」进去。 */
@@ -609,18 +614,18 @@ html[data-bg-protect='1'] .titlebar {
    所以不会陷入「要清晰就看不见字」的死结。
    数值按最坏情况（纯白素材）核算：面板底亮度 ≈0.16，白字约 4.6:1。 */
 html[data-bg-protect='1'] .glass {
-  backdrop-filter: blur(var(--glass-blur)) saturate(150%) brightness(0.35);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%) brightness(0.35);
+  backdrop-filter: blur(var(--glass-standard-blur)) saturate(150%) brightness(0.35);
+  -webkit-backdrop-filter: blur(var(--glass-standard-blur)) saturate(150%) brightness(0.35);
 }
 
 html[data-bg-protect='1'] .glass-soft {
-  backdrop-filter: blur(14px) saturate(150%) brightness(0.35);
-  -webkit-backdrop-filter: blur(14px) saturate(150%) brightness(0.35);
+  backdrop-filter: blur(var(--glass-soft-blur)) saturate(150%) brightness(0.35);
+  -webkit-backdrop-filter: blur(var(--glass-soft-blur)) saturate(150%) brightness(0.35);
 }
 
 html[data-bg-protect='1'] .glass-float {
-  backdrop-filter: blur(32px) saturate(190%) brightness(0.35);
-  -webkit-backdrop-filter: blur(32px) saturate(190%) brightness(0.35);
+  backdrop-filter: blur(var(--glass-float-blur)) saturate(160%) brightness(0.35);
+  -webkit-backdrop-filter: blur(var(--glass-float-blur)) saturate(160%) brightness(0.35);
 }
 
 /* 图标不吃 text-shadow（那是文字属性），亮底上得用投影拉出轮廓：
@@ -676,9 +681,9 @@ html[data-bg-protect='1'] .tab.on {
    ========================================================================= */
 .glass {
   position: relative;
-  background: var(--glass-fill);
-  backdrop-filter: blur(var(--glass-blur)) saturate(180%);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+  background: linear-gradient(180deg, var(--glass-fill-hi), var(--glass-fill));
+  backdrop-filter: blur(var(--glass-standard-blur)) saturate(160%);
+  -webkit-backdrop-filter: blur(var(--glass-standard-blur)) saturate(160%);
   border: 1px solid var(--glass-stroke);
   border-radius: var(--r-xl);
   box-shadow:
@@ -719,17 +724,17 @@ html[data-bg-protect='1'] .tab.on {
 /* 轻玻璃：用于列表项、内嵌面板，模糊更弱、填充更淡 */
 .glass-soft {
   background: var(--glass-soft-fill);
-  backdrop-filter: blur(14px) saturate(150%);
-  -webkit-backdrop-filter: blur(14px) saturate(150%);
-  border: 1px solid color-mix(in srgb, var(--text-hi) 7%, transparent);
+  backdrop-filter: blur(var(--glass-soft-blur)) saturate(150%);
+  -webkit-backdrop-filter: blur(var(--glass-soft-blur)) saturate(150%);
+  border: 1px solid color-mix(in srgb, var(--text-hi) 9%, transparent);
   border-radius: var(--r-lg);
 }
 
-/* 悬浮玻璃：Tab 栏、迷你播放条。带明显投影，像真的浮在内容之上 */
+/* 悬浮玻璃：左侧导航、底部播放条、浮层面板。带明显投影，像真的浮在内容之上 */
 .glass-float {
   background: var(--glass-float-fill);
-  backdrop-filter: blur(32px) saturate(190%);
-  -webkit-backdrop-filter: blur(32px) saturate(190%);
+  backdrop-filter: blur(var(--glass-float-blur)) saturate(160%);
+  -webkit-backdrop-filter: blur(var(--glass-float-blur)) saturate(160%);
   border: 1px solid color-mix(in srgb, var(--text-hi) 12%, transparent);
   border-radius: var(--r-xl);
   box-shadow:

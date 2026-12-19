@@ -1,11 +1,13 @@
 import type { ReactNode } from 'react'
 import Card from '../ui/Card'
+import Toggle from '../ui/Toggle'
+import UISettingRow from '../ui/SettingRow'
 
 /**
  * 设置页基础控件。
  *
- * 这些组件只负责「排版 + 可访问语义」，不持有任何业务状态：
- * 设置页与播放页浮层共用同一套视觉，避免两处各自长出一套开关/行样式。
+ * 这些组件只负责「排版 + 可访问语义」，不持有任何业务状态；
+ * 设置页与播放页浮层共用同一套视觉，底层已收敛到 ui/ 基础件。
  */
 
 interface SettingsCardProps {
@@ -46,13 +48,9 @@ interface SettingRowProps {
 /** 一行设置：左侧标题/说明，右侧控件 */
 export function SettingRow({ label, desc, children }: SettingRowProps) {
   return (
-    <div className="set-row">
-      <div className="set-main">
-        <b>{label}</b>
-        {desc && <em>{desc}</em>}
-      </div>
-      <div className="set-control">{children}</div>
-    </div>
+    <UISettingRow label={label} desc={desc}>
+      {children}
+    </UISettingRow>
   )
 }
 
@@ -64,22 +62,7 @@ interface SwitchProps {
   disabled?: boolean
 }
 
-/**
- * 开关。用 role="switch" 而不是 checkbox：
- * 读屏器会直接播报「开/关」，与设置页的语义一致。
- */
+/** 开关：底层由 ui/Toggle 统一实现。 */
 export function Switch({ checked, onChange, label, disabled }: SwitchProps) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      className={`switch${checked ? ' on' : ''}`}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-    >
-      <i />
-    </button>
-  )
+  return <Toggle checked={checked} onChange={onChange} label={label} disabled={disabled} />
 }

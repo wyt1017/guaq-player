@@ -1,19 +1,11 @@
 import { useEffect, useRef } from 'react'
-import {
-  ArrowLeft,
-  Captions,
-  Cloud,
-  Info,
-  Keyboard,
-  Music2,
-  Palette,
-  SlidersHorizontal,
-} from 'lucide-react'
+import { ArrowLeft, Cloud, Keyboard, Palette, Play, SlidersHorizontal } from 'lucide-react'
 import type { useAccount } from '../hooks/useAccount'
 import type { useCloudSync } from '../hooks/useCloudSync'
 import { resetLyricPrefs } from '../hooks/useLyricPrefs'
 import { resetFxSettings } from '../hooks/useFxSettings'
 import { setAudioQuality } from '../hooks/useAudioQuality'
+import { useScrollMask } from '../hooks/useScrollMask'
 import AccountPanel from './AccountPanel'
 import AppearanceSection from './settings/AppearanceSection'
 import AudioSection from './settings/AudioSection'
@@ -38,22 +30,25 @@ interface Props extends AppearanceProps {
   onOpenAccount?: () => void
 }
 
-const TABS: { key: SettingsTab; label: string; Icon: typeof Music2 }[] = [
-  { key: 'playback', label: '播放相关', Icon: Music2 },
-  { key: 'audio', label: '声音效果', Icon: SlidersHorizontal },
+const TABS: { key: SettingsTab; label: string; Icon: typeof Play }[] = [
+  { key: 'playback', label: '播放', Icon: Play },
   { key: 'appearance', label: '外观', Icon: Palette },
-  { key: 'lyric', label: '桌面歌词', Icon: Captions },
+  { key: 'audio', label: '音频', Icon: SlidersHorizontal },
   { key: 'shortcuts', label: '快捷键', Icon: Keyboard },
   { key: 'account', label: '账号与数据', Icon: Cloud },
-  { key: 'about', label: '关于', Icon: Info },
 ]
 
 /**
- * 设置页：左侧分类 + 右侧滚动内容。
+ * 设置页：左侧分类导航（播放 / 外观 / 音频 / 快捷键 / 账号与数据）+ 右侧内容面板。
  *
- * 所有控件都复用播放页浮层那一套（AppearanceControls / AudioFxControls /
- * LyricStyleControls），本页只负责页面级排版与「恢复默认」编排。
- * 账号面板由 App 传入同一份 useAccount / useCloudSync 实例，避免重复起同步定时器。
+ * 复刻现有全部设置项与控件，不丢功能：
+ *  - 播放：在线播放音质 / 睡眠定时 / 歌曲间淡入淡出 / 任务栏快捷播控 + 桌面歌词样式与校准；
+ *  - 外观：歌词主题 / 背景模式 / 自定义图库 / 背景玻璃；
+ *  - 音频：EQ / 低音 / 混响 / 空间音频与恢复默认；
+ *  - 快捷键：键位表全部由 src/lib/shortcuts.ts 真源生成；
+ *  - 账号与数据：账号面板（登录/同步/备份/退出）+ 关于与恢复所有设置。
+ *
+ * 右侧内容容器自身滚动（带底部渐隐遮罩），页面本身不产生整页滚动。
  */
 export default function SettingsPage({
   tab,
@@ -73,6 +68,8 @@ export default function SettingsPage({
     scrollRef.current?.scrollTo({ top: 0 })
   }, [tab])
 
+  const { isScroll } = useScrollMask<HTMLDivElement>(`${tab}`, scrollRef)
+
   const resetAppearance = () => {
     appearance.onLyricTheme('glass')
     appearance.onBgMode('blob')
@@ -90,45 +87,52 @@ export default function SettingsPage({
   const section = (() => {
     switch (tab) {
       case 'playback':
-        return <PlaybackSection />
-      case 'audio':
-        return <AudioSection />
+        return (
+          <>
+            <PlaybackSection />
+            <div className="settings-subhead">桌面歌词</div>
+            <DesktopLyricSection />
+          </>
+        )
       case 'appearance':
         return <AppearanceSection {...appearance} onReset={resetAppearance} />
-      case 'lyric':
-        return <DesktopLyricSection />
+      case 'audio':
+        return <AudioSection />
       case 'shortcuts':
         return <ShortcutsSection />
       case 'account':
         return (
-          <AccountPanel
-            account={account}
-            sync={sync}
-            favorites={favorites}
-            playlists={playlists}
-            onOpenAccount={onOpenAccount}
-          />
+          <>
+            <AccountPanel
+              account={account}
+              sync={sync}
+              favorites={favorites}
+              playlists={playlists}
+              onOpenAccount={onOpenAccount}
+            />
+            <div className="settings-subhead">关于与重置</div>
+            <AboutSection onResetAll={resetAll} />
+          </>
         )
-      case 'about':
-        return <AboutSection onResetAll={resetAll} />
     }
   })()
 
   return (
-    <section className="page settings-page" data-settings-tab={tab}>
+    <section className="view-page settings-view" data-settings-tab={tab} aria-label="设置">
       <PageHeader
         className="settings-page-head"
+        eyebrow="SETTINGS"
         back={
-          <IconButton label="返回" className="settings-back" onClick={onBack}>
+          <IconButton label="返回" title="返回上一页" className="page-back" onClick={onBack}>
             <ArrowLeft size={17} strokeWidth={2} />
           </IconButton>
         }
         title="设置"
-        subtitle="播放、声音、外观与账号"
+        subtitle="播放、外观、音频与账号数据"
       />
 
-      <div className="settings-body">
-        <nav className="settings-nav" aria-label="设置分类">
+      <div className="settings-layout">
+        <nav className="settings-cat" aria-label="设置分类">
           {TABS.map(({ key, label, Icon }) => (
             <button
               key={key}
@@ -137,13 +141,17 @@ export default function SettingsPage({
               aria-current={tab === key ? 'page' : undefined}
               onClick={() => onTab(key)}
             >
-              <Icon size={15} strokeWidth={2} />
+              <Icon size={16} strokeWidth={2} />
               <span>{label}</span>
             </button>
           ))}
         </nav>
 
-        <div className="settings-scroll" ref={scrollRef}>
+        <div
+          className={`settings-pane${isScroll ? ' is-scroll' : ''}`}
+          ref={scrollRef}
+          aria-label="设置内容"
+        >
           <div className="settings-content">{section}</div>
         </div>
       </div>
