@@ -4,7 +4,17 @@
 // 参数一律在主进程侧做窄化（String()、字段挑选），不把渲染层传来的对象原样透传 ——
 // 前端可以传任何东西，主进程必须假设它是坏的。
 import { ipcMain } from 'electron'
-import { sendCode, sessionInfo, signIn, signOut, signUp, verifyCode } from './cloudAuth'
+import {
+  getCaptcha,
+  resetPassword,
+  sendCode,
+  sessionInfo,
+  signIn,
+  signOut,
+  signUp,
+  verifyCaptcha,
+  verifyCode,
+} from './cloudAuth'
 import {
   backfillDaily,
   pullAll,
@@ -25,9 +35,37 @@ export function registerCloudIpc(): void {
   ipcMain.handle('cloud:sign-out', () => signOut())
 
   // ── 注册流程（发码 → 验码 → 注册）──
-  ipcMain.handle('cloud:send-code', (_e, email: unknown) => sendCode(str(email)))
-  ipcMain.handle('cloud:verify-code', (_e, id: unknown, code: unknown) =>
-    verifyCode(str(id), str(code)),
+  ipcMain.handle('cloud:send-code', (_e, email: unknown, captchaToken: unknown, target: unknown) =>
+    sendCode(str(email), str(captchaToken) || undefined, target === 'USER' ? 'USER' : 'ANY'),
+  )
+  ipcMain.handle('cloud:verify-code', (_e, id: unknown, code: unknown, captchaToken: unknown) =>
+    verifyCode(str(id), str(code), str(captchaToken) || undefined),
+  )
+
+  // ── 找回密码（邮箱验证码验证通过后直接设新密码）──
+  ipcMain.handle(
+    'cloud:reset-password',
+    (
+      _e,
+      args: {
+        email?: unknown
+        newPassword?: unknown
+        verificationToken?: unknown
+        captchaToken?: unknown
+      },
+    ) =>
+      resetPassword({
+        email: str(args?.email),
+        newPassword: typeof args?.newPassword === 'string' ? args.newPassword : '',
+        verificationToken: str(args?.verificationToken),
+        captchaToken: str(args?.captchaToken) || undefined,
+      }),
+  )
+
+  // ── 图形验证码（人机验证）──
+  ipcMain.handle('cloud:captcha-get', () => getCaptcha())
+  ipcMain.handle('cloud:captcha-verify', (_e, token: unknown, key: unknown) =>
+    verifyCaptcha(str(token), str(key)),
   )
 
   ipcMain.handle(
@@ -39,6 +77,7 @@ export function registerCloudIpc(): void {
         verificationToken?: unknown
         username?: unknown
         password?: unknown
+        captchaToken?: unknown
       },
     ) =>
       signUp({
@@ -46,14 +85,18 @@ export function registerCloudIpc(): void {
         verificationToken: str(args?.verificationToken),
         username: str(args?.username),
         password: typeof args?.password === 'string' ? args.password : '',
+        captchaToken: str(args?.captchaToken) || undefined,
       }),
   )
 
-  ipcMain.handle('cloud:sign-in', (_e, args: { username?: unknown; password?: unknown }) =>
-    signIn({
-      username: str(args?.username),
-      password: typeof args?.password === 'string' ? args.password : '',
-    }),
+  ipcMain.handle(
+    'cloud:sign-in',
+    (_e, args: { username?: unknown; password?: unknown; captchaToken?: unknown }) =>
+      signIn({
+        username: str(args?.username),
+        password: typeof args?.password === 'string' ? args.password : '',
+        captchaToken: str(args?.captchaToken) || undefined,
+      }),
   )
 
   // ── 数据同步 ──

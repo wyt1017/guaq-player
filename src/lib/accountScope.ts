@@ -14,6 +14,8 @@
 // 残留」。reload 一次几十毫秒，只在登录/登出/换号时发生，换来的是「绝对干净」。
 //
 // 注意：`guaq.scope` 自身**不能**带作用域，否则会自我递归。
+import { mergeClaimValue } from './claimMerge'
+
 const SCOPE_KEY = 'guaq.scope'
 
 /** 未登录时使用的桶名 */
@@ -65,7 +67,7 @@ export function setScope(uid: string | null): void {
 export const CLAIM_FLAG = 'guaq.scope.claimed'
 
 /**
- * 登录后把未登录桶里的数据「认领」到账号桶（**复制，不删除原数据**）。
+ * 登录后把未登录桶里的数据「认领」到账号桶（**复制/合并，不删除原数据**）。
  *
  * 场景：用户装好播放器先用了一阵（未登录），后来才注册账号。
  * 那些听歌历史与收藏理应归到他名下，否则登录瞬间统计就「清零」了。
@@ -73,15 +75,26 @@ export const CLAIM_FLAG = 'guaq.scope.claimed'
  * 只复制目标桶里**还不存在**的 key：如果账号桶已经有数据（换台设备登录过），
  * 不去覆盖它 —— 认领是为了补齐，不是为了让本机数据赢。
  *
- * **每台设备只认领一次**，由 CLAIM_FLAG 记录（不区分 uid）。早期版本按 uid 判断，
- * 结果是同一台电脑上每换一个账号就认领一次：A 未登录期间听的历史，
- * 会被复制进 B 的账号 —— 多用户共用一台电脑时就是数据串号。
+ * **换账号绝不认领**：CLAIM_FLAG 记录上次认领的 uid，标记属于别的账号时直接返回 0。
+ * 早期版本按 uid 判断（同一台电脑每换一个账号就认领一次，A 未登录期间听的历史会被
+ * 复制进 B 的账号）；后来改成「每台设备只认领一次、不区分 uid」，又导致同一账号
+ * 退出/会话失效/离线使用期间写进未登录桶的新数据再也回不到账号仓。现行规则介于两者：
+ *   · 标记为空（首次登录）→ 只复制账号桶缺失的 key；
+ *   · 标记是**同一个 uid** → 视为「再次认领」：缺失的 key 照常复制，已存在的
+ *     favorites/playlists/stats/queue 做只增不减的合并（收集/歌单并集、统计按天按
+ *     曲目取大、队列仅在账号桶为空时复制），其余 key 仍只补缺失、不覆盖；
+ *   · 标记是**别的 uid** → 仍返回 0，不把上一个人的数据带过去。
  *
- * @returns 实际复制的 key 数量（0 表示无需认领）
+ * 幂等：两份数据一致时合并不产生任何变更，返回 0（不写盘）。
+ *
+ * @returns 实际复制/合并的 key 数量（0 表示没有变化）
  */
 export function claimLocalData(uid: string): number {
   try {
-    if (localStorage.getItem(CLAIM_FLAG)) return 0
+    const claimedBy = localStorage.getItem(CLAIM_FLAG)
+    // 标记属于别的账号：保持「换账号不带走前一个人数据」的隔离，不认领
+    if (claimedBy !== null && claimedBy !== uid) return 0
+    const reClaim = claimedBy === uid
     const bases: string[] = []
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i)
@@ -91,17 +104,28 @@ export function claimLocalData(uid: string): number {
       if (k.includes('@')) continue
       bases.push(k)
     }
-    let copied = 0
+    let changed = 0
     for (const base of bases) {
       const target = `${base}@${uid}`
-      if (localStorage.getItem(target) !== null) continue
       const value = localStorage.getItem(base)
       if (value === null) continue
-      localStorage.setItem(target, value)
-      copied++
+      const existing = localStorage.getItem(target)
+      if (existing === null) {
+        localStorage.setItem(target, value)
+        changed++
+        continue
+      }
+      // 首次认领：账号桶已有就不覆盖（与旧行为一致）。
+      // 同账号再次认领：只对支持合并的 key 做「只增不减」合并，其余仍不动。
+      if (!reClaim) continue
+      const merged = mergeClaimValue(base, existing, value)
+      if (merged !== null) {
+        localStorage.setItem(target, merged)
+        changed++
+      }
     }
-    localStorage.setItem(CLAIM_FLAG, uid)
-    return copied
+    if (claimedBy === null) localStorage.setItem(CLAIM_FLAG, uid)
+    return changed
   } catch {
     return 0
   }

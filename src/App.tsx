@@ -12,6 +12,7 @@ import MiniTaskbarBridge from './components/MiniTaskbarBridge'
 import ErrorBoundary from './components/ErrorBoundary'
 import GuaqBackground from './components/GuaqBackground'
 import PlaybackStatus from './components/PlaybackStatus'
+import SaveHealthBanner from './components/SaveHealthBanner'
 import UpdateBanner from './components/UpdateBanner'
 import AppNav from './components/AppNav'
 import PlayerBar from './components/PlayerBar'
@@ -249,6 +250,8 @@ export default function App() {
       <MiniTaskbarBridge />
       {/* 全局播放状态条：起播进度 / 取消 / 失败 / 已跳过（所有页面可见） */}
       <PlaybackStatus />
+      {/* 本地存档写盘失败提示：收藏/歌单/队列写失败不再静默丢失 */}
+      <SaveHealthBanner />
       {/* 新版本提示：底部浮层，不进文档流 */}
       <UpdateBanner update={update} />
 

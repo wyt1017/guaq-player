@@ -11,6 +11,7 @@ import {
   Pencil,
   Play,
   Plus,
+  SkipForward,
   Trash2,
   X,
 } from 'lucide-react'
@@ -48,8 +49,9 @@ interface CtxMenu {
 /**
  * 我的收藏页：歌曲 / 歌单 分段。
  *
- *  - 歌曲：我的收藏列表（空态带图标与引导）；保留 ♥ 一键收藏、添加歌单、
- *    删除确认（单曲/批量）、多选批量入队/归类/删除；
+ *  - 歌曲：我的收藏列表（空态带图标与引导）；歌曲行保留 ♥ 一键收藏/取消收藏、
+ *    添加到歌单、下一首播放；「我的收藏」列表不放垃圾桶（♥ 即取消收藏），
+ *    自建歌单详情保留垃圾桶（从歌单移除需确认）；多选仍支持批量入队/归类/删除；
  *  - 歌单：自建歌单卡片网格 + 新建歌单；点击卡片进入歌单曲目（返回按钮回网格），
  *    卡片支持右键/「更多」重命名与删除（删除歌单先确认，不影响「我的收藏」）。
  */
@@ -60,6 +62,7 @@ export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }
     currentSong,
     loadAndPlay,
     playList,
+    playNext,
     toggleFavorite,
     createPlaylist,
     deletePlaylist,
@@ -223,21 +226,19 @@ export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }
     if (activeId === pid || selectedId === pid) setSelectedId(FAV_ID)
   }
 
-  // ── 单曲删除：先确认再执行 ──────────────────────────────────────────
-  // 「我的收藏」里的垃圾桶与 ♥ 是同一个结果（取消收藏），但前者是显式的
-  // 「删除」操作，必须有确认；♥ 保持一键切换，不被打断。
-  const deleteOne = async (s: Song) => {
+  // ── 歌单内单曲移除：先确认再执行 ──────────────────────────────────
+  // 「我的收藏」列表只保留 ♥ 一键取消收藏，不再放垃圾桶（两者结果相同）；
+  // 自建歌单详情里的垃圾桶是显式的「从歌单移除」，必须先确认。
+  const removeOneFromPlaylist = async (s: Song) => {
+    if (!activePl) return
     const sure = await confirm({
-      title: isFavList ? `取消收藏《${s.name}》？` : `从「${activeName}」移除《${s.name}》？`,
-      lines: isFavList
-        ? ['这首歌会从「我的收藏」移除，其他歌单与播放队列不受影响。', '之后可以重新收藏。']
-        : ['这首歌只会从当前歌单移除，「我的收藏」与其他歌单不受影响。', '之后可以重新添加。'],
+      title: `从「${activeName}」移除《${s.name}》？`,
+      lines: ['这首歌只会从当前歌单移除，「我的收藏」与其他歌单不受影响。', '之后可以重新添加。'],
       confirmText: '删除',
       danger: true,
     })
     if (!sure) return
-    if (isFavList) toggleFavorite(s)
-    else if (activePl) removeFromPlaylist(activePl.id, keyOf(s))
+    removeFromPlaylist(activePl.id, keyOf(s))
   }
 
   // ── 多选 ──────────────────────────────────────────────────────────
@@ -547,14 +548,25 @@ export default function LikesPage({ onOpenSearch }: { onOpenSearch: () => void }
                           </IconButton>
                           <PlaylistMenu song={s} />
                           <IconButton
-                            label={isFavList ? '取消收藏' : '从歌单移除'}
-                            title={isFavList ? '取消收藏' : '从歌单移除'}
+                            label="下一首播放"
+                            title="下一首播放"
                             size="sm"
                             className="row-act"
-                            onClick={() => void deleteOne(s)}
+                            onClick={() => playNext(s)}
                           >
-                            <Trash2 size={14} strokeWidth={2} />
+                            <SkipForward size={15} strokeWidth={2} />
                           </IconButton>
+                          {!isFavList && (
+                            <IconButton
+                              label="从歌单移除"
+                              title="从歌单移除"
+                              size="sm"
+                              className="row-act"
+                              onClick={() => void removeOneFromPlaylist(s)}
+                            >
+                              <Trash2 size={14} strokeWidth={2} />
+                            </IconButton>
+                          )}
                         </>
                       ) : undefined
                     }

@@ -17,6 +17,15 @@ import type { CloudBridge } from './cloud'
 /** 环境 ID（标识符而非密钥，写进客户端是安全的） */
 const CLOUD_ENV = 'creepy-rodent-d5gdhwg3ib47fc3e3'
 const CLOUD_HOST = `https://${CLOUD_ENV}.api.tcloudbasegateway.com`
+/**
+ * 浏览器直连网关受 CORS 约束，而网关的 Access-Control-Allow-Headers 白名单里
+ * 没有 x-captcha-token —— 带图形验证码令牌的请求会在预检阶段被拦（表现为
+ * 「网络不可用」）。dev 预览改走 Vite 同源代理 /api/cloud（见 vite.config.ts
+ * cloudProxyPlugin）；正式网页部署若直连失败，同样需要在站点侧配一条同源反代。
+ */
+// 同 useCloudSync 的 AUTO_PUSH：本项目没引 vite/client 类型，用断言把 import.meta.env 取出来。
+const IS_DEV = (import.meta as unknown as { env: { DEV: boolean } }).env.DEV
+const CLOUD_BASE = IS_DEV ? '/api/cloud' : CLOUD_HOST
 /** 提前多少毫秒刷新：留出一次往返余量 */
 const REFRESH_AHEAD_MS = 5 * 60 * 1000
 const REQUEST_TIMEOUT_MS = 20000
@@ -50,14 +59,38 @@ const ERROR_TEXT: Record<string, string> = {
   rate_limit_exceeded: '操作太频繁，请稍后再试',
   user_not_found: '该用户不存在',
   captcha_required: '需要先完成图形验证码',
+  captcha_invalid: '图形验证码不正确，请重新输入',
+  invalid_captcha: '图形验证码不正确，请重新输入',
+  captcha_expired: '图形验证码已过期，请点击图片刷新',
+  captcha_used: '图形验证码已使用，请点击图片刷新',
+  invalid_status: '尝试次数过多，账号已被暂时锁定，请稍后再试',
+  weak_password: '密码强度不足，请换一个更复杂的密码',
   'user already exists': '该邮箱已注册，请直接登录',
 }
 
 function translateError(raw: string, code: string): string {
-  const byCode = ERROR_TEXT[code]
+  const byCode = ERROR_TEXT[code] ?? ERROR_TEXT[code.toLowerCase()]
   if (byCode) return byCode
   const lower = raw.toLowerCase()
   if (lower.includes('already') || lower.includes('exists')) return '该账号或邮箱已被注册'
+  // 与主进程 cloudClient.translateError 同口径：验图失败实测回
+  // { code: "INVALID_ARGUMENT", error_description: "captcha does not match" }
+  if (
+    lower.includes('captcha') ||
+    lower.includes('图片验证码') ||
+    lower.includes('图形验证码') ||
+    lower.includes('人机验证')
+  ) {
+    if (lower.includes('required') || lower.includes('需要') || lower.includes('请先')) {
+      return '需要先完成图形验证码'
+    }
+    if (lower.includes('expired') || lower.includes('过期'))
+      return '图形验证码已过期，请点击图片刷新'
+    if (lower.includes('used') || lower.includes('已使用') || lower.includes('已被使用')) {
+      return '图形验证码已使用，请点击图片刷新'
+    }
+    return '图形验证码不正确，请重新输入'
+  }
   if (lower.includes('verification') || lower.includes('code error')) return '验证码不正确或已过期'
   if (lower.includes('rate') || lower.includes('too many') || lower.includes('frequency')) {
     return '操作太频繁，请稍后再试'
@@ -162,7 +195,7 @@ function refreshSession(): Promise<WebSession | null> {
 
   refreshing = (async () => {
     try {
-      const res = await fetch(`${CLOUD_HOST}/auth/v1/token`, {
+      const res = await fetch(`${CLOUD_BASE}/auth/v1/token`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -247,7 +280,7 @@ async function cloudRequest<T = unknown>(
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), timeoutMs)
   try {
-    const res = await fetch(`${CLOUD_HOST}${path}`, {
+    const res = await fetch(`${CLOUD_BASE}${path}`, {
       method,
       headers: finalHeaders,
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -281,6 +314,39 @@ async function cloudRequest<T = unknown>(
   } finally {
     clearTimeout(timer)
   }
+}
+
+// ── 设备标识 ──────────────────────────────────────────────────────────
+// 与桌面端 electron/cloudClient.ts 同口径：随机生成一次、缓存在本机，
+// 认证请求带上 x-device-id（平台风控用的设备维度，不是凭据）。
+const DEVICE_KEY = 'guaq.cloud.device-id'
+let cachedDeviceId: string | null = null
+
+function deviceId(): string {
+  if (cachedDeviceId) return cachedDeviceId
+  const fresh = () =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+  try {
+    const hit = localStorage.getItem(DEVICE_KEY)
+    if (hit) {
+      cachedDeviceId = hit
+      return hit
+    }
+    cachedDeviceId = fresh()
+    localStorage.setItem(DEVICE_KEY, cachedDeviceId)
+  } catch {
+    // 隐私模式 / 存储被禁：本次运行用内存里的值即可
+    cachedDeviceId = fresh()
+  }
+  return cachedDeviceId
+}
+
+function authHeaders(captchaToken?: string): Record<string, string> {
+  const headers: Record<string, string> = { 'x-device-id': deviceId() }
+  if (captchaToken) headers['x-captcha-token'] = captchaToken
+  return headers
 }
 
 // ── 账号 ──────────────────────────────────────────────────────────────
@@ -327,12 +393,16 @@ function adoptToken(json: TokenResponse | undefined, username: string, email?: s
 /** 与主进程一致：平台真实规则是「小写字母开头 + 5~24 位，总长 6~25」 */
 const USERNAME_RE = /^[a-z][0-9a-z_-]{5,24}$/
 
-async function sendCode(email: string) {
+async function sendCode(email: string, captchaToken?: string, target: 'ANY' | 'USER' = 'ANY') {
   const res = await cloudRequest<{
     verification_id?: string
     expires_in?: number
     is_user?: boolean
-  }>('/auth/v1/verification', { method: 'POST', body: { email, target: 'ANY' } })
+  }>('/auth/v1/verification', {
+    method: 'POST',
+    body: { email, target },
+    headers: authHeaders(captchaToken),
+  })
   if (!res.ok || !res.data?.verification_id) {
     return { ok: false as const, error: res.error ?? '验证码发送失败', code: res.code }
   }
@@ -344,10 +414,11 @@ async function sendCode(email: string) {
   }
 }
 
-async function verifyCode(verificationId: string, code: string) {
+async function verifyCode(verificationId: string, code: string, captchaToken?: string) {
   const res = await cloudRequest<{ verification_token?: string }>('/auth/v1/verification/verify', {
     method: 'POST',
     body: { verification_id: verificationId, verification_code: code },
+    headers: authHeaders(captchaToken),
   })
   if (!res.ok || !res.data?.verification_token) {
     return { ok: false as const, error: res.error ?? '验证码校验失败', code: res.code }
@@ -355,11 +426,50 @@ async function verifyCode(verificationId: string, code: string) {
   return { ok: true as const, verificationToken: res.data.verification_token }
 }
 
+/** 取一张图形验证码（与桌面端 cloudAuth.getCaptcha 同口径） */
+async function getCaptcha() {
+  const res = await cloudRequest<{
+    data?: string
+    type?: string
+    token?: string
+    expires_in?: number
+  }>('/auth/v1/captcha/data', { method: 'POST', body: {}, headers: { 'x-device-id': deviceId() } })
+  if (!res.ok || !res.data?.data || !res.data.token) {
+    return { ok: false as const, error: res.error ?? '图形验证码加载失败', code: res.code }
+  }
+  return {
+    ok: true as const,
+    image: res.data.data,
+    token: res.data.token,
+    expiresIn: res.data.expires_in ?? 300,
+  }
+}
+
+/** 校验图形验证码，换 captcha_token（默认 300 秒，供 x-captcha-token 使用） */
+async function verifyCaptcha(token: string, key: string) {
+  if (!token || !key) {
+    return { ok: false as const, error: '请输入图中的字符', code: 'BAD_CAPTCHA' }
+  }
+  const res = await cloudRequest<{ captcha_token?: string; expires_in?: number }>(
+    '/auth/v1/captcha/data/verify',
+    { method: 'POST', body: { token, key }, headers: { 'x-device-id': deviceId() } },
+  )
+  if (!res.ok || !res.data?.captcha_token) {
+    return { ok: false as const, error: res.error ?? '图形验证码校验失败', code: res.code }
+  }
+  return {
+    ok: true as const,
+    captchaToken: res.data.captcha_token,
+    expiresIn: res.data.expires_in ?? 300,
+  }
+}
+
 async function signUp(args: {
   email: string
   verificationToken: string
   username: string
   password: string
+  captchaToken?: string
 }) {
   if (!USERNAME_RE.test(args.username)) {
     return {
@@ -376,6 +486,7 @@ async function signUp(args: {
       username: args.username,
       password: args.password,
     },
+    headers: authHeaders(args.captchaToken),
   })
   if (!res.ok) return { ok: false, error: res.error, code: res.code }
   // 注册是唯一能拿到邮箱的时刻，落进会话供 pushProfile 上报给后台
@@ -383,14 +494,42 @@ async function signUp(args: {
   return adopted.ok ? { ok: true, session: adopted.session } : { ok: false, error: adopted.error }
 }
 
-async function signIn(args: { username: string; password: string }) {
+async function signIn(args: { username: string; password: string; captchaToken?: string }) {
   const res = await cloudRequest<TokenResponse>('/auth/v1/signin', {
     method: 'POST',
     body: { username: args.username, password: args.password, client_id: CLOUD_ENV },
+    headers: authHeaders(args.captchaToken),
   })
   if (!res.ok) return { ok: false, error: res.error, code: res.code }
   const adopted = adoptToken(res.data, args.username)
   return adopted.ok ? { ok: true, session: adopted.session } : { ok: false, error: adopted.error }
+}
+
+/** 找回密码：用邮箱验证码换来的 verification_token 直接设新密码（与桌面端 cloudAuth 同口径） */
+async function resetPassword(args: {
+  email: string
+  newPassword: string
+  verificationToken: string
+  captchaToken?: string
+}) {
+  const res = await cloudRequest('/auth/v1/reset', {
+    method: 'POST',
+    body: {
+      email: args.email,
+      new_password: args.newPassword,
+      verification_token: args.verificationToken,
+    },
+    headers: authHeaders(args.captchaToken),
+  })
+  if (!res.ok) {
+    // 平台对无效/过期的 verification_token 回 404 "Username or password incorrect."，
+    // 重置场景下单独改写，避免误导用户以为用户名或密码错
+    if (res.status === 404) {
+      return { ok: false, error: '验证已失效，请重新获取邮箱验证码', code: res.code }
+    }
+    return { ok: false, error: res.error, code: res.code }
+  }
+  return { ok: true }
 }
 
 // ── 数据同步（字段清洗与 electron/cloudSync.ts 同口径） ────────────────
@@ -596,6 +735,9 @@ export const webCloudBridge: CloudBridge = {
   session: async () => sessionInfo(),
   sendCode,
   verifyCode,
+  getCaptcha,
+  verifyCaptcha,
+  resetPassword,
   signUp,
   signIn,
   signOut: async () => {

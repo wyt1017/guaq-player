@@ -9,6 +9,7 @@
 //  3. **refresh_token 一次性**。云端用后立即作废旧值，所以每次刷新都必须把新的落盘，
 //     否则下次冷启动会拿着已失效的令牌去换，表现为「隔天打开就要重新登录」。
 import { app, BrowserWindow, safeStorage } from 'electron'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { dlog } from './log'
@@ -68,15 +69,40 @@ const ERROR_TEXT: Record<string, string> = {
   rate_limit_exceeded: '操作太频繁，请稍后再试',
   user_not_found: '该用户不存在',
   captcha_required: '需要先完成图形验证码',
+  captcha_invalid: '图形验证码不正确，请重新输入',
+  invalid_captcha: '图形验证码不正确，请重新输入',
+  captcha_expired: '图形验证码已过期，请点击图片刷新',
+  captcha_used: '图形验证码已使用，请点击图片刷新',
+  invalid_status: '尝试次数过多，账号已被暂时锁定，请稍后再试',
+  weak_password: '密码强度不足，请换一个更复杂的密码',
   'user already exists': '该邮箱已注册，请直接登录',
 }
 const ERROR_TEXT_FALLBACK = '操作失败，请稍后重试'
 
 function translateError(raw: string, code: string): string {
-  const byCode = ERROR_TEXT[code]
+  const byCode = ERROR_TEXT[code] ?? ERROR_TEXT[code.toLowerCase()]
   if (byCode) return byCode
   const lower = raw.toLowerCase()
   if (lower.includes('already') || lower.includes('exists')) return '该账号或邮箱已被注册'
+  // 图形验证码的报错要按「平台原始描述」判：实测验图失败会回
+  // { code: "INVALID_ARGUMENT", error: "invalid_argument", error_description: "captcha does not match" }，
+  // 按 code 查表会漏掉；描述里也可能是中文「需要完成图片验证码验证」。
+  if (
+    lower.includes('captcha') ||
+    lower.includes('图片验证码') ||
+    lower.includes('图形验证码') ||
+    lower.includes('人机验证')
+  ) {
+    if (lower.includes('required') || lower.includes('需要') || lower.includes('请先')) {
+      return '需要先完成图形验证码'
+    }
+    if (lower.includes('expired') || lower.includes('过期'))
+      return '图形验证码已过期，请点击图片刷新'
+    if (lower.includes('used') || lower.includes('已使用') || lower.includes('已被使用')) {
+      return '图形验证码已使用，请点击图片刷新'
+    }
+    return '图形验证码不正确，请重新输入'
+  }
   if (lower.includes('verification') || lower.includes('code error')) return '验证码不正确或已过期'
   if (lower.includes('rate') || lower.includes('too many') || lower.includes('frequency')) {
     return '操作太频繁，请稍后再试'
@@ -173,6 +199,38 @@ export function getSession(): CloudSession | null {
     cached = readFromDisk()
   }
   return cached
+}
+
+// ── 设备标识 ─────────────────────────────────────────────────────────
+// 认证接口可带 x-device-id（平台文档：客户端随机生成并缓存，与登录账号数等风控有关）。
+// 不是凭据，不参与鉴权，只用来给平台侧风控一个稳定的设备维度。
+
+let deviceIdCache: string | null = null
+
+export function deviceId(): string {
+  if (deviceIdCache) return deviceIdCache
+  const file = join(app.getPath('userData'), 'cloud', 'device-id')
+  try {
+    if (existsSync(file)) {
+      const hit = readFileSync(file, 'utf8').trim()
+      if (hit) {
+        deviceIdCache = hit
+        return hit
+      }
+    }
+  } catch (e) {
+    dlog('[cloud] 设备标识读取失败，重新生成:', e)
+  }
+  const next = randomUUID()
+  deviceIdCache = next
+  try {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, next, 'utf8')
+  } catch (e) {
+    // 存不下不阻断登录：本次运行用内存里的这个值
+    dlog('[cloud] 设备标识落盘失败（仅本次运行有效）:', e)
+  }
+  return next
 }
 
 export function setSession(session: CloudSession): void {

@@ -1,4 +1,4 @@
-import { forwardRef } from 'react'
+import { forwardRef, useRef } from 'react'
 import type { HTMLAttributes, ReactNode } from 'react'
 import CoverThumb from '../CoverThumb'
 
@@ -55,6 +55,11 @@ const UISongRow = forwardRef<HTMLDivElement, UISongRowProps>(function UISongRow(
   },
   ref,
 ) {
+  // 操作区最近一次按下(pointerdown)的时间戳：按下与松开若因布局位移落在不同元素上，
+  // 浏览器会把 click 派发到公共祖先（整行），操作区自己的 stopPropagation 拦不到——
+  // 这会让「下一首播放」误触发行 onClick（直接点歌播放）。见 ui.css `.ui-row-actions`。
+  const actionPressAt = useRef(0)
+
   const lead =
     leading !== undefined ? (
       leading
@@ -76,7 +81,14 @@ const UISongRow = forwardRef<HTMLDivElement, UISongRowProps>(function UISongRow(
       className={`ui-song-row${grip ? ' has-grip' : ''}${playing ? ' is-playing' : ''}${
         selected ? ' is-selected' : ''
       }${className ? ` ${className}` : ''}`}
-      onClick={onClick}
+      onClick={(e) => {
+        // 400ms 内的操作区按下视为操作区点击的「逃逸 click」，吞掉，绝不触发整行播放。
+        if (actionPressAt.current && performance.now() - actionPressAt.current < 400) {
+          actionPressAt.current = 0
+          return
+        }
+        onClick?.(e)
+      }}
       {...rest}
     >
       {grip && <span className="ui-row-grip">{grip}</span>}
@@ -89,7 +101,13 @@ const UISongRow = forwardRef<HTMLDivElement, UISongRowProps>(function UISongRow(
       <span className="ui-row-tags">{tags}</span>
       <span
         className="ui-row-actions"
-        onClick={(e) => e.stopPropagation()}
+        onMouseDown={() => {
+          actionPressAt.current = performance.now()
+        }}
+        onClick={(e) => {
+          actionPressAt.current = 0
+          e.stopPropagation()
+        }}
         onKeyDown={(e) => e.stopPropagation()}
       >
         {actions}

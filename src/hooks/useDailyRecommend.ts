@@ -1,4 +1,4 @@
-// 每日推荐的 React 绑定：只负责「什么时候取 / 取的状态 / 跨零点换批」。
+// 每日推荐的 React 绑定：只负责「什么时候取 / 取的状态 / 跨零点更新」。
 //
 // 生成逻辑全在 `lib/dailyRecommend.ts`，这里不写任何业务判断——包括
 // 「今天要不要重建」也由 lib 的缓存决定，本 hook 只把日期变更这件事通知过去。
@@ -8,7 +8,7 @@
 //   2. effect 体内不得同步 setState —— 否则首帧渲染后立刻级联重渲一轮。
 // 因此状态机这样安排：初始 `status='loading'` 由 useState 直接给出，
 // 挂载期的 load 只做「await 之后」的状态写入；`loading`/错误清空这类同步置位
-// 只出现在事件处理器（refresh / reload）里。
+// 只出现在事件处理器（reload）里。
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Song } from './player/types'
 import { getDailyRecommend, swapFailedSong } from '../lib/dailyRecommend'
@@ -21,11 +21,7 @@ export type DailyStatus = 'loading' | 'ready' | 'error'
 export interface DailyState {
   status: DailyStatus
   snapshot: DailySnapshot | null
-  /** 点「换一批」时的进行中标记（与首次 loading 区分：此时旧列表仍显示） */
-  refreshing: boolean
   error: string
-  /** 换一批：同一天内换一个 salt 重新召回 */
-  refresh: () => void
   /** 重新加载（失败重试用；当天缓存仍存在时直接命中缓存） */
   reload: () => void
   /**
@@ -50,7 +46,6 @@ const TIMEOUT_MS = 30_000
 export function useDailyRecommend(favorites: Song[]): DailyState {
   const [snapshot, setSnapshot] = useState<DailySnapshot | null>(null)
   const [status, setStatus] = useState<DailyStatus>('loading')
-  const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
   const [swapNotice, setSwapNotice] = useState('')
   /** 换歌提示的自动消失定时器：连续几首失败时要重置，卸载时要清 */
@@ -61,7 +56,7 @@ export function useDailyRecommend(favorites: Song[]): DailyState {
   // 挂载期并发去重：StrictMode 下 effect 会双执行，不拦会打两倍上游请求
   const inflight = useRef<Promise<DailySnapshot> | null>(null)
   // 收藏用 ref 传递：收藏变化不应该触发重新生成（当天的批次是固定的），
-  // 只在下次「换一批 / 跨天」时才吃到最新收藏
+  // 只在跨天重新生成时才吃到最新收藏
   const favRef = useRef(favorites)
   const snapRef = useRef<DailySnapshot | null>(null)
 
@@ -82,15 +77,15 @@ export function useDailyRecommend(favorites: Song[]): DailyState {
    * 因序号守卫（my !== seq.current）被丢弃，而第二次什么都没发 —— 界面永远停在
    * 「正在生成今日推荐…」（实测就是这个「等半分钟没反应」）。
    */
-  const load = useCallback(async (force: boolean) => {
+  const load = useCallback(async () => {
     const my = ++seq.current
 
     let p: Promise<DailySnapshot>
-    if (!force && inflight.current) {
+    if (inflight.current) {
       p = inflight.current
     } else {
-      p = getDailyRecommend(favRef.current, force)
-      if (!force) inflight.current = p
+      p = getDailyRecommend(favRef.current)
+      inflight.current = p
     }
 
     // 超时兜底：上游 6 个榜 + 5 次搜索，正常 1~3 秒；超过 30 秒一定是某个环节挂住了，
@@ -124,12 +119,11 @@ export function useDailyRecommend(favorites: Song[]): DailyState {
     } finally {
       if (timer) clearTimeout(timer)
       if (inflight.current === p) inflight.current = null
-      if (my === seq.current) setRefreshing(false)
     }
   }, [])
 
   useEffect(() => {
-    void load(false)
+    void load()
   }, [load])
 
   // 跨零点自动换批：应用常驻整夜时，第二天打开应看到新一批而不是昨天的
@@ -138,7 +132,7 @@ export function useDailyRecommend(favorites: Song[]): DailyState {
       const cur = snapRef.current
       if (cur && cur.day !== localDayKey()) {
         console.debug('[dbg] 日推检测到跨天，重新生成')
-        void load(false)
+        void load()
       }
     }, DAY_CHECK_MS)
     return () => clearInterval(timer)
@@ -177,17 +171,11 @@ export function useDailyRecommend(favorites: Song[]): DailyState {
     [],
   )
 
-  const refresh = useCallback(() => {
-    setRefreshing(true)
-    setError('')
-    void load(true)
-  }, [load])
-
   const reload = useCallback(() => {
     setStatus('loading')
     setError('')
-    void load(false)
+    void load()
   }, [load])
 
-  return { status, snapshot, refreshing, error, refresh, reload, swapNotice }
+  return { status, snapshot, error, reload, swapNotice }
 }

@@ -1,7 +1,8 @@
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { Play, Search, SearchX, X } from 'lucide-react'
-import { isNonVocalTitle, keyOf, normalizeTitle, SOURCE_LIST, usePlayer } from '../hooks/usePlayer'
+import { keyOf, SOURCE_LIST, usePlayer } from '../hooks/usePlayer'
 import type { Song } from '../hooks/usePlayer'
+import { dedupeSongs, filterSearchRows, rankSearchRows } from '../lib/searchDedupe'
 import { filterSongsByKeyword } from '../lib/searchFilter'
 import { filterRelevantSongs } from '../lib/searchRelevance'
 import { useScrollMask } from '../hooks/useScrollMask'
@@ -63,42 +64,6 @@ function loadHistory(): string[] {
   } catch {
     return []
   }
-}
-
-/**
- * 按「归一化曲名 + 歌手」跨平台去重：同歌在各平台出现多次时只保留一份，
- * 并把各平台来源收集到 `sources` 上，列表不再出现一堆重复行。
- */
-function dedupeSongs(songs: Song[]): Song[] {
-  const byTitle = new Map<string, Song>()
-  for (const s of songs) {
-    const t = normalizeTitle(s.name)
-    const artist = (s.artists ?? '')
-      .split(/[,，、/&]/)
-      .map((x) => x.replace(/\s+/g, '').toLowerCase())
-      .filter(Boolean)
-      .sort()
-      .join(',')
-    const titleKey = `${t}\u0000${artist}`
-    const src = s.source ?? 'netease'
-    const existing = byTitle.get(titleKey)
-    if (!existing) {
-      byTitle.set(titleKey, { ...s, sources: [{ id: s.id, source: src }] })
-    } else {
-      const list = existing.sources ?? [{ id: existing.id, source: existing.source ?? 'netease' }]
-      const merged = list.some((x) => x.source === src)
-        ? list
-        : [...list, { id: s.id, source: src }]
-      // 伴奏/纯器乐版不得顶掉演唱版（与旧逻辑一致，只在「老的没人声、新的有人声」时换血）
-      if (isNonVocalTitle(existing.name) && !isNonVocalTitle(s.name)) {
-        byTitle.set(titleKey, { ...s, cover: existing.cover || s.cover, sources: merged })
-      } else {
-        existing.sources = merged
-        if (!existing.cover && s.cover) existing.cover = s.cover
-      }
-    }
-  }
-  return Array.from(byTitle.values())
 }
 
 /**
@@ -171,8 +136,12 @@ export default function SearchPage() {
   const scrollPos = useRef(initialScrollTop)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  // 去重合并后的结果（filter=all 用）；按平台过滤时从该集合里挑
-  const merged = useMemo(() => dedupeSongs(rawResults), [rawResults])
+  // 去重合并后的结果（filter=all 用）；按平台过滤时从该集合里挑。
+  // 先按「同一版本」合并跨平台条目（原版 / DJ 版 / Live 各自成行），再藏掉伴奏 / 纯器乐行
+  const merged = useMemo(
+    () => filterSearchRows(dedupeSongs(rawResults), submittedKeyword),
+    [rawResults, submittedKeyword],
+  )
 
   /**
    * 相关性过滤：上游搜索永不返回空（模糊匹配会返回大量无关曲目），
@@ -261,13 +230,23 @@ export default function SearchPage() {
       })
   }
 
-  // 当前展示列表：先按相关性过滤，再按平台 filter 决定
+  /**
+   * 排序：歌手命中搜索词的行置顶（口径见 searchDedupe.rankSearchRows）。
+   * 网易云没有原唱的歌（周杰伦 / 林宥嘉等），上游只回翻唱与 Type Beat，
+   * 真原唱来自 QQ / 酷狗、排在十几行之后——不置顶的话第一行点开就是翻唱。
+   */
+  const ranked = useMemo(
+    () => rankSearchRows(matched, submittedKeyword),
+    [matched, submittedKeyword],
+  )
+
+  // 当前展示列表：先按相关性过滤 + 歌手命中置顶，再按平台 filter 决定
   const results = useMemo(() => {
-    if (filter === 'all') return matched
-    return matched.filter((s) =>
+    if (filter === 'all') return ranked
+    return ranked.filter((s) =>
       (s.sources ?? [{ source: s.source }]).some((x) => x.source === filter),
     )
-  }, [matched, filter])
+  }, [ranked, filter])
 
   // 各平台命中数（用于筛选 chips 角标；与展示列表一致，只统计匹配项）
   const counts = useMemo(() => {

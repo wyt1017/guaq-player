@@ -1,7 +1,6 @@
 // 日推端到端演练（**走真实上游**，与 daily-verify 的纯函数自检互补）。
 //
 //   node scripts/daily-e2e.mjs             # 用「热歌榜前 12 首」当收听历史，跑一次完整生成
-//   node scripts/daily-e2e.mjs --salt 2    # 模拟连点两次「换一批」
 //   node scripts/daily-e2e.mjs --offline   # 只跑本地纯函数，不发网络（冒烟用）
 //
 // 为什么需要它：`daily:verify` 只能证明「纯函数约束成立」，证明不了「上游真的有货」。
@@ -21,7 +20,6 @@ import { build } from 'esbuild'
 const root = process.cwd()
 const dir = path.join(root, 'logs', '.daily-e2e')
 const args = process.argv.slice(2)
-const saltArg = args.includes('--salt') ? Number(args[args.indexOf('--salt') + 1]) || 0 : 0
 const offline = args.includes('--offline')
 
 await mkdir(dir, { recursive: true })
@@ -123,12 +121,9 @@ await build({
 })
 const P = await import(pathToFileURL(playOut).href)
 
-// 模拟「换一批」：先按顺序把 salt 推到目标值
-for (let i = 0; i < saltArg; i++) {
-  await D.getDailyRecommend([], true)
-}
+// 每天只有一批：当天已有缓存时再次调用直接命中缓存
 const t0 = Date.now()
-const snap = await D.getDailyRecommend([], false)
+const snap = await D.getDailyRecommend([])
 const ms = Date.now() - t0
 
 // ── 6. 报告 ────────────────────────────────────────────────────────────
@@ -146,9 +141,7 @@ for (const s of snap.songs) {
 for (const [k, v] of Object.entries(snap.breakdown)) byChannel[k] = v
 const dupArtists = [...artistCount.entries()].filter(([, n]) => n > 2)
 
-console.log(
-  `\n耗时 ${ms}ms ｜ 出 ${snap.songs.length} 首 ｜ origin=${snap.origin} ｜ salt=${snap.salt}`,
-)
+console.log(`\n耗时 ${ms}ms ｜ 出 ${snap.songs.length} 首 ｜ origin=${snap.origin}`)
 console.log('通道构成:', byChannel)
 console.log(`替补队列: ${snap.reserve.length} 首`)
 console.log('来源分布:', bySource)

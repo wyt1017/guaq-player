@@ -337,11 +337,72 @@ function audioProxyPlugin(): Plugin {
   }
 }
 
+// 云开发网关代理（仅 dev 预览用）：网关的 CORS 白名单（Access-Control-Allow-Headers）
+// 里没有 x-captcha-token —— 浏览器直连带图形验证码令牌的认证请求会在预检阶段被拦，
+// 表现为「网络不可用」。经 dev server 同源转发后不再有跨域预检，请求头原样送达。
+// 只放行认证与数据同步两类路径，不是开放代理；桌面端走主进程 fetch，不经过这里。
+const CLOUD_GATEWAY = 'https://creepy-rodent-d5gdhwg3ib47fc3e3.api.tcloudbasegateway.com'
+const CLOUD_PROXY_HEADERS = [
+  'content-type',
+  'authorization',
+  'x-device-id',
+  'x-captcha-token',
+  'prefer',
+  'accept',
+]
+
+function cloudProxyPlugin(): Plugin {
+  return {
+    name: 'guaq-cloud-proxy',
+    configureServer(server) {
+      server.middlewares.use('/api/cloud', async (req: IncomingMessage, res: ServerResponse) => {
+        const method = (req.method || 'GET').toUpperCase()
+        if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method)) {
+          res.statusCode = 405
+          res.end()
+          return
+        }
+        const path = req.url || ''
+        if (!path.startsWith('/auth/v1/') && !path.startsWith('/v1/rdb/rest/')) {
+          res.statusCode = 404
+          res.end()
+          return
+        }
+        try {
+          const chunks: Buffer[] = []
+          for await (const c of req) chunks.push(c as Buffer)
+          const body = chunks.length ? Buffer.concat(chunks) : undefined
+          const headers: Record<string, string> = {}
+          for (const name of CLOUD_PROXY_HEADERS) {
+            const v = req.headers[name]
+            if (typeof v === 'string') headers[name] = v
+          }
+          const upstream = await fetch(CLOUD_GATEWAY + path, {
+            method,
+            headers,
+            body: method === 'GET' ? undefined : body,
+          })
+          res.statusCode = upstream.status
+          const ct = upstream.headers.get('content-type')
+          if (ct) res.setHeader('content-type', ct)
+          res.end(Buffer.from(await upstream.arrayBuffer()))
+        } catch {
+          res.statusCode = 502
+          res.setHeader('content-type', 'application/json')
+          res.end(
+            JSON.stringify({ error: 'network', error_description: 'cloud gateway unreachable' }),
+          )
+        }
+      })
+    },
+  }
+}
+
 export default defineConfig({
   // base 设为相对路径：产物 index.html 用 ./assets/... 而非 /assets/...，
   // 让 Electron 以 loadFile file:// 方式加载时资源也能正确解析，否则黑屏。
   base: './',
-  plugins: [react(), musicApiPlugin(), audioProxyPlugin()],
+  plugins: [react(), musicApiPlugin(), audioProxyPlugin(), cloudProxyPlugin()],
   server: {
     port: 5180,
     allowedHosts: true,

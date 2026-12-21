@@ -675,6 +675,13 @@
   transform: scale(0.97);
 }
 
+/* 按下操作区按钮时不能整行缩放：缩放会让 28px 的小按钮在按下瞬间向行中心移位，
+   鼠标松开时已不在原按钮上，click 被派发到 mousedown/mouseup 的公共祖先（整行），
+   行 onClick 起播 → 点「下一首播放」变成「点歌直接播放」（窄窗口约 6px、宽窗口约 15px 的偏移）。 */
+.ui-song-row:has(.ui-row-actions:active) {
+  transform: none;
+}
+
 .ui-song-row.is-playing {
   background: linear-gradient(
     90deg,

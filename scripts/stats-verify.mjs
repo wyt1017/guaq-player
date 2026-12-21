@@ -46,6 +46,17 @@ globalThis.localStorage = {
     mem.delete(k)
   },
 }
+// 会话存储 mock：用于验证配额失败后的 sessionStorage 续接（reload / 切作用域）
+const sess = new Map()
+globalThis.sessionStorage = {
+  getItem: (k) => (sess.has(k) ? sess.get(k) : null),
+  setItem: (k, v) => {
+    sess.set(k, String(v))
+  },
+  removeItem: (k) => {
+    sess.delete(k)
+  },
+}
 
 const LS_STATS = 'guaq.stats'
 // 可控的墙钟（performance.now）：用于模拟窗口隐藏后 timeupdate 被节流 60s 才来一拍
@@ -57,6 +68,8 @@ Object.defineProperty(globalThis.performance, 'now', {
 })
 // 加 query 让每次 import 都是全新模块实例（compacted 标志是模块级的）
 const S = await import(pathToFileURL(outfile).href + '?v=1')
+// 模拟 reload 后的新模块实例（内存状态清空，localStorage / sessionStorage 保留）
+const S2 = await import(pathToFileURL(outfile).href + '?v=2')
 
 let pass = 0
 const check = (name, fn) => {
@@ -828,6 +841,108 @@ check('配额写满：最新存档暂存内存，配额恢复后整份补写（�
     s23 && s23.seconds >= 4.5 && s23.seconds <= 5.5,
     `配额期间新增的 5 秒丢了: ${JSON.stringify(s23)}`,
   )
+})
+
+console.log('\n[11] 展示不截断 / 配额应急与 reload 续接')
+check('topToday / topAll / 歌手榜完整返回，不做 slice 截断', () => {
+  S.stopTrack()
+  mem.clear()
+  sess.clear()
+  const dayMap = {}
+  const total = {}
+  for (let i = 0; i < 25; i++) {
+    const key = `netease:${300 + i}`
+    const seconds = 200 - i
+    dayMap[key] = { plays: 1, starts: 1, seconds }
+    total[key] = {
+      key,
+      name: `曲目${i}`,
+      artist: `歌手${i}`,
+      plays: 1,
+      starts: 1,
+      seconds,
+      duration: 200000,
+    }
+  }
+  mem.set(LS_STATS, JSON.stringify({ days: { [D0]: dayMap }, total, hours: {} }))
+  const report = S.getStatsReport()
+  assert.equal(report.summary.topToday.length, 25, '今日列表被截断')
+  assert.equal(report.summary.topAll.length, 25, '总榜被截断')
+  assert.equal(report.digest.artists.length, 25, '歌手榜被截断')
+  assert.equal(report.digest.artists[0].name, '歌手0', '歌手榜排序被破坏')
+})
+
+check('配额写满：不删 .corrupt 损坏备份，优先释放可重建缓存后写入', () => {
+  S.stopTrack()
+  mem.clear()
+  sess.clear()
+  const corruptRaw = '{"days":{"broken'
+  const favoritesRaw = '[{"id":1,"name":"收藏","artists":"歌手"}]'
+  mem.set('guaq.stats.corrupt', corruptRaw)
+  mem.set('guaq.daily.salt', 'old-salt')
+  mem.set('guaq.daily.v2', '{"cached":true}')
+  mem.set('guaq.favorites', favoritesRaw)
+  mem.set(LS_STATS, JSON.stringify({ days: {}, total: {}, hours: {} }))
+  S.trackPlay({ key: 'netease:31', name: '缓存曲', artist: '歌手', duration: 200 }, true)
+  S.noteProgress('netease:31', 0)
+  for (let t = 1; t <= 10; t++) S.noteProgress('netease:31', t)
+  // 只让本次写统计主键失败一次：释放第一个缓存后的重试应立刻成功
+  const origSet = globalThis.localStorage.setItem
+  let failedOnce = false
+  globalThis.localStorage.setItem = (k, v) => {
+    if (!failedOnce && k === LS_STATS) {
+      failedOnce = true
+      throw new Error('QuotaExceededError (mock)')
+    }
+    return origSet(k, v)
+  }
+  try {
+    S.stopTrack()
+  } finally {
+    globalThis.localStorage.setItem = origSet
+  }
+  assert.equal(mem.get('guaq.stats.corrupt'), corruptRaw, '.corrupt 不得被自动删除或覆盖')
+  assert.equal(mem.get('guaq.daily.salt'), undefined, '应先清掉已弃用的旧盐键')
+  assert.equal(mem.get('guaq.daily.v2'), '{"cached":true}', '写入成功后不应继续清其他缓存')
+  assert.equal(mem.get('guaq.favorites'), favoritesRaw, '用户收藏不得被动到')
+  const stored = JSON.parse(mem.get(LS_STATS))
+  assert.ok(stored.days[D0]['netease:31'].seconds >= 9.5, '释放缓存后本次记录应落盘')
+  assert.equal(sess.size, 0, '写盘成功后不应残留 sessionStorage 副本')
+})
+
+check('配额写满：unsaved 同步会话存储，reload 后接续并可补写（.corrupt 仍在）', () => {
+  S.stopTrack()
+  mem.clear()
+  sess.clear()
+  const corruptRaw = '{"days":{"broken'
+  mem.set('guaq.stats.corrupt', corruptRaw)
+  mem.set(LS_STATS, JSON.stringify({ days: {}, total: {}, hours: {} }))
+  S.trackPlay({ key: 'netease:32', name: '续接曲', artist: '歌手', duration: 200 }, true)
+  S.noteProgress('netease:32', 0)
+  for (let t = 1; t <= 30; t++) S.noteProgress('netease:32', t)
+  quotaFull = true
+  try {
+    S.stopTrack() // 写盘失败：内存 + sessionStorage 暂存
+    const onDisk = JSON.parse(mem.get(LS_STATS))
+    assert.equal(onDisk.days[D0]['netease:32'].seconds, 0, '配额满期间不应写进磁盘')
+    assert.equal(mem.get('guaq.stats.corrupt'), corruptRaw, '写失败不得牺牲 .corrupt 备份')
+    assert.equal(sess.size, 1, '配额失败应写入 sessionStorage 副本')
+    // 模拟整页 reload：新模块实例内存为空，靠 sessionStorage 接续
+    const report = S2.getStatsReport()
+    assert.ok(
+      report.summary.todaySeconds >= 29.5,
+      `reload 后统计秒数丢了: todaySeconds=${report.summary.todaySeconds}`,
+    )
+  } finally {
+    quotaFull = false
+  }
+  // 配额恢复后任意一次保存：sessionStorage 里的最新数据整份补写落盘
+  S2.trackPlay({ key: 'netease:33', name: '补写曲', artist: '歌手', duration: 200 }, true)
+  const stored = JSON.parse(mem.get(LS_STATS))
+  assert.ok(stored.days[D0]['netease:32'].seconds >= 29.5, 'reload 接续后的 30 秒没补写')
+  assert.equal(stored.days[D0]['netease:33'].starts, 1, '新记录应正常写入')
+  assert.equal(sess.size, 0, '补写成功后 sessionStorage 副本应清理')
+  assert.equal(mem.get('guaq.stats.corrupt'), corruptRaw, '.corrupt 备份应一直保留')
 })
 
 console.log('')

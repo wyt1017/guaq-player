@@ -97,9 +97,25 @@ export default function AccountPanel({
     setNotice('')
     const bridge = cloudBridge()
     if (!bridge) return
+    const prefs = collectPrefs()
+    const prefCount = Object.keys(prefs).length
+    const emptyLocal = favorites.length === 0 && playlists.length === 0
+    // 云端只保留一份备份，pushBlob 是整包覆盖写（不是追加）—— 覆盖前必须让用户看清
+    // 将用什么替换什么。本机为空时继续会清空云端备份，单独用危险样式强调。
+    const sure = await confirm({
+      title: emptyLocal ? '本机没有收藏或歌单，仍要覆盖云端备份？' : '覆盖云端备份',
+      lines: [
+        `将用本机当前的 ${favorites.length} 首收藏、${playlists.length} 个歌单、${prefCount} 项偏好设置，覆盖云端已有的整份备份。`,
+        '云端只保留一份备份，被替换的旧备份无法恢复；本机数据不受影响。',
+        ...(emptyLocal ? ['本机收藏与歌单为空：继续会把云端备份里的收藏与歌单清空。'] : []),
+      ],
+      confirmText: emptyLocal ? '仍然覆盖云端备份' : '覆盖云端备份',
+      cancelText: '取消',
+      danger: emptyLocal,
+    })
+    if (!sure) return
     begin('backup')
     try {
-      const prefs = collectPrefs()
       const res = await bridge.pushBlob({ favorites, playlists, prefs })
       // 说明「覆盖」而不是「追加」：云端只保留一份备份，传新的就把旧的顶掉。
       // 之前的文案写「已备份」，容易让人以为旧备份还在。
@@ -111,9 +127,7 @@ export default function AccountPanel({
           playlistsCount: playlists.length,
         })
         setNotice(
-          `已覆盖云端备份：${favorites.length} 首收藏、${playlists.length} 个歌单、${
-            Object.keys(prefs).length
-          } 项偏好设置`,
+          `已覆盖云端备份：${favorites.length} 首收藏、${playlists.length} 个歌单、${prefCount} 项偏好设置`,
         )
       } else setError(res.error ?? '备份失败')
     } finally {
@@ -138,7 +152,13 @@ export default function AccountPanel({
         setError(r.error ?? '同步失败')
         return
       }
-      setNotice(r.skipped ? '今日数据已是最新，无需重复上传' : '已立即同步今日时长，后台已更新')
+      setNotice(
+        r.skipped
+          ? '今日数据已是最新，无需重复上传'
+          : r.days && r.days > 1
+            ? `已同步当前窗口内 ${r.days} 天的收听时长，后台已更新`
+            : '已立即同步今日时长，后台已更新',
+      )
     } finally {
       end()
     }

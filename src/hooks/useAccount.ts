@@ -151,28 +151,33 @@ export function useAccount() {
     })
   }, [])
 
-  const signIn = useCallback(async (username: string, password: string): Promise<ActionResult> => {
-    const bridge = cloudBridge()
-    if (!bridge) return { ok: false, error: '当前环境不支持登录（请使用桌面客户端）' }
-    const res = await bridge.signIn({ username: username.trim(), password })
-    if (res.ok) {
-      // 切到该账号的数据仓并重载；下面的 return 只是让类型完整，
-      // 页面此刻已经在重载了
-      enterScope(res.session?.uid ?? null)
-    }
-    return { ok: res.ok, error: res.error, code: res.code }
-  }, [])
+  const signIn = useCallback(
+    async (username: string, password: string, captchaToken?: string): Promise<ActionResult> => {
+      const bridge = cloudBridge()
+      if (!bridge) return { ok: false, error: '当前环境不支持登录（请使用桌面客户端）' }
+      const res = await bridge.signIn({ username: username.trim(), password, captchaToken })
+      if (res.ok) {
+        // 切到该账号的数据仓并重载；下面的 return 只是让类型完整，
+        // 页面此刻已经在重载了
+        enterScope(res.session?.uid ?? null)
+      }
+      return { ok: res.ok, error: res.error, code: res.code }
+    },
+    [],
+  )
 
-  /** 第一步：发邮箱验证码（60 秒一次） */
+  /** 第一步：发邮箱验证码（60 秒一次）；captchaToken 来自 verifyCaptcha；target='USER' 用于找回密码 */
   const sendCode = useCallback(
     async (
       email: string,
+      captchaToken?: string,
+      target?: 'ANY' | 'USER',
     ): Promise<
       ActionResult & { verificationId?: string; isUser?: boolean; expiresIn?: number }
     > => {
       const bridge = cloudBridge()
       if (!bridge) return { ok: false, error: '当前环境不支持注册（请使用桌面客户端）' }
-      const res = await bridge.sendCode(email.trim())
+      const res = await bridge.sendCode(email.trim(), captchaToken, target)
       return {
         ok: res.ok,
         error: res.error,
@@ -190,10 +195,11 @@ export function useAccount() {
     async (
       verificationId: string,
       code: string,
+      captchaToken?: string,
     ): Promise<ActionResult & { verificationToken?: string }> => {
       const bridge = cloudBridge()
       if (!bridge) return { ok: false, error: '当前环境不支持注册（请使用桌面客户端）' }
-      const res = await bridge.verifyCode(verificationId, code.trim())
+      const res = await bridge.verifyCode(verificationId, code.trim(), captchaToken)
       return {
         ok: res.ok,
         error: res.error,
@@ -211,6 +217,7 @@ export function useAccount() {
       verificationToken: string
       username: string
       password: string
+      captchaToken?: string
     }): Promise<ActionResult> => {
       const bridge = cloudBridge()
       if (!bridge) return { ok: false, error: '当前环境不支持注册（请使用桌面客户端）' }
@@ -219,8 +226,67 @@ export function useAccount() {
         verificationToken: args.verificationToken,
         username: args.username.trim(),
         password: args.password,
+        captchaToken: args.captchaToken,
       })
       if (res.ok) enterScope(res.session?.uid ?? null)
+      return { ok: res.ok, error: res.error, code: res.code }
+    },
+    [],
+  )
+
+  /** 取一张图形验证码（图片 data URI + 校验用 token） */
+  const getCaptcha = useCallback(async (): Promise<
+    ActionResult & { image?: string; token?: string; expiresIn?: number }
+  > => {
+    const bridge = cloudBridge()
+    if (!bridge) return { ok: false, error: '当前环境不支持图形验证码' }
+    const res = await bridge.getCaptcha()
+    return {
+      ok: res.ok,
+      error: res.error,
+      code: res.code,
+      image: res.image,
+      token: res.token,
+      expiresIn: res.expiresIn,
+    }
+  }, [])
+
+  /** 校验图形验证码 → captcha_token（供 x-captcha-token 使用，默认 300 秒） */
+  const verifyCaptcha = useCallback(
+    async (
+      token: string,
+      key: string,
+    ): Promise<ActionResult & { captchaToken?: string; expiresIn?: number }> => {
+      const bridge = cloudBridge()
+      if (!bridge) return { ok: false, error: '当前环境不支持图形验证码' }
+      const res = await bridge.verifyCaptcha(token, key)
+      return {
+        ok: res.ok,
+        error: res.error,
+        code: res.code,
+        captchaToken: res.captchaToken,
+        expiresIn: res.expiresIn,
+      }
+    },
+    [],
+  )
+
+  /** 找回密码：邮箱验证码换来的 verificationToken + 新密码 */
+  const resetPassword = useCallback(
+    async (args: {
+      email: string
+      newPassword: string
+      verificationToken: string
+      captchaToken?: string
+    }): Promise<ActionResult> => {
+      const bridge = cloudBridge()
+      if (!bridge) return { ok: false, error: '当前环境不支持重置密码（请使用桌面客户端）' }
+      const res = await bridge.resetPassword({
+        email: args.email.trim(),
+        newPassword: args.newPassword,
+        verificationToken: args.verificationToken,
+        captchaToken: args.captchaToken,
+      })
       return { ok: res.ok, error: res.error, code: res.code }
     },
     [],
@@ -235,5 +301,16 @@ export function useAccount() {
     enterScope(null)
   }, [])
 
-  return { state, reload, signIn, sendCode, verifyCode, signUp, signOut }
+  return {
+    state,
+    reload,
+    signIn,
+    sendCode,
+    verifyCode,
+    getCaptcha,
+    verifyCaptcha,
+    resetPassword,
+    signUp,
+    signOut,
+  }
 }

@@ -241,7 +241,12 @@ export function useCloudSync({
   const restoreGen = useRef(0)
 
   /**
-   * 手动上报「今天」。
+   * 手动立即同步：按上次成功上报的窗口把本地活跃天批量推上去，再写 lastSync。
+   *
+   * 为什么不能只推「今天」然后重置 lastSync：假设 D1–D4 还没上报，D5 手动推了
+   * 今天并把 lastSync 置为 D5，下次自动同步（窗口从 D5 起算）就永远漏掉 D1–D4。
+   * 因此这里复用 getAllDailyRows + backfill 的窗口逻辑：先把自上次同步以来窗口内
+   * 全部活跃天一次上传（通常 1 个 POST），成功后才推进 lastSync。
    *
    * 返回值是给界面用的：按钮要能区分「真的写进去了」和「失败/被跳过」——
    * 以前它返回 void，账号面板无论成败都显示「已立即同步今日时长」，
@@ -260,29 +265,36 @@ export function useCloudSync({
         // 恢复（pull + 合并）在途时先等它完成：否则这里会按恢复前的本地较小值
         // 上报并覆盖云端同日的大值（云端是 upsert 覆盖写）。
         await restorePromise.current
-        const row = getTodayRow()
-        const sig = `${row.day}|${row.seconds}|${row.plays}|${row.songs}`
+        const last = readLastSync()
+        const now = Date.now()
+        const windowDays = syncWindowDays(last, now)
+        let rows = getAllDailyRows(windowDays)
+        // 还没有任何活跃天时仍按旧语义上报今天这一行（全零也算一次成功同步）
+        if (rows.length === 0) rows = [getTodayRow()]
+        const sig = rows.map((r) => `${r.day}|${r.seconds}|${r.plays}|${r.songs}`).join(';')
         // 没变化就是已经在云端了：这算成功，不算失败
         if (!force && sig === lastSig.current) return { ok: true, skipped: true }
 
-        const res = await bridge.pushDaily(row)
+        // 多天走批量接口（一次 POST，最多 50 行/批）；单天沿用 pushDaily 减少一层转发
+        const res =
+          rows.length === 1 ? await bridge.pushDaily(rows[0]) : await bridge.backfill(rows)
         if (res.ok) {
           lastSig.current = sig
           const at = Date.now()
-          // 手动同步也算一次成功上报：把 7 天窗口从现在重新计时
+          // 手动同步成功才推进 lastSync：窗口内所有行都已在本次请求里上报
           writeLastSync(at)
           const wm: SyncWatermark = {
             at,
             via: 'push',
-            windowDays: 1,
-            days: 1,
-            fromDay: row.day,
-            toDay: row.day,
+            windowDays,
+            days: rows.length,
+            fromDay: rows[0]?.day ?? null,
+            toDay: rows[rows.length - 1]?.day ?? null,
           }
           writeWatermark(wm)
           console.debug('[dbg] 已上报水位线：', fmtWatermark(wm))
           setState({ lastPushAt: at, lastError: null })
-          return { ok: true }
+          return { ok: true, days: rows.length }
         }
         // 失败不改签名：下次手动上报会重试同一个值
         const error = res.error ?? '上报失败'

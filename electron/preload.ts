@@ -469,9 +469,14 @@ const api = {
     /** 当前登录态（不含令牌） */
     session: (): Promise<CloudSessionInfo> => ipcRenderer.invoke('cloud:session'),
 
-    /** 发邮箱验证码（60 秒一次、同 IP 每小时 10 次） */
+    /**
+     * 发邮箱验证码（60 秒一次、同 IP 每小时 10 次）；captchaToken 来自 verifyCaptcha。
+     * target：'ANY' 注册场景；'USER' 找回密码场景（只给已注册邮箱发）
+     */
     sendCode: (
       email: string,
+      captchaToken?: string,
+      target?: 'ANY' | 'USER',
     ): Promise<{
       ok: boolean
       verificationId?: string
@@ -480,30 +485,64 @@ const api = {
       isUser?: boolean
       error?: string
       code?: string
-    }> => ipcRenderer.invoke('cloud:send-code', email),
+    }> => ipcRenderer.invoke('cloud:send-code', email, captchaToken ?? '', target ?? 'ANY'),
 
     /** 校验验证码，换一次性 verification_token（600 秒） */
     verifyCode: (
       verificationId: string,
       code: string,
+      captchaToken?: string,
     ): Promise<{ ok: boolean; verificationToken?: string; error?: string; code?: string }> =>
-      ipcRenderer.invoke('cloud:verify-code', verificationId, code),
+      ipcRenderer.invoke('cloud:verify-code', verificationId, code, captchaToken ?? ''),
 
-    /** 注册并登录（邮箱只在这一步用到） */
+    /** 取一张图形验证码（data:image/gif;base64,…）；平台返回 captcha_required 或注册前主动验证时用 */
+    getCaptcha: (): Promise<{
+      ok: boolean
+      image?: string
+      token?: string
+      expiresIn?: number
+      error?: string
+      code?: string
+    }> => ipcRenderer.invoke('cloud:captcha-get'),
+
+    /** 校验图形验证码，换 captcha_token（默认 300 秒，供 x-captcha-token 使用） */
+    verifyCaptcha: (
+      token: string,
+      key: string,
+    ): Promise<{
+      ok: boolean
+      captchaToken?: string
+      expiresIn?: number
+      error?: string
+      code?: string
+    }> => ipcRenderer.invoke('cloud:captcha-verify', token, key),
+
+    /** 注册并登录（邮箱只在这一步用到）；captchaToken 仅在平台要求人机验证时需要 */
     signUp: (args: {
       email: string
       verificationToken: string
       username: string
       password: string
+      captchaToken?: string
     }): Promise<{ ok: boolean; session?: CloudSessionInfo; error?: string; code?: string }> =>
       ipcRenderer.invoke('cloud:sign-up', args),
 
-    /** 用户名密码登录（日常入口，不发邮件） */
+    /** 用户名密码登录（日常入口，不发邮件）；captchaToken 仅在平台要求人机验证时需要 */
     signIn: (args: {
       username: string
       password: string
+      captchaToken?: string
     }): Promise<{ ok: boolean; session?: CloudSessionInfo; error?: string; code?: string }> =>
       ipcRenderer.invoke('cloud:sign-in', args),
+
+    /** 找回密码：邮箱验证码换取 verification_token 后设新密码 */
+    resetPassword: (args: {
+      email: string
+      newPassword: string
+      verificationToken: string
+      captchaToken?: string
+    }): Promise<{ ok: boolean; error?: string; code?: string }> =>
+      ipcRenderer.invoke('cloud:reset-password', args),
 
     /** 登出：本地清会话即生效 */
     signOut: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('cloud:sign-out'),

@@ -284,8 +284,13 @@ interface GuaqApi {
   cloud: {
     /** 当前登录态（不含令牌） */
     session: () => Promise<GuaqCloudSessionInfo>
-    /** 发邮箱验证码；isUser=true 表示该邮箱已注册 */
-    sendCode: (email: string) => Promise<{
+    /** 发邮箱验证码；isUser=true 表示该邮箱已注册；captchaToken 来自 verifyCaptcha；
+     * target='USER' 为找回密码场景（只给已注册邮箱发） */
+    sendCode: (
+      email: string,
+      captchaToken?: string,
+      target?: 'ANY' | 'USER',
+    ) => Promise<{
       ok: boolean
       verificationId?: string
       expiresIn?: number
@@ -297,19 +302,49 @@ interface GuaqApi {
     verifyCode: (
       verificationId: string,
       code: string,
+      captchaToken?: string,
     ) => Promise<{ ok: boolean; verificationToken?: string; error?: string; code?: string }>
+    /** 取一张图形验证码（data:image/gif;base64,…） */
+    getCaptcha: () => Promise<{
+      ok: boolean
+      image?: string
+      token?: string
+      expiresIn?: number
+      error?: string
+      code?: string
+    }>
+    /** 校验图形验证码，换 captcha_token（默认 300 秒，供 x-captcha-token 使用） */
+    verifyCaptcha: (
+      token: string,
+      key: string,
+    ) => Promise<{
+      ok: boolean
+      captchaToken?: string
+      expiresIn?: number
+      error?: string
+      code?: string
+    }>
     /** 注册并登录（邮箱只在这一步用到） */
     signUp: (args: {
       email: string
       verificationToken: string
       username: string
       password: string
+      captchaToken?: string
     }) => Promise<{ ok: boolean; session?: GuaqCloudSessionInfo; error?: string; code?: string }>
     /** 用户名密码登录（日常入口，不发邮件） */
     signIn: (args: {
       username: string
       password: string
+      captchaToken?: string
     }) => Promise<{ ok: boolean; session?: GuaqCloudSessionInfo; error?: string; code?: string }>
+    /** 找回密码：邮箱验证码换取 verification_token 后设新密码 */
+    resetPassword: (args: {
+      email: string
+      newPassword: string
+      verificationToken: string
+      captchaToken?: string
+    }) => Promise<{ ok: boolean; error?: string; code?: string }>
     /** 登出 */
     signOut: () => Promise<{ ok: boolean }>
     /** 上报某天累计值（幂等覆盖） */

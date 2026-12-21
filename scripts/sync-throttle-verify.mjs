@@ -451,29 +451,113 @@ await checkAsync('已上报水位线：无日数据且此前无记录 → empty 
   assert.equal(r.watermark.toDay, null)
 })
 
-await checkAsync('已上报水位线：手动 pushNow 成功记录今天', async () => {
+await checkAsync('已上报水位线：手动 pushNow 成功记录窗口范围', async () => {
   const storage = installStorage()
   globalThis.__bridge = {
     pushDaily: async () => ({ ok: true, status: 200 }),
     backfill: okBackfill,
     pushProfile: async () => ({ ok: true, status: 200 }),
   }
+  globalThis.__rows = []
   globalThis.__todayRow = { day: '2026-12-05', seconds: 30, plays: 1, songs: 1, hours: [] }
   const origDebug = console.debug
   console.debug = () => {}
+  let res
   try {
     const hook = useCloudSync({ loggedIn: true })
-    const res = await hook.pushNow(true)
-    assert.equal(res.ok, true)
+    res = await hook.pushNow(true)
   } finally {
     console.debug = origDebug
   }
+  assert.equal(res.ok, true)
+  assert.equal(res.days, 1)
   const wm = JSON.parse(storage.get(WATERMARK_KEY))
   assert.equal(wm.via, 'push')
-  assert.equal(wm.windowDays, 1)
+  assert.equal(wm.windowDays, 180, '无 lastSync 时按首次 180 天窗口计算')
   assert.equal(wm.days, 1)
   assert.equal(wm.fromDay, '2026-12-05')
   assert.equal(wm.toDay, '2026-12-05')
+})
+
+await checkAsync(
+  '手动 pushNow：D1–D4 未上报时一次批量补全，再推进 lastSync（R-05 回归）',
+  async () => {
+    const storage = installStorage()
+    const oldLastSync = Date.now() - 4.5 * DAY_MS
+    storage.set(LAST_SYNC_KEY, String(oldLastSync))
+    const rows = [
+      { day: '2026-12-01', seconds: 10, plays: 1, songs: 1, hours: {} },
+      { day: '2026-12-02', seconds: 20, plays: 1, songs: 1, hours: {} },
+      { day: '2026-12-03', seconds: 30, plays: 1, songs: 1, hours: {} },
+      { day: '2026-12-04', seconds: 40, plays: 1, songs: 1, hours: {} },
+      { day: '2026-12-05', seconds: 50, plays: 1, songs: 1, hours: {} },
+    ]
+    let pushed = null
+    let pushDailyCalled = 0
+    globalThis.__bridge = {
+      backfill: async (r) => {
+        pushed = r
+        return { ok: true, status: 201, data: { uploaded: r.length } }
+      },
+      pushDaily: async () => {
+        pushDailyCalled++
+        return { ok: true, status: 200 }
+      },
+      pushProfile: async () => ({ ok: true, status: 200 }),
+    }
+    globalThis.__rows = rows
+    globalThis.__lastWindow = null
+    const origDebug = console.debug
+    console.debug = () => {}
+    let res
+    try {
+      const hook = useCloudSync({ loggedIn: true })
+      res = await hook.pushNow(true)
+    } finally {
+      console.debug = origDebug
+    }
+    assert.equal(res.ok, true)
+    assert.equal(res.days, 5)
+    assert.equal(pushDailyCalled, 0, '多天必须走一次批量接口')
+    assert.deepEqual(pushed, rows, '窗口内旧活跃天必须全部上报，不能只报今天')
+    assert.equal(globalThis.__lastWindow, 6, '窗口按距上次同步的实际间隔扩窗')
+    const newLastSync = Number(storage.get(LAST_SYNC_KEY))
+    assert.ok(newLastSync > oldLastSync, '成功后才推进 lastSync')
+    const wm = JSON.parse(storage.get(WATERMARK_KEY))
+    assert.equal(wm.via, 'push')
+    assert.equal(wm.windowDays, 6)
+    assert.equal(wm.days, 5)
+    assert.equal(wm.fromDay, '2026-12-01')
+    assert.equal(wm.toDay, '2026-12-05')
+  },
+)
+
+await checkAsync('手动 pushNow：日数据失败不写 lastSync / 水位线，保留窗口供重试', async () => {
+  const storage = installStorage()
+  const oldLastSync = Date.now() - 4.5 * DAY_MS
+  storage.set(LAST_SYNC_KEY, String(oldLastSync))
+  globalThis.__rows = [
+    { day: '2026-12-01', seconds: 10, plays: 1, songs: 1, hours: {} },
+    { day: '2026-12-05', seconds: 50, plays: 1, songs: 1, hours: {} },
+  ]
+  globalThis.__bridge = {
+    backfill: async () => ({ ok: false, status: 500, error: 'backfill boom' }),
+    pushDaily: async () => ({ ok: true, status: 200 }),
+    pushProfile: async () => ({ ok: true, status: 200 }),
+  }
+  const origDebug = console.debug
+  console.debug = () => {}
+  let res
+  try {
+    const hook = useCloudSync({ loggedIn: true })
+    res = await hook.pushNow(true)
+  } finally {
+    console.debug = origDebug
+  }
+  assert.equal(res.ok, false)
+  assert.equal(res.error, 'backfill boom')
+  assert.equal(Number(storage.get(LAST_SYNC_KEY)), oldLastSync, '失败不得推进 lastSync')
+  assert.equal(storage.get(WATERMARK_KEY), undefined, '失败不得写水位线')
 })
 
 await checkAsync('已上报水位线：手动 backfillNow 成功记录 180 天窗口', async () => {
@@ -633,6 +717,7 @@ async function withGatedRestore(bridgeExtra, fn) {
 
 await checkAsync('恢复在途：pushNow 等待 pull+合并后才上报（避免较小值覆盖云端）', async () => {
   globalThis.__todayRow = { day: '2026-12-01', seconds: 30, plays: 1, songs: 1, hours: [] }
+  globalThis.__rows = ROWS
   await withGatedRestore(
     (order) => ({
       pushDaily: async () => {

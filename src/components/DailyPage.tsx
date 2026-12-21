@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Loader2, Play, RefreshCw, Sparkles } from 'lucide-react'
+import { Loader2, Play, Sparkles } from 'lucide-react'
 import { keyOf, usePlayer } from '../hooks/usePlayer'
 import type { Song } from '../hooks/usePlayer'
 import { useDailyRecommend } from '../hooks/useDailyRecommend'
@@ -57,12 +57,12 @@ function dailyTags(snapshot: DailySnapshot, song: Song): string[] {
  * 下方列表区自身滚动，页面本身不产生整页滚动。
  *
  * 推荐策略、缓存与换歌自愈全部留在 lib / hook 层；本页只做展示与既有交互
- * （换一批、播放全部、单曲播放、收藏、不喜欢、下一首播放、歌单）。
+ * （播放全部、单曲播放、收藏、不喜欢、下一首播放、歌单）。
+ * 每天只有一批，不提供「换一批」。
  */
 export default function DailyPage() {
   const { favorites, toggleFavorite, loadAndPlay, playList } = usePlayer()
-  const { status, snapshot, refreshing, error, refresh, reload, swapNotice } =
-    useDailyRecommend(favorites)
+  const { status, snapshot, error, reload, swapNotice } = useDailyRecommend(favorites)
 
   // 本批次内被点过「不喜欢」的歌（titleArtistKey 集合）——立即从列表移除，给用户即时反馈。
   const [dislikedKeys, setDislikedKeys] = useState<Set<string>>(new Set())
@@ -98,7 +98,7 @@ export default function DailyPage() {
   const liked = (song: Song) => favorites.some((f) => keyOf(f) === keyOf(song))
 
   const { ref: listRef, isScroll } = useScrollMask<HTMLDivElement>(
-    `${songs.length}|${status}|${snapshot?.salt ?? -1}|${dislikeNotice}|${swapNotice ? 1 : 0}`,
+    `${songs.length}|${status}|${snapshot?.day ?? ''}|${dislikeNotice}|${swapNotice ? 1 : 0}`,
   )
 
   const date = dateParts(snapshot?.day)
@@ -116,33 +116,16 @@ export default function DailyPage() {
         title="每日推荐"
         subtitle="根据你最近的听歌习惯，每天 0 点更新"
         actions={
-          <>
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={
-                <RefreshCw
-                  size={15}
-                  strokeWidth={2}
-                  className={refreshing ? 'daily-spin' : undefined}
-                />
-              }
-              disabled={refreshing || status === 'loading'}
-              onClick={refresh}
-            >
-              换一批
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              icon={<Play size={15} strokeWidth={2} fill="currentColor" />}
-              aria-label={`播放今日推荐全部 ${songs.length} 首`}
-              disabled={songs.length === 0}
-              onClick={() => playList(songs)}
-            >
-              播放全部
-            </Button>
-          </>
+          <Button
+            variant="primary"
+            size="sm"
+            icon={<Play size={15} strokeWidth={2} fill="currentColor" />}
+            aria-label={`播放今日推荐全部 ${songs.length} 首`}
+            disabled={songs.length === 0}
+            onClick={() => playList(songs)}
+          >
+            播放全部
+          </Button>
         }
       />
 
@@ -161,7 +144,7 @@ export default function DailyPage() {
         </div>
         <div className="daily-hero-actions">
           <span className="ui-pill accent">
-            {generatedToday ? '今日已生成' : snapshot ? `第 ${snapshot.salt + 1} 批` : '等待生成'}
+            {generatedToday ? '今日已生成' : snapshot ? '待更新' : '等待生成'}
           </span>
         </div>
       </div>
@@ -194,9 +177,7 @@ export default function DailyPage() {
 
       <div className="section-label">
         <span>为你挑选</span>
-        <small>
-          共 {songs.length} 首{refreshing ? ' · 正在换一批…' : ''}
-        </small>
+        <small>共 {songs.length} 首</small>
       </div>
 
       <div className={`song-list daily-list${isScroll ? ' is-scroll' : ''}`} ref={listRef}>
@@ -211,20 +192,12 @@ export default function DailyPage() {
           <EmptyState
             icon={<Sparkles size={30} strokeWidth={1.8} />}
             title="今天没有可推荐的歌曲"
-            desc="点右上角「换一批」再试试，或者先去听几首喜欢的歌，推荐会更准"
-            action={
-              <Button size="sm" variant="secondary" disabled={refreshing} onClick={refresh}>
-                换一批
-              </Button>
-            }
+            desc="先去听几首喜欢的歌，明天 0 点会自动更新"
           />
         )}
 
         {songs.map((s, i) => (
-          <div
-            key={`${s.source ?? 'netease'}:${s.id}`}
-            className={refreshing ? 'daily-row busy' : 'daily-row'}
-          >
+          <div key={`${s.source ?? 'netease'}:${s.id}`} className="daily-row">
             <SongRow
               song={s}
               index={i + 1}

@@ -409,8 +409,8 @@ export default function StatsPage({ onOpenSettings }: StatsPageProps) {
           ? `最常在 ${hourLabel(digest.hourlyPeakHour)} 收听 · 深夜占 ${nightPct}%`
           : '再听几首，这里会长出你的作息曲线'
 
-  // 展示完整歌手榜（digest 已按收听时长排好、最多 12 位）；列表容器内滚动，
-  // 不再 slice 截成 5 个——截断会让用户误以为历史歌手数据丢了
+  // 展示完整歌手榜（digest 已按收听时长排好）；列表容器内滚动，不做 slice 截断，
+  // 截断会让用户误以为历史歌手数据丢了
   const topArtists = digest.artists
   const artistMax = topArtists[0]?.seconds ?? 0
   const activeMoreList = moreTab === 'today' ? stats.topToday : stats.topAll

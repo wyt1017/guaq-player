@@ -269,8 +269,14 @@ if defined RUNNING (
 echo.
 echo [2/3] 为将被覆盖的旧数据改名（不删除）...
 call :stamp
-if exist "%SRC%\app"  call :stash "%APP_DATA%" "app"
-if exist "%SRC%\dev"  call :stash "%DEV_DATA%\session" "dev"
+rem 任何一项改名失败都必须中止，绝不能在旧文件仍占位时直接 robocopy 覆盖
+set "STASH_FAIL="
+if exist "%SRC%\app"  call :stash "%APP_DATA%" "app" "%SRC%\app"
+if defined STASH_FAIL goto :restore_fail
+if exist "%SRC%\dev"  call :stash "%DEV_DATA%" "dev" "%SRC%\dev"
+if defined STASH_FAIL goto :restore_fail
+if exist "%SRC%\dev"  call :stash "%DEV_DATA%\session" "dev-session" "%SRC%\dev\session"
+if defined STASH_FAIL goto :restore_fail
 
 echo.
 echo [3/3] 写入备份数据...
@@ -278,7 +284,7 @@ if exist "%SRC%\app" (
   echo       - 打包版
   robocopy "%SRC%\app" "%APP_DATA%" /E /R:1 /W:1 /NFL /NDL /NJH /NJS /NP >nul
   if errorlevel 8 (
-    echo       [失败] 打包版写入出错，详见上方输出。
+    echo       [失败] 打包版写入出错（robocopy 退出码 8 及以上）。
     goto :restore_fail
   )
 ) else (
@@ -288,7 +294,7 @@ if exist "%SRC%\dev" (
   echo       - 开发版
   robocopy "%SRC%\dev" "%DEV_DATA%" /E /R:1 /W:1 /NFL /NDL /NJH /NJS /NP >nul
   if errorlevel 8 (
-    echo       [失败] 开发版写入出错。
+    echo       [失败] 开发版写入出错（robocopy 退出码 8 及以上）。
     goto :restore_fail
   )
 ) else (
@@ -308,11 +314,22 @@ goto :menu
 
 :restore_fail
 echo.
-echo 导入未完成。旧数据已改名保留，不会被脚本删除。
-echo 修复问题后可重新运行本脚本。
+echo 导入未完成。已改名的旧数据保留在原目录，不会被脚本删除。
+echo 本次改名后缀：.before-restore-%STAMP%
+echo.
+echo 回退方法（先关闭 GUAQ，再按下面做）：
+echo   1. 打开本次实际改过名的目录：
+if exist "%APP_DATA%" echo        打包版 %APP_DATA%
+if exist "%DEV_DATA%" echo        开发版 %DEV_DATA%
+if exist "%DEV_DATA%\session" echo        开发版会话 %DEV_DATA%\session
+echo   2. 把带 .before-restore-%STAMP% 后缀的文件或文件夹改回原名，去掉后缀。
+echo   3. 若打包版已写入而开发版失败，两边都要检查并按需回退。
+echo.
+echo   查看待回退项示例（PowerShell，把路径换成上面实际目录）：
+echo     Get-ChildItem -LiteralPath '实际目录' -Filter '*.before-restore-%STAMP%'
 echo.
 pause
-goto :menu
+exit /b 1
 
 rem ============================================================
 rem  子过程
@@ -323,21 +340,33 @@ rem 只处理固定几项，其余文件由 robocopy /E 覆盖（/E 不会删除多余文件）
 :stash
 set "BASE=%~1"
 set "TAG=%~2"
+set "SBASE=%~3"
 if not exist "%BASE%" exit /b 0
-for %%N in ("Local Storage" "Session Storage" "Preferences" "Local State" "Network") do (
-  if exist "%BASE%\%%~N" (
+rem 只改名「备份里确实有、会被 robocopy 覆盖」的项：
+rem 旧备份不含 cloud/backgrounds/新 JSON 时，当前目录里的这些数据必须留在原位，
+rem 不能因为「先改名」把它们从生效位置挪走（虽然仍在 .before-restore-* 里可手工退回）。
+rem 先做冲突预检，任何一项已有同名保留项就整组中止，避免同一次恢复里半改半不改。
+for %%N in ("Local Storage" "Session Storage" "Preferences" "Local State" "Network" "cloud" "backgrounds" "mini-taskbar.json" "close-behavior.json") do (
+  if exist "%BASE%\%%~N" if exist "%SBASE%\%%~N" (
     if exist "%BASE%\%%~N.before-restore-%STAMP%" (
-      echo       - [%TAG%] %%~N 已有同名保留项，跳过改名
-    ) else (
-      move "%BASE%\%%~N" "%BASE%\%%~N.before-restore-%STAMP%" >nul 2>nul
-      if errorlevel 1 (
-        echo       - [%TAG%] %%~N 改名失败（可能仍被占用）
-      ) else (
-        echo       - [%TAG%] %%~N -^> %%~N.before-restore-%STAMP%
-      )
+      echo       - [%TAG%] %%~N 已有同名保留项，无法安全改名
+      set "STASH_FAIL=1"
     )
   )
 )
+if defined STASH_FAIL exit /b 1
+for %%N in ("Local Storage" "Session Storage" "Preferences" "Local State" "Network" "cloud" "backgrounds" "mini-taskbar.json" "close-behavior.json") do (
+  if exist "%BASE%\%%~N" if exist "%SBASE%\%%~N" (
+    move "%BASE%\%%~N" "%BASE%\%%~N.before-restore-%STAMP%" >nul 2>nul
+    if errorlevel 1 (
+      echo       - [%TAG%] %%~N 改名失败（可能仍被占用）
+      set "STASH_FAIL=1"
+    ) else (
+      echo       - [%TAG%] %%~N -^> %%~N.before-restore-%STAMP%
+    )
+  )
+)
+if defined STASH_FAIL exit /b 1
 exit /b 0
 
 rem 检测 GUAQ / electron 是否在运行，命中则置 RUNNING=1

@@ -30,6 +30,7 @@
 // 代价是 hours 只对「本版本之后」的收听生效（老存档没有这份数据，无法回填）。
 
 import { scopedKey } from './accountScope'
+import { writeWithQuotaFallback } from './storageQuota'
 
 export interface PlayStatsEntry {
   key: string
@@ -264,9 +265,12 @@ function sanitizeCloudBase(raw: unknown): Record<string, CloudDayTotals> {
  * 为什么必须有它：这份存档是用户几个月的听歌资产，而 `load()` 解析失败时只能
  * 返回空存档；若下一次 `save()` 直接把空壳写回同一个 key，原始内容就被**不可逆
  * 覆盖**了。先把原样字符串另存一份，再让程序以空壳继续工作，至少给人工/后续
- * 修复留一条后路（配额告急时也允许优先删除这份副本腾位置）。
+ * 修复留一条后路。这份副本是损坏原档的最后可恢复来源，配额告急时**不得自动删除**
+ * （应急只释放 storageQuota 列出的可重建缓存）。
  */
 const CORRUPT_SUFFIX = '.corrupt'
+/** 配额失败时把最新存档同步到会话存储，页面 reload / 切换账号作用域也不会丢 */
+const UNSAVED_SESSION_PREFIX = 'guaq.stats.unsaved:'
 
 /**
  * 配额失败时暂存在内存里的「最新未落盘存档」。
@@ -278,6 +282,69 @@ const CORRUPT_SUFFIX = '.corrupt'
  */
 let unsaved: StatsStore | null = null
 let unsavedKey = ''
+
+function unsavedSessionKey(storageKey: string): string {
+  return UNSAVED_SESSION_PREFIX + storageKey
+}
+
+/** 配额失败时留一份 sessionStorage 副本：reload / 切作用域（整页刷新）仍能接续 */
+function writeUnsavedSession(storageKey: string, store: StatsStore): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return
+    sessionStorage.setItem(unsavedSessionKey(storageKey), JSON.stringify(store))
+  } catch {
+    /* sessionStorage 也不可用时只能保留内存副本 */
+  }
+}
+
+function clearUnsavedSession(storageKey: string): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return
+    sessionStorage.removeItem(unsavedSessionKey(storageKey))
+  } catch {
+    /* ignore */
+  }
+}
+
+function readUnsavedSession(storageKey: string): StatsStore | null {
+  try {
+    if (typeof sessionStorage === 'undefined') return null
+    const raw = sessionStorage.getItem(unsavedSessionKey(storageKey))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<StatsStore>
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !parsed.days ||
+      typeof parsed.days !== 'object' ||
+      !parsed.total ||
+      typeof parsed.total !== 'object'
+    ) {
+      sessionStorage.removeItem(unsavedSessionKey(storageKey))
+      return null
+    }
+    const store: StatsStore = {
+      days: parsed.days,
+      total: parsed.total,
+      hours: sanitizeHours(parsed.hours),
+    }
+    const cloudBase = sanitizeCloudBase(parsed.cloudBase)
+    if (Object.keys(cloudBase).length > 0) store.cloudBase = cloudBase
+    return store
+  } catch {
+    return null
+  }
+}
+
+/** 只有写入成功的那个 key 才能清掉它的内存暂存（别的 key 成功不影响它） */
+function markSaved(storageKey: string): void {
+  if (unsavedKey === storageKey) {
+    unsaved = null
+    unsavedKey = ''
+  }
+  clearUnsavedSession(storageKey)
+  quotaWarned = false
+}
 
 /** 把解析失败的原始存档另存一份（尽力而为，不抛错、不覆盖已有内容） */
 function backupCorrupt(storageKey: string, raw: string | null, reason: unknown): void {
@@ -297,6 +364,12 @@ function load(): StatsStore {
   const storageKey = scopedKey(LS_STATS)
   // 上次写入因配额失败：内存里的那份才是最新数据，直接以它为准（后续 save 会重试落盘）
   if (unsaved && unsavedKey === storageKey) return unsaved
+  // 页面 reload（含切账号作用域）后内存副本已清空，从 sessionStorage 接续；顺手重试落盘
+  const fromSession = readUnsavedSession(storageKey)
+  if (fromSession) {
+    save(fromSession)
+    return unsaved && unsavedKey === storageKey ? unsaved : fromSession
+  }
   let raw: string | null = null
   try {
     // 账号分仓：不同账号的听歌历史互不可见，也不会互相污染上报
@@ -365,35 +438,19 @@ function save(store: StatsStore): void {
     console.warn('[dbg] 听歌统计序列化失败，本次记录未落盘:', e)
     return
   }
-  try {
-    localStorage.setItem(storageKey, body)
-    unsaved = null
-    unsavedKey = ''
-    quotaWarned = false
+  if (writeWithQuotaFallback(storageKey, body)) {
+    markSaved(storageKey)
     return
-  } catch {
-    // 第一次失败：先牺牲我们自己的「损坏备份副本」腾位置再试一次（不动任何统计记录）
-    try {
-      if (localStorage.getItem(storageKey + CORRUPT_SUFFIX) !== null) {
-        localStorage.removeItem(storageKey + CORRUPT_SUFFIX)
-        localStorage.setItem(storageKey, body)
-        unsaved = null
-        unsavedKey = ''
-        quotaWarned = false
-        return
-      }
-    } catch {
-      /* 重试仍失败：走下面的内存暂存 */
-    }
   }
-  // 仍写不进去：把最新存档留在内存里，后续 load 都以它为准，下次 save 再重试。
-  // 这样「一次配额写满」不会连锁吞掉整个会话后续的所有收听记录。
+  // 仍写不进去：把最新存档留在内存 + sessionStorage，后续 load 都以它为准，下次 save 再重试。
+  // 这样「一次配额写满」不会连锁吞掉整个会话后续的所有收听记录，也不会在 reload 后丢段。
   unsaved = store
   unsavedKey = storageKey
+  writeUnsavedSession(storageKey, store)
   if (!quotaWarned) {
     quotaWarned = true
     console.warn(
-      '[dbg] 听歌统计写入失败（可能是 localStorage 配额已满），最新记录暂存在内存:',
+      '[dbg] 听歌统计写入失败（可能是 localStorage 配额已满），最新记录暂存在内存与会话存储:',
       store,
     )
   }
@@ -713,7 +770,7 @@ export interface StatsSummary {
   totalPlayCount: number
   totalStartCount: number
   totalSeconds: number
-  /** 今天有记录（点开或听过）的曲目总数——topToday 只截前 20，计数不能用它的长度 */
+  /** 今天有记录（点开或听过）的曲目总数（topToday 完整返回，仍用独立计数保持口径清晰） */
   todaySongCount: number
   topToday: PlayStatsEntry[]
   topAll: PlayStatsEntry[]
@@ -803,13 +860,11 @@ export function summarize(store: StatsStore): StatsSummary {
   const todayBase = store.cloudBase?.[todayKey]
   const excess = cloudExcess(store)
 
-  const topToday = [...todayEntries]
-    .sort((a, b) => b.plays - a.plays || b.seconds - a.seconds)
-    .slice(0, 20)
+  // 完整返回，不做 slice 截断：列表容器内滚动。截断会让用户误以为更早的记录丢了。
+  const topToday = [...todayEntries].sort((a, b) => b.plays - a.plays || b.seconds - a.seconds)
   const topAll = entriesOf(store.total)
     .filter((e) => e.seconds > 0 || e.plays > 0)
     .sort((a, b) => b.plays - a.plays || b.seconds - a.seconds)
-    .slice(0, 20)
 
   return {
     todaySong: topToday[0] ?? null,
@@ -1073,11 +1128,8 @@ export function digestOf(store: StatsStore, span = 14): StatsDigest {
       }
     }
   }
-  const artists = [...artistMap.values()]
-    // 按收听时长排而不是按次数：循环一首 6 分钟的歌和连点 6 首短歌，
-    // 「更爱谁」显然是前者，用次数会把「点开就切」的曲子顶上来。
-    .sort((a, b) => b.seconds - a.seconds || b.plays - a.plays)
-    .slice(0, 12)
+  // 完整返回，不做 slice 截断：列表容器内滚动，避免用户误以为历史歌手数据丢了。
+  const artists = [...artistMap.values()].sort((a, b) => b.seconds - a.seconds || b.plays - a.plays)
 
   // ── 连续天数 / 覆盖天数 / 最早记录 ──
   const dayKeys = activeDayKeys(store)

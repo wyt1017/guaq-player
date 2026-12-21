@@ -100,6 +100,18 @@ export function isNonVocalTitle(name: string): boolean {
   return brackets?.some((b) => INSTRUMENTAL_BRACKET_MARKERS.test(b)) ?? false
 }
 
+/**
+ * 搜索词本身在找「非演唱版」（「晴天 伴奏」「卡农 钢琴版」）时为 true。
+ *
+ * 搜索页默认隐藏伴奏 / 纯器乐结果行（见 `lib/searchDedupe.filterSearchRows`）——
+ * 旧实现是靠去重把它们并进原曲行里「顺手吞掉」；现在版本各自成行，必须显式隐藏。
+ * 用户主动搜这类版本时放行，与 `isNonVocalTitle` 共用同一份标记词表。
+ */
+export function queryLooksNonVocal(query: string): boolean {
+  const n = toHalfWidth(query ?? '')
+  return NON_VOCAL_MARKERS.test(n) || INSTRUMENTAL_BRACKET_MARKERS.test(n)
+}
+
 export interface LyricLine {
   time: number
   text: string

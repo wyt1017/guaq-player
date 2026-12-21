@@ -1,7 +1,8 @@
 // 每日推荐的编排层（唯一做 IO 的地方）。
 //
 // 一次生成 = 读统计 → 算画像/曲风占比 → 三通道召回 → 重排 → 落当日缓存。
-// 之后**当天**再打开只读缓存，零网络请求；跨零点或点「换一批」才重建。
+// 每天只有一批：生成后**当天**再打开只读缓存，零网络请求；跨零点才重建。
+// 不提供「换一批」/同日多批刷新。
 //
 // 为什么一定要缓存：召回要打 6 个榜 + 最多 5 次搜索，而日推的语义是
 // 「今天的这一批」。若不缓存，每次进页面都重算，用户会看到列表随机跳动，
@@ -75,14 +76,13 @@ import {
 import type { PlayabilityReport, ProbeResult } from './daily/probe'
 
 const LS_DAILY = 'guaq.daily.v2'
-const LS_SALT = 'guaq.daily.salt'
 /**
- * 最近几批出过的歌（排除集用）。
+ * 最近几天出过的歌（跨天排除集用）。
  *
- * 为什么需要它：`guaq.daily.v2` 只存「当前这一批」，换一批即被覆盖，于是
- * 只能排除紧邻的上一批 —— 结果是「第 N+2 批必然回到第 N 批」。
- * 实测连点 5 次「换一批」，第 4 批与第 2 批重合约 13 首，用户看到的就是「没换」。
- * 这里记最近 3 批，把回环周期从 2 拉到 4。
+ * 每天只生成一批，`guaq.daily.v2` 也只存「当前这一批」，跨天即被覆盖；
+ * 这里保留最近 3 天出过的歌，第二天生成时并入排除集，避免「昨天推过的
+ * 歌今天又推一遍」。旧版本的 `guaq.daily.salt` 不再使用（保留在存储里
+ * 不影响读取）。
  */
 const LS_RECENT = 'guaq.daily.recent'
 const RECENT_BATCHES = 3
@@ -108,7 +108,6 @@ const PLAYABILITY_PROBE_ENABLED = true
 
 interface RecentBatch {
   day: string
-  salt: number
   /** 同时存 `${source}:${id}` 与 `歌名|歌手` 两种键，与 rankCandidates 的两套判定对齐 */
   keys: string[]
 }
@@ -128,18 +127,18 @@ function readRecent(): RecentBatch[] {
   }
 }
 
-function rememberBatch(day: string, salt: number, songs: Song[]): void {
+function rememberBatch(day: string, songs: Song[]): void {
   const keys: string[] = []
   for (const s of songs) {
     keys.push(`${s.source ?? 'netease'}:${s.id}`)
     keys.push(titleArtistKey(s.name, s.artists))
   }
-  const list = readRecent().filter((b) => !(b.day === day && b.salt === salt))
-  list.push({ day, salt, keys })
+  const list = readRecent().filter((b) => b.day !== day)
+  list.push({ day, keys })
   try {
     localStorage.setItem(LS_RECENT, JSON.stringify(list.slice(-RECENT_BATCHES)))
   } catch {
-    /* 配额/隐私模式：排除退化为「只排上一批」，不影响生成 */
+    /* 配额/隐私模式：跨天排除退化为不生效，不影响生成 */
   }
 }
 
@@ -165,8 +164,6 @@ export interface DailyProfileBrief {
 export interface DailySnapshot {
   /** 生成本批次的日期（本地时区 YYYY-MM-DD） */
   day: string
-  /** 「换一批」计数，同一天内递增；参与随机种子 */
-  salt: number
   builtAt: number
   /** personalized = 有历史/收藏；cold = 完全冷启动（纯榜单） */
   origin: 'personalized' | 'cold'
@@ -211,31 +208,6 @@ export interface DailySnapshot {
   playability?: PlayabilityReport
 }
 
-interface SaltStore {
-  day: string
-  n: number
-}
-
-function readSalt(day: string): number {
-  try {
-    const raw = localStorage.getItem(LS_SALT)
-    if (!raw) return 0
-    const p = JSON.parse(raw) as Partial<SaltStore>
-    // 跨天自动归零：新的一天应该从「第一批」开始，而不是接着昨天的计数递增
-    return p && p.day === day && typeof p.n === 'number' && p.n >= 0 ? p.n : 0
-  } catch {
-    return 0
-  }
-}
-
-function writeSalt(day: string, n: number): void {
-  try {
-    localStorage.setItem(LS_SALT, JSON.stringify({ day, n } satisfies SaltStore))
-  } catch {
-    /* ignore */
-  }
-}
-
 function readCache(): DailySnapshot | null {
   try {
     const raw = localStorage.getItem(LS_DAILY)
@@ -245,7 +217,6 @@ function readCache(): DailySnapshot | null {
     if (p.songs.length === 0) return null
     return {
       day: p.day,
-      salt: typeof p.salt === 'number' ? p.salt : 0,
       builtAt: typeof p.builtAt === 'number' ? p.builtAt : 0,
       origin: p.origin === 'cold' ? 'cold' : 'personalized',
       songs: p.songs,
@@ -383,11 +354,11 @@ async function recall(
   fallback: Candidate[]
   recall: DailySnapshot['recall']
 }> {
-  // 本批的酷狗风格标签：首位是主语言方向（确定性），其余按 salt 轮换。
+  // 本批的酷狗风格标签：首位是主语言方向（确定性），其余随当天种子轮换。
   // 标签数 3 = 90 首候选，足够填 4 个曲风位并留出排除余量。
   const kgTagDefs = pickKugouTags(profile.zhRatio, rand, 3)
   // 召回内部分段计时：这四段目前是串行的（榜单 → 种子核验 → 相似 → 熟悉），
-  // 5~6 秒的「换一批」几乎全在这里。分开计时才能判断该并行化还是该缩请求数。
+  // 每天生成时都要走完整召回，5~6 秒几乎全在这里。分开计时才能判断该并行化还是该缩请求数。
   const tRecall0 = Date.now()
   let tSeeds = 0
   let tSimi = 0
@@ -408,9 +379,9 @@ async function recall(
 
   // 种子核验与榜单**并行**启动，而不是串在榜单之后。
   // 实测（2026-11-29）核验 12 个候选要 5 秒、榜单 1.9 秒，串行就是纯叠加——
-  // 这是「换一批要等 8 秒」的第一大来源。两者互不依赖，没有理由排队。
+  // 两者互不依赖，没有理由排队。
   // 调用顺序有意保持「pickSeeds → pickFamiliarArtists」：两者共用 recallRand，
-  // 同步部分按此顺序执行才能维持与旧实现相同的随机序列（否则换一批抽到的种子整体漂移）。
+  // 同步部分按此顺序执行才能维持与旧实现相同的随机序列（否则同一天抽到的种子整体漂移）。
   let seedsTask: Promise<{ seeds: GuardedSeed[]; report: SeedReport | null } | null> =
     Promise.resolve(null)
   if (!profile.coldStart) {
@@ -502,7 +473,7 @@ async function recall(
     // ── 相似通道（主力）──
     // 每个种子固定只回 5 首，所以取 5 个种子；种子按「不同歌手」挑，避免同源重合。
     // 种子用 recallRand 从加权 top 池里**抽样**而不是确定性 top-N：上游对同一首歌
-    // 永远返回同样 5 首，种子不变则相似候选池恒定，「换一批」就只是换顺序。
+    // 永远返回同样 5 首，种子不变则相似候选池恒定；种子按当天日期变化，跨天才有新候选。
     // 种子先过「文本 + 身份 + 健康」三层校验：脏 id 会让 simi 返回完全无关的歌。
     // 核验失败/网络异常一律保留为 unverified，不因核验服务挂了而丢种子。
     const resolved = await seedsTask
@@ -646,48 +617,40 @@ async function recall(
 /**
  * 取今日推荐。
  *
+ * 每天只有一批：当天已有缓存直接返回（并再过一次负反馈过滤），
+ * 跨零点才重新生成。
+ *
  * @param favorites 收藏列表（收藏是独立于统计的正向信号，由调用方从 playerState 传入——
  *                  本模块不读 React 状态，保持 lib 层可独立测试）
- * @param force     true = 「换一批」：当天内递增 salt，重新召回
  */
-export async function getDailyRecommend(
-  favorites: Song[] = [],
-  force = false,
-): Promise<DailySnapshot> {
+export async function getDailyRecommend(favorites: Song[] = []): Promise<DailySnapshot> {
   const day = localDayKey()
-  let salt = readSalt(day)
-
-  if (force) {
-    salt += 1
-    writeSalt(day, salt)
-  } else {
-    const cached = readCache()
-    if (cached && cached.day === day && cached.salt === salt) {
-      // 负反馈要在这里再过一遍：缓存是「当天 + 当批」**生成时**的结果，而用户
-      // 完全可能先生成、再点「不喜欢」、然后重启应用。只在生成路径做排除的话，
-      // 命中缓存会把这首歌原样端回来，用户视角就是「点了没用」。
-      const disliked = getDislikedKeys()
-      const songs = disliked.size
-        ? cached.songs.filter((s) => !disliked.has(titleArtistKey(s.name, s.artists)))
-        : cached.songs
-      const dropped = cached.songs.length - songs.length
-      console.debug(
-        `[dbg] 日推命中当日缓存：${songs.length} 首（${cached.origin}）` +
-          (dropped > 0 ? `，按负反馈滤掉 ${dropped} 首` : ''),
-      )
-      // 只换 songs，不重算 breakdown：那是召回时的统计口径，本次差异仅来自过滤
-      return dropped > 0 ? { ...cached, songs } : cached
-    }
+  const cached = readCache()
+  if (cached && cached.day === day) {
+    // 负反馈要在这里再过一遍：缓存是「当天」**生成时**的结果，而用户
+    // 完全可能先生成、再点「不喜欢」、然后重启应用。只在生成路径做排除的话，
+    // 命中缓存会把这首歌原样端回来，用户视角就是「点了没用」。
+    const disliked = getDislikedKeys()
+    const songs = disliked.size
+      ? cached.songs.filter((s) => !disliked.has(titleArtistKey(s.name, s.artists)))
+      : cached.songs
+    const dropped = cached.songs.length - songs.length
+    console.debug(
+      `[dbg] 日推命中当日缓存：${songs.length} 首（${cached.origin}）` +
+        (dropped > 0 ? `，按负反馈滤掉 ${dropped} 首` : ''),
+    )
+    // 只换 songs，不重算 breakdown：那是召回时的统计口径，本次差异仅来自过滤
+    return dropped > 0 ? { ...cached, songs } : cached
   }
 
-  // 分段计时：生成耗时是用户能直接感知的「换一批要等多久」。召回（四条通道 + 种子核验）
+  // 分段计时：生成耗时是用户能直接感知的「生成要等多久」。召回（四条通道 + 种子核验）
   // 与可播性探测（每首一条完整回退链，单条超时 1.8s）是两段完全不同的成本，
   // 不分段就只能看到「一共 11 秒」，无法判断该缩哪一段。
   const tGen = Date.now()
-  const rand = mulberry32(hashString(`${day}#${salt}#guaq-daily`))
+  const rand = mulberry32(hashString(`${day}#guaq-daily`))
   // 召回抽样用独立种子：与重排互不干扰——调重排逻辑不会改变种子/歌手的选择，
-  // 反之亦然。两把钥匙都从 day#salt 派生，同 salt 仍完全可复现。
-  const recallRand = mulberry32(hashString(`${day}#${salt}#guaq-recall`))
+  // 反之亦然。两把钥匙都从当天日期派生，同一天完全可复现。
+  const recallRand = mulberry32(hashString(`${day}#guaq-recall`))
   const win = statsWindow(7)
   const profile = buildTasteProfile(win, favorites)
   // 基础排除集：近 7 天听过 + 负反馈。两者都是「绝不推荐」，不参与后面的放宽。
@@ -698,22 +661,18 @@ export async function getDailyRecommend(
   const knownBad = knownBadKeys()
   for (const k of knownBad) baseExcluded.add(k)
   const excluded = new Set(baseExcluded)
-  // 换一批：排除**最近 3 批**出过的歌，而不只是上一批。
-  // 只排上一批时，第 N+2 批必然回到第 N 批（实测 b4 与 b2 重合约 13 首）——
-  // 用户连点两次「换一批」就看见同一批歌，观感是「根本没换」。
+  // 跨天排除：把最近 3 天出过的歌并入排除集，避免今天原样推回前几天刚推过的歌。
+  // 老用户没有 recent 记录：退回排除最近一次缓存批次（同样覆盖「昨天刚推过」）。
   const recentBatches = readRecent()
   const lastBatchKeys = recentBatches.length ? recentBatches[recentBatches.length - 1].keys : []
-  if (force) {
-    if (recentBatches.length > 0) {
-      for (const b of recentBatches) for (const k of b.keys) excluded.add(k)
-    } else {
-      // 老用户没有 recent 记录：退回「只排上一批」，行为与旧版一致
-      const prev = readCache()
-      if (prev && prev.day === day) {
-        for (const s of prev.songs) {
-          excluded.add(`${s.source ?? 'netease'}:${s.id}`)
-          excluded.add(titleArtistKey(s.name, s.artists))
-        }
+  if (recentBatches.length > 0) {
+    for (const b of recentBatches) for (const k of b.keys) excluded.add(k)
+  } else {
+    const prev = readCache()
+    if (prev) {
+      for (const s of prev.songs) {
+        excluded.add(`${s.source ?? 'netease'}:${s.id}`)
+        excluded.add(titleArtistKey(s.name, s.artists))
       }
     }
   }
@@ -721,7 +680,7 @@ export async function getDailyRecommend(
   // 同时打出「有效 N 首」——画像只认有效播放，若这个数远小于历史数，
   // 说明这位用户的记录大多是点开就切，推荐偏冷是数据本来如此，不是算法坏了。
   console.debug(
-    `[dbg] 日推开始生成 ${day}#${salt}：历史 ${win.total.length} 首（有效 ${profile.validCount} 首）/ 近 7 天 ${win.recent.length} 首，歌手画像 ${profile.artists.length} 位${profile.coldStart ? '（冷启动）' : ''}`,
+    `[dbg] 日推开始生成 ${day}：历史 ${win.total.length} 首（有效 ${profile.validCount} 首）/ 近 7 天 ${win.recent.length} 首，歌手画像 ${profile.artists.length} 位${profile.coldStart ? '（冷启动）' : ''}`,
   )
 
   const {
@@ -783,11 +742,10 @@ export async function getDailyRecommend(
       return 0
     },
   }
-  // 每条通道派生**独立**的 salt 随机源：档内洗牌互不消耗同一串随机数。
+  // 每条通道派生**独立**的随机源：档内洗牌互不消耗同一串随机数。
   // 若共用 `rand`，similar 池大小一变（网络波动）就会让 genre 的洗牌起点漂移——
-  // 独立派生保证「同 day#salt 下每条通道的档内顺序都稳定可复现」。
-  const scoreRand = (name: CandidateSource) =>
-    mulberry32(hashString(`${day}#${salt}#score-${name}`))
+  // 独立派生保证「同一天下每条通道的档内顺序都稳定可复现」。
+  const scoreRand = (name: CandidateSource) => mulberry32(hashString(`${day}#score-${name}`))
   const scoredPools: CandidatePools = {
     similar: scoreCandidates(pools.similar ?? [], scoreCtx, scoreRand('similar')).map((s) => ({
       song: s.song,
@@ -809,8 +767,8 @@ export async function getDailyRecommend(
   const rankOpts = { rand, plan: [...basePlan, ...basePlan], presorted: true }
   let ranked = rankCandidates(scoredPools, excluded, rankOpts)
   let head = ranked.slice(0, DAILY_TOTAL)
-  // 排除 3 批之后池子可能被抽干（相似池只有二十几首）。与其给出一个 12 首的残缺批次，
-  // 不如退回「只排最近一批」再算一次，取两者里更长的那个。
+  // 排除最近 3 天之后池子可能被抽干（相似池只有二十几首）。与其给出一个 12 首的残缺批次，
+  // 不如退回「只排最近一天」再算一次，取两者里更长的那个。
   if (head.length < DAILY_TOTAL * 0.8 && lastBatchKeys.length > 0) {
     const lite = new Set(baseExcluded)
     for (const k of lastBatchKeys) lite.add(k)
@@ -844,7 +802,6 @@ export async function getDailyRecommend(
       const fallbackSnap: DailySnapshot = {
         ...prevSnap,
         day,
-        salt,
         builtAt: Date.now(),
         songs: shuffleWith(prevSnap.songs, rand),
         reserve: prevSnap.reserve,
@@ -928,7 +885,6 @@ export async function getDailyRecommend(
 
   const snap: DailySnapshot = {
     day,
-    salt,
     builtAt: Date.now(),
     origin: profile.coldStart ? 'cold' : 'personalized',
     songs: head.map((r) => r.song),
@@ -962,10 +918,10 @@ export async function getDailyRecommend(
   }
 
   writeCache(snap)
-  // 记进「最近几批」：下一批生成时用它做排除，把回环周期从 2 拉到 4
-  rememberBatch(day, salt, snap.songs)
+  // 记进「最近几天」：第二天生成时用它做跨天排除
+  rememberBatch(day, snap.songs)
   console.debug(
-    `[dbg] 日推已生成 ${snap.day}#${salt}：候选 相似${recallStat.similar}(原始${recallStat.simi})/曲风${recallStat.genre}/熟悉${recallStat.familiar}/探索${recallStat.explore}（酷狗风格 ${kgTags.join('/') || '无'}），排除 ${recallStat.excluded}；出 ${snap.songs.length} 首 → 相似${breakdown.similar}/曲风${breakdown.genre}/熟悉${breakdown.familiar}/探索${breakdown.explore}` +
+    `[dbg] 日推已生成 ${snap.day}：候选 相似${recallStat.similar}(原始${recallStat.simi})/曲风${recallStat.genre}/熟悉${recallStat.familiar}/探索${recallStat.explore}（酷狗风格 ${kgTags.join('/') || '无'}），排除 ${recallStat.excluded}；出 ${snap.songs.length} 首 → 相似${breakdown.similar}/曲风${breakdown.genre}/熟悉${breakdown.familiar}/探索${breakdown.explore}` +
       (probeReport
         ? `；可播性 探测${probeReport.probed}/跳过${probeReport.cachedSkip}/换掉${probeReport.replacedDead + probeReport.replacedPartial}/留空${probeReport.droppedDead}/待定${probeReport.unknown}`
         : '') +
@@ -1021,8 +977,8 @@ export function swapFailedSong(
   // 为了一次换歌去持久化逐曲通道、并让老快照兼容，不值得。
   const next: DailySnapshot = { ...cached, songs: outcome.songs, reserve: outcome.reserve }
   writeCache(next)
-  // 今日批次的「出过什么」也要跟着更新：下一批生成时用它做跨批排除
-  rememberBatch(next.day, next.salt, next.songs)
+  // 今日批次的「出过什么」也要跟着更新：第二天生成时用它做跨天排除
+  rememberBatch(next.day, next.songs)
   console.debug(
     `[dbg] 日推换歌：《${outcome.removed.name}》取不到源 → 《${outcome.added.name}》（替补剩 ${next.reserve.length}）`,
   )
